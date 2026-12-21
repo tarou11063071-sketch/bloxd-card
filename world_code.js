@@ -1,0 +1,2498 @@
+/* =========================================================================
+ *  CARD LOUNGE  -  Bloxd.io World Code
+ *  マルチテーブル・カードゲームラウンジ
+ *    大富豪 (Daifugo) / ババ抜き (Old Maid) / UNO / ダウト (Doubt)
+ *    1卓 1〜6人、足りない人数は CPU が自動補完
+ *
+ *  使い方: このファイル全体を World Code (F8) に貼り付けて保存する。
+ *  設定は [1] CONFIG だけを編集すればよい。
+ *
+ *  セクション構成
+ *    [1] CONFIG          テーブル座標・時間・Bot・報酬・表示の設定
+ *    [2] UTIL            共通ユーティリティ（乱数・安全実行・メッセージ）
+ *    [3] CARDS           デッキ生成・シャッフル・カード表示テキスト
+ *    [4] STATE           プレイヤー / テーブルの実行時データ
+ *    [5] STATS           戦績・コインの永続保存 (Player DB)
+ *    [6] TABLE           着席・離席・観戦・投票
+ *    [7] MATCH ENGINE    ターン進行・タイマー・Bot 制御・終了処理
+ *    [8] GAME_HANDLERS   各ゲームのルールモジュール
+ *    [9] RENDER          3D メッシュ・HUD・ボタン
+ *    [10] INPUT          ボタン・右クリック・チャットコマンド
+ *    [11] CALLBACKS      Bloxd のコールバック登録
+ * ========================================================================= */
+
+/* =========================================================================
+ * [1] CONFIG
+ * ========================================================================= */
+var CFG = {
+  /* テーブル一覧。増減はこの配列を編集するだけでよい。
+   *  center : [x, y, z]  卓面の中心。y は「カードを置く面の高さ」
+   *           (例: 卓のブロックが y=5 にあるなら 6)
+   *  radius : 卓面の半径（カードはこの範囲内に並ぶ）
+   *  seatCount : 席数 1〜6（円周上に自動配置）
+   *  seats  : 席の立ち位置を直接指定する場合 [[x,y,z], ...]（最大6、seatCountより優先）
+   *  seatDist / floorY / angle0 : 自動配置時の 中心からの距離 / 足元の高さ / 開始角度(度) */
+  tables: [
+    { name: "Table 1", center: [0.5, 6, 0.5], radius: 2.5, seatCount: 6 },
+    { name: "Table 2", center: [16.5, 6, 0.5], radius: 2.5, seatCount: 6 },
+    { name: "Table 3", center: [0.5, 6, 16.5], radius: 2.5, seatCount: 6 },
+    { name: "Table 4", center: [16.5, 6, 16.5], radius: 2.5, seatCount: 6 },
+  ],
+
+  timing: {
+    voteSec: 15, // 投票時間
+    turnSec: 25, // 1ターンの制限時間
+    doubtSec: 5, // ダウト宣言の受付時間
+    unoGraceSec: 3, // 残り1枚になってから UNO 宣言できる猶予
+    resultSec: 8, // 結果表示の時間
+    restartSec: 3, // 結果表示のあと次の投票までの待ち
+    afkTimeouts: 3, // 連続タイムアウトでCPUが代打ちする回数
+  },
+
+  games: {
+    daifugo: { enabled: true, minPlayers: 3, jokers: 2, eightCut: true, revolution: true },
+    oldmaid: { enabled: true, minPlayers: 2 },
+    uno: { enabled: true, minPlayers: 2, handSize: 7, unoPenalty: 2, playUntilOne: false },
+    doubt: { enabled: true, minPlayers: 2, maxCards: 4, maxTurns: 150 }, // maxTurns 到達で手札の少ない順に決着
+  },
+
+  bots: {
+    enabled: true,
+    fillTo: 3, // 人間がこの人数未満なら CPU で埋める（各ゲームの minPlayers が下限）
+    thinkMs: [700, 1600], // CPU の思考時間（ランダム）
+    names: ["CPU Ace", "CPU Ben", "CPU Cat", "CPU Dan", "CPU Eve", "CPU Fox"],
+  },
+
+  ranges: {
+    sit: 6, // この距離以内ならボタン(Z)で着席できる
+    spectate: 12, // この距離以内なら観戦 HUD を表示
+    autoLeave: 12, // 試合中以外に席からこれ以上離れると自動で離席
+  },
+
+  rewards: {
+    coinsForPlaying: 5, // 参加報酬
+    coinsPerPlace: [30, 15, 5], // 1位, 2位, 3位 の追加報酬
+    dbPrefix: "cl_", // Player DB のキー接頭辞
+  },
+
+  render: {
+    meshes: true, // false で3D表示を無効化（HUD のみで遊べる）
+    teleportOnSit: true,
+    hideDist: 24, // カードメッシュが見える距離
+    maxMeshesPerTable: 90, // 1卓あたりのメッシュ上限（ロビー全体の上限は400）
+    maxCardsPerSeat: 16,
+    handCols: 8,
+    cardW: 0.2, // カード幅（横）
+    cardL: 0.28, // カード長さ（奥行き）
+    gapW: 0.04,
+    gapL: 0.06,
+    handInset: 0.3, // 卓の縁から手札1列目までの距離
+    liftSelected: 0.08, // 選択中カードの持ち上げ量
+    labelSetting: "nameTagInfo", // ラベルが出ない場合は "multilineTextBox" に変更
+    labelFont: "13px",
+    seatBlocks: { empty: "White Wool", human: "Lime Wool", bot: "Light Gray Wool", turn: "Yellow Wool", out: "Gray Wool" },
+    backTrump: [35, 55, 130], // トランプ裏面の色（濃紺）
+    backUno: [28, 28, 28], // UNO 裏面の色（黒）
+    pileWhite: [240, 240, 240],
+  },
+
+  colors: {
+    accent: "#66ccff",
+    text: "#ffffff",
+    dim: "#9a9a9a",
+    good: "#7cfc9a",
+    warn: "#ffb347",
+    gold: "#ffd24a",
+    // HUD（暗い背景）用: 黒スートは明るい紺、赤スートは赤
+    hudBlack: "#a8bfff",
+    hudRed: "#ff5f5f",
+    // カードラベル（白背景）用: 黒スートは濃紺、赤スートは赤
+    tagBlack: "#14213d",
+    tagRed: "#d01c1c",
+    tagBg: "#f5f5f5",
+    joker: "#c77dff",
+    uno: { R: "#ff5252", B: "#4f8cff", Y: "#ffd23f", G: "#3fcf6b", W: "#ffffff" },
+    unoRGB: { R: [215, 40, 40], B: [40, 90, 215], Y: [235, 195, 30], G: [40, 165, 70], W: [28, 28, 28] },
+  },
+
+  // スート記号。環境によって絵文字化して見える場合は { S: "S", H: "H", D: "D", C: "C" } に変更
+  suitSymbols: { S: "\u2660", H: "\u2665", D: "\u2666", C: "\u2663" },
+
+  debug: false,
+};
+
+/* =========================================================================
+ * [2] UTIL
+ * ========================================================================= */
+function now() {
+  return Date.now();
+}
+function rnd(a, b) {
+  return a + Math.random() * (b - a);
+}
+function rint(n) {
+  return Math.floor(Math.random() * n);
+}
+function pickOne(a) {
+  return a[rint(a.length)];
+}
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+function shuffle(a) {
+  for (var i = a.length - 1; i > 0; i--) {
+    var j = rint(i + 1);
+    var t = a[i];
+    a[i] = a[j];
+    a[j] = t;
+  }
+  return a;
+}
+
+var ERR_LAST = {};
+function logErr(tag, e) {
+  var t = now();
+  if (ERR_LAST[tag] && t - ERR_LAST[tag] < 10000) return;
+  ERR_LAST[tag] = t;
+  try {
+    console.log("[CardLounge] " + tag + ": " + (e && e.stack ? e.stack : e));
+  } catch (_) {}
+}
+function safe(tag, fn) {
+  try {
+    return fn();
+  } catch (e) {
+    logErr(tag, e);
+  }
+}
+
+function pname(pid) {
+  try {
+    return api.getEntityName(pid) || "Player";
+  } catch (e) {
+    return "Player";
+  }
+}
+function online(pid) {
+  if (!pid) return false;
+  try {
+    return api.playerIsInGame(pid);
+  } catch (e) {
+    return false;
+  }
+}
+function msg(pid, text, color) {
+  if (!pid) return;
+  try {
+    if (color) api.sendMessage(pid, text, { color: color });
+    else api.sendMessage(pid, text);
+  } catch (e) {}
+}
+function sound(pid, name, vol, rate) {
+  if (!pid) return;
+  try {
+    api.playSound(pid, name, vol || 0.5, rate || 1);
+  } catch (e) {}
+}
+function setOpt(pid, key, val) {
+  try {
+    api.setClientOption(pid, key, val);
+  } catch (e) {}
+}
+function hdist(a, b) {
+  var dx = a[0] - b[0],
+    dz = a[2] - b[2];
+  return Math.sqrt(dx * dx + dz * dz);
+}
+function posOf(pid) {
+  try {
+    return api.getPosition(pid);
+  } catch (e) {
+    return null;
+  }
+}
+
+/* =========================================================================
+ * [3] CARDS
+ *   トランプ: { id, t:"T", s:"S|H|D|C|X", r:1..13 }   (s="X" はジョーカー)
+ *   UNO     : { id, t:"U", c:"R|B|Y|G|W", v:"0".."9"|"S"|"R"|"D2"|"W"|"W4" }
+ * ========================================================================= */
+var RANK_TXT = [null, "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
+var UNO_COLOR_NAME = { R: "Red", B: "Blue", Y: "Yellow", G: "Green", W: "Wild" };
+var UNO_COLORS = ["R", "B", "Y", "G"];
+var CARD_SEQ = 0;
+
+function trumpDeck(jokers) {
+  var d = [];
+  var suits = ["S", "H", "D", "C"];
+  for (var si = 0; si < 4; si++) for (var r = 1; r <= 13; r++) d.push({ id: ++CARD_SEQ, t: "T", s: suits[si], r: r });
+  for (var j = 0; j < (jokers || 0); j++) d.push({ id: ++CARD_SEQ, t: "T", s: "X", r: 0 });
+  return d;
+}
+function unoDeck() {
+  var d = [];
+  var vals = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "S", "R", "D2"];
+  for (var ci = 0; ci < 4; ci++) {
+    var c = UNO_COLORS[ci];
+    d.push({ id: ++CARD_SEQ, t: "U", c: c, v: "0" });
+    for (var k = 0; k < vals.length; k++) for (var n = 0; n < 2; n++) d.push({ id: ++CARD_SEQ, t: "U", c: c, v: vals[k] });
+  }
+  for (var w = 0; w < 4; w++) {
+    d.push({ id: ++CARD_SEQ, t: "U", c: "W", v: "W" });
+    d.push({ id: ++CARD_SEQ, t: "U", c: "W", v: "W4" });
+  }
+  return d;
+}
+function isJoker(c) {
+  return c.t === "T" && c.s === "X";
+}
+function isRedSuit(c) {
+  return c.s === "H" || c.s === "D";
+}
+function unoValTxt(v) {
+  return v === "S" ? "SKIP" : v === "R" ? "REV" : v === "D2" ? "+2" : v === "W" ? "WILD" : v === "W4" ? "WILD+4" : v;
+}
+// 平文（チャット・ログ用）
+function cardText(c) {
+  if (c.t === "U") return c.c === "W" ? unoValTxt(c.v) : UNO_COLOR_NAME[c.c] + " " + unoValTxt(c.v);
+  if (isJoker(c)) return "JOKER";
+  return RANK_TXT[c.r] + CFG.suitSymbols[c.s];
+}
+function cardsText(cards) {
+  return cards.map(cardText).join(" ");
+}
+// 装飾テキスト。ctx = "hud"(暗い背景) / "tag"(カードラベル)
+function cardToks(c, ctx, size) {
+  var C = CFG.colors;
+  var st = function (col) {
+    var s = { color: col, fontWeight: "700" };
+    if (size) s.fontSize = size;
+    return s;
+  };
+  if (c.t === "U") {
+    if (c.c === "W") {
+      var word = c.v === "W4" ? "W+4" : "WILD";
+      var out = [];
+      for (var i = 0; i < word.length; i++) out.push({ str: word[i], style: st(C.uno[UNO_COLORS[i % 4]]) });
+      return out;
+    }
+    var txt = c.c + (c.v.length === 1 ? c.v : " " + unoValTxt(c.v));
+    if (ctx === "tag") return [{ str: txt, style: st(c.c === "Y" ? "#111111" : "#ffffff") }];
+    return [{ str: txt, style: st(C.uno[c.c]) }];
+  }
+  if (isJoker(c)) return [{ str: "JK", style: st(C.joker) }];
+  var red = isRedSuit(c);
+  var col = ctx === "tag" ? (red ? C.tagRed : C.tagBlack) : red ? C.hudRed : C.hudBlack;
+  return [{ str: RANK_TXT[c.r] + CFG.suitSymbols[c.s], style: st(col) }];
+}
+function tagBg(c) {
+  if (c.t === "U") return c.c === "W" ? "#1c1c1c" : CFG.colors.uno[c.c];
+  return CFG.colors.tagBg;
+}
+function findCards(hand, ids) {
+  var out = [];
+  for (var i = 0; i < ids.length; i++) {
+    var c = null;
+    for (var k = 0; k < hand.length; k++) if (hand[k].id === ids[i]) c = hand[k];
+    if (!c || out.indexOf(c) >= 0) return null;
+    out.push(c);
+  }
+  return out;
+}
+function removeCards(hand, cards) {
+  for (var i = 0; i < cards.length; i++) {
+    var k = hand.indexOf(cards[i]);
+    if (k >= 0) hand.splice(k, 1);
+  }
+}
+function dealAll(M, deck) {
+  var n = M.players.length,
+    i = 0;
+  while (deck.length) M.players[i++ % n].hand.push(deck.pop());
+}
+
+/* =========================================================================
+ * [4] STATE
+ * ========================================================================= */
+var PL = {}; // pid -> プレイヤー状態
+var TABLES = []; // テーブル実行時データ
+var MESH = {}; // eId -> { type, t, s, k }
+var MESH_COUNT = 0;
+var BOOTED = false;
+var TICK_N = 0;
+var MEMDB = {}; // DB が使えない場合のメモリ退避
+
+function prec(pid) {
+  var p = PL[pid];
+  if (!p) {
+    p = PL[pid] = {
+      pid: pid,
+      name: pname(pid),
+      t: -1, // 着席テーブル
+      s: -1, // 席番号
+      watch: -1, // 観戦中のテーブル
+      cursor: 0,
+      sel: [], // 選択中のカード id
+      pickCur: 0, // ババ抜きで引く位置
+      ver: 0,
+      lastAlt: 0,
+      lastAltKey: "",
+      lastAltAt: 0,
+      forfeitAt: 0,
+      hudKey: "",
+      midKey: "",
+      btnKey: "",
+      topKey: "",
+    };
+  }
+  return p;
+}
+
+function initTables() {
+  TABLES = CFG.tables.map(function (tc, ti) {
+    var c = tc.center;
+    var r = tc.radius || 2.5;
+    var sd = tc.seatDist || r + 1.1;
+    var fy = tc.floorY != null ? tc.floorY : c[1] - 1;
+    var a0 = ((tc.angle0 || 0) * Math.PI) / 180;
+    var positions = [];
+    if (tc.seats && tc.seats.length) positions = tc.seats.slice(0, 6);
+    else {
+      var n = clamp(tc.seatCount || 6, 1, 6);
+      for (var i = 0; i < n; i++) {
+        var a = a0 + (2 * Math.PI * i) / n;
+        positions.push([c[0] + Math.cos(a) * sd, fy, c[2] + Math.sin(a) * sd]);
+      }
+    }
+    var seats = positions.map(function (pos) {
+      var dx = pos[0] - c[0],
+        dz = pos[2] - c[2];
+      var L = Math.sqrt(dx * dx + dz * dz) || 1;
+      return { pos: pos, dir: [dx / L, dz / L], pid: null, bot: null, marker: null, mKey: "", mBlock: "" };
+    });
+    return {
+      i: ti,
+      name: tc.name || "Table " + (ti + 1),
+      c: c,
+      r: r,
+      seats: seats,
+      state: "idle", // idle | vote | play | result
+      votes: {},
+      voteEnd: 0,
+      nextVoteAt: 0,
+      match: null,
+      resultEnd: 0,
+      results: null,
+      dirty: true,
+      ver: 1,
+      lastRender: 0,
+      view: { pile: null, pileKey: "", pileCol: "", deck: null, deckKey: "", hands: [] },
+      errs: 0,
+    };
+  });
+}
+initTables();
+
+function markDirty(T) {
+  T.dirty = true;
+  T.ver++;
+}
+function seatedHumans(T) {
+  var out = [];
+  for (var i = 0; i < T.seats.length; i++) if (T.seats[i].pid) out.push(T.seats[i].pid);
+  return out;
+}
+function tableAudience(T) {
+  var out = seatedHumans(T);
+  for (var pid in PL) if (PL[pid].t < 0 && PL[pid].watch === T.i) out.push(pid);
+  return out;
+}
+function tableMsg(T, text, color) {
+  var aud = tableAudience(T);
+  for (var i = 0; i < aud.length; i++) msg(aud[i], "[" + T.name + "] " + text, color || CFG.colors.text);
+}
+function tableSound(T, name, vol, rate) {
+  var aud = seatedHumans(T);
+  for (var i = 0; i < aud.length; i++) sound(aud[i], name, vol, rate);
+}
+
+/* =========================================================================
+ * [5] STATS  (api.getPlayerDbValue / api.setPlayerDbValue)
+ * ========================================================================= */
+function dbGet(pid, key) {
+  try {
+    var v = api.getPlayerDbValue(pid, CFG.rewards.dbPrefix + key);
+    var n = Number(v);
+    return isFinite(n) ? n : 0;
+  } catch (e) {
+    return (MEMDB[pid] && MEMDB[pid][key]) || 0;
+  }
+}
+function dbAdd(pid, key, d) {
+  var v = dbGet(pid, key) + d;
+  try {
+    api.setPlayerDbValue(pid, CFG.rewards.dbPrefix + key, v);
+  } catch (e) {
+    (MEMDB[pid] = MEMDB[pid] || {})[key] = v;
+  }
+  return v;
+}
+function showStats(pid) {
+  var C = CFG.colors;
+  msg(pid, "Coins: " + dbGet(pid, "coins") + "   Games: " + dbGet(pid, "games") + "   Wins: " + dbGet(pid, "wins"), C.gold);
+  var line = [];
+  for (var k in GAME_HANDLERS) line.push(GAME_HANDLERS[k].name + " " + dbGet(pid, "wins_" + k) + "/" + dbGet(pid, "plays_" + k));
+  msg(pid, "Wins/Plays  " + line.join("   "), C.dim);
+}
+
+/* =========================================================================
+ * [6] TABLE  着席・離席・観戦・投票
+ * ========================================================================= */
+function seatFree(seat) {
+  return !seat.pid && !seat.bot;
+}
+function nearestTable(pos, maxDist) {
+  var best = -1,
+    bd = maxDist;
+  for (var i = 0; i < TABLES.length; i++) {
+    var d = hdist(pos, TABLES[i].c) - TABLES[i].r;
+    if (d < bd && Math.abs(pos[1] - TABLES[i].c[1]) < 6) {
+      bd = d;
+      best = i;
+    }
+  }
+  return best;
+}
+function nearestFreeSeat(T, pos) {
+  var best = -1,
+    bd = 1e9;
+  for (var i = 0; i < T.seats.length; i++) {
+    if (!seatFree(T.seats[i])) continue;
+    var d = pos ? hdist(pos, T.seats[i].pos) : i;
+    if (d < bd) {
+      bd = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+function sit(pid, ti, si) {
+  var p = prec(pid);
+  var T = TABLES[ti];
+  if (!T) return msg(pid, "No such table.", CFG.colors.warn);
+  if (T.state === "play" || T.state === "result") return msg(pid, T.name + " is in a match. Watch from nearby - seats open after it ends.", CFG.colors.warn);
+  if (p.t === ti && (si == null || si === p.s)) return msg(pid, "You are already seated. Press X to leave.", CFG.colors.dim);
+  if (p.t >= 0 && !leaveSeat(pid, false, true)) return;
+  if (si == null || !T.seats[si] || !seatFree(T.seats[si])) si = nearestFreeSeat(T, posOf(pid));
+  if (si < 0) return msg(pid, T.name + " is full.", CFG.colors.warn);
+  var seat = T.seats[si];
+  seat.pid = pid;
+  p.t = ti;
+  p.s = si;
+  p.watch = ti;
+  p.sel = [];
+  p.cursor = 0;
+  p.ver++;
+  if (CFG.render.teleportOnSit) {
+    try {
+      api.setPosition(pid, seat.pos[0], seat.pos[1], seat.pos[2]);
+    } catch (e) {}
+  }
+  sound(pid, "uiClick", 0.5, 1);
+  tableMsg(T, p.name + " sat down (seat " + (si + 1) + ").", CFG.colors.accent);
+  markDirty(T);
+}
+
+// force: 切断時など確認なしで離席。quiet: メッセージ省略
+function leaveSeat(pid, force, quiet) {
+  var p = PL[pid];
+  if (!p || p.t < 0) return true;
+  var T = TABLES[p.t];
+  var M = T.match;
+  var pi = M ? playerIndex(M, pid) : -1;
+  if (M && !M.over && pi >= 0 && !M.players[pi].out) {
+    if (!force) {
+      if (now() - p.forfeitAt > 5000) {
+        p.forfeitAt = now();
+        msg(pid, "Match in progress. Type !leave again within 5s to forfeit (a CPU takes your seat).", CFG.colors.warn);
+        return false;
+      }
+    }
+    replaceWithBot(M, pi);
+  }
+  var seat = T.seats[p.s];
+  if (seat && seat.pid === pid) seat.pid = null;
+  delete T.votes[pid];
+  if (!quiet) tableMsg(T, p.name + " left the table.", CFG.colors.dim);
+  p.t = -1;
+  p.s = -1;
+  p.sel = [];
+  p.forfeitAt = 0;
+  p.ver++;
+  clearHud(p);
+  markDirty(T);
+  return true;
+}
+
+function startVote(T) {
+  T.state = "vote";
+  T.votes = {};
+  T.voteEnd = now() + CFG.timing.voteSec * 1000;
+  var list = enabledGames()
+    .map(function (k, i) {
+      return i + 1 + " " + GAME_HANDLERS[k].name;
+    })
+    .join("   ");
+  tableMsg(T, "Vote for a game (keys 1-4 or !vote): " + list, CFG.colors.accent);
+  markDirty(T);
+}
+function enabledGames() {
+  var out = [];
+  for (var k in GAME_HANDLERS) if (CFG.games[k] && CFG.games[k].enabled) out.push(k);
+  return out;
+}
+var GAME_ALIASES = {
+  daifugo: "daifugo", tycoon: "daifugo", dfg: "daifugo", president: "daifugo",
+  oldmaid: "oldmaid", babanuki: "oldmaid", om: "oldmaid", maid: "oldmaid",
+  uno: "uno",
+  doubt: "doubt", cheat: "doubt", bs: "doubt",
+};
+function castVote(pid, key) {
+  var p = PL[pid];
+  if (!p || p.t < 0) return msg(pid, "Sit at a table first.", CFG.colors.warn);
+  var T = TABLES[p.t];
+  if (T.state !== "vote") return msg(pid, "Voting is not open right now.", CFG.colors.dim);
+  var list = enabledGames();
+  if (/^[0-9]$/.test(key)) key = list[Number(key) - 1];
+  else key = GAME_ALIASES[String(key).toLowerCase()];
+  if (!key || list.indexOf(key) < 0) return msg(pid, "Unknown game. Use 1-" + list.length + ".", CFG.colors.warn);
+  T.votes[pid] = key;
+  sound(pid, "uiClick", 0.4, 1.2);
+  tableMsg(T, p.name + " voted " + GAME_HANDLERS[key].name + ".", CFG.colors.dim);
+  markDirty(T);
+}
+function resolveVote(T) {
+  var counts = {},
+    best = 0,
+    cands = [];
+  var humans = seatedHumans(T);
+  for (var i = 0; i < humans.length; i++) {
+    var k = T.votes[humans[i]];
+    if (k) counts[k] = (counts[k] || 0) + 1;
+  }
+  for (var g in counts) {
+    if (counts[g] > best) {
+      best = counts[g];
+      cands = [g];
+    } else if (counts[g] === best) cands.push(g);
+  }
+  if (!cands.length) cands = enabledGames();
+  if (!cands.length) return;
+  startMatch(T, pickOne(cands));
+}
+
+/* =========================================================================
+ * [7] MATCH ENGINE
+ *   M = { key, H, T, players[], turn, dir, phase, hold, deadline, botAt, seq,
+ *         places[], d{}, log[], over }
+ *   player = { si, pid|null, name, bot, hand[], out, place, tmo, auto }
+ * ========================================================================= */
+function playerIndex(M, pid) {
+  for (var i = 0; i < M.players.length; i++) if (M.players[i].pid === pid) return i;
+  return -1;
+}
+function activeCount(M) {
+  var n = 0;
+  for (var i = 0; i < M.players.length; i++) if (!M.players[i].out) n++;
+  return n;
+}
+function nextActive(M, from, dir) {
+  var n = M.players.length;
+  dir = dir || 1;
+  for (var k = 1; k <= n; k++) {
+    var j = (((from + dir * k) % n) + n) % n;
+    if (!M.players[j].out) return j;
+  }
+  return -1;
+}
+function resetTimers(M) {
+  M.deadline = now() + CFG.timing.turnSec * 1000;
+  var b = CFG.bots.thinkMs;
+  M.botAt = now() + rnd(b[0], b[1]);
+  markDirty(M.T);
+}
+function setTurn(M, pi) {
+  if (pi < 0) return endMatch(M, true);
+  M.turn = pi;
+  M.phase = "turn";
+  M.hold = false;
+  M.seq++;
+  resetTimers(M);
+  var p = M.players[pi];
+  if (p.pid && !p.auto) sound(p.pid, "uiClick", 0.6, 0.9);
+}
+function setPhase(M, ph) {
+  M.phase = ph;
+  M.seq++;
+  resetTimers(M);
+}
+function addLog(M, text, toChat, color) {
+  M.log.push(text);
+  if (M.log.length > 4) M.log.shift();
+  if (toChat) tableMsg(M.T, text, color);
+  markDirty(M.T);
+}
+function finishPlayer(M, pi) {
+  var p = M.players[pi];
+  if (p.out) return;
+  p.out = true;
+  M.places.push(pi);
+  p.place = M.places.length;
+  addLog(M, p.name + " finished #" + p.place + "!", true, CFG.colors.good);
+  if (p.pid) sound(p.pid, "levelup", 0.5, 1);
+}
+
+function startMatch(T, key) {
+  var H = GAME_HANDLERS[key];
+  var g = CFG.games[key];
+  var humans = seatedHumans(T);
+  var minP = g.minPlayers || 2;
+  var target = Math.min(T.seats.length, Math.max(minP, CFG.bots.enabled ? CFG.bots.fillTo || 0 : 0));
+  if (humans.length >= target) target = humans.length;
+  if (target < minP || (!CFG.bots.enabled && humans.length < minP)) {
+    tableMsg(T, H.name + " needs " + minP + " players.", CFG.colors.warn);
+    T.state = "idle";
+    T.nextVoteAt = now() + CFG.timing.restartSec * 1000;
+    return;
+  }
+  var botsNeeded = target - humans.length;
+  var players = [];
+  var botNo = 0;
+  for (var si = 0; si < T.seats.length; si++) {
+    var seat = T.seats[si];
+    if (seat.pid) {
+      players.push({ si: si, pid: seat.pid, name: prec(seat.pid).name, bot: false, hand: [], out: false, place: 0, tmo: 0, auto: false });
+    } else if (botsNeeded > 0) {
+      botsNeeded--;
+      var nm = CFG.bots.names[botNo++ % CFG.bots.names.length];
+      seat.bot = nm;
+      players.push({ si: si, pid: null, name: nm, bot: true, hand: [], out: false, place: 0, tmo: 0, auto: false });
+    }
+  }
+  var M = {
+    key: key,
+    H: H,
+    T: T,
+    players: players,
+    turn: -1,
+    dir: 1,
+    phase: "turn",
+    hold: false,
+    deadline: 0,
+    botAt: 0,
+    seq: 0,
+    places: [],
+    d: {},
+    log: [],
+    over: false,
+  };
+  T.match = M;
+  T.state = "play";
+  T.votes = {};
+  T.results = null;
+  T.errs = 0;
+  for (var i = 0; i < humans.length; i++) {
+    var p = prec(humans[i]);
+    p.sel = [];
+    p.cursor = 0;
+    p.pickCur = 0;
+    p.ver++;
+  }
+  tableMsg(T, H.name + " starts! " + players.length + " players. " + H.howto, CFG.colors.accent);
+  tableSound(T, "levelup", 0.4, 1.3);
+  H.setup(M);
+  markDirty(T);
+}
+
+function replaceWithBot(M, pi) {
+  var p = M.players[pi];
+  var oldName = p.name;
+  p.pid = null;
+  p.bot = true;
+  p.auto = false;
+  p.name = "CPU (" + oldName + ")";
+  M.T.seats[p.si].bot = p.name;
+  killSeatHand(M.T, p.si);
+  addLog(M, oldName + " left. A CPU takes over.", true, CFG.colors.dim);
+}
+
+// restByCards: 未上がりのプレイヤーを手札の少ない順に順位付け
+function endMatch(M, restByCards) {
+  if (M.over) return;
+  M.over = true;
+  M.hold = true;
+  var rest = [];
+  for (var i = 0; i < M.players.length; i++) if (!M.players[i].out) rest.push(i);
+  if (restByCards)
+    rest.sort(function (a, b) {
+      return M.players[a].hand.length - M.players[b].hand.length;
+    });
+  for (var k = 0; k < rest.length; k++) {
+    M.places.push(rest[k]);
+    M.players[rest[k]].place = M.places.length;
+    M.players[rest[k]].out = true;
+  }
+  var n = M.players.length;
+  var lines = M.places.map(function (pi, idx) {
+    var p = M.players[pi];
+    return idx + 1 + ". " + p.name + " (" + M.H.title(M, idx + 1, n) + ")";
+  });
+  M.T.results = lines;
+  tableMsg(M.T, "RESULTS - " + M.H.name + ":  " + lines.join("   "), CFG.colors.gold);
+  awardResults(M);
+  M.T.state = "result";
+  M.T.resultEnd = now() + CFG.timing.resultSec * 1000;
+  markDirty(M.T);
+}
+
+function awardResults(M) {
+  var R = CFG.rewards;
+  M.places.forEach(function (pi, idx) {
+    var p = M.players[pi];
+    if (p.bot || !p.pid || !online(p.pid)) return;
+    var coins = (R.coinsForPlaying || 0) + (R.coinsPerPlace[idx] || 0);
+    dbAdd(p.pid, "games", 1);
+    dbAdd(p.pid, "plays_" + M.key, 1);
+    if (idx === 0) {
+      dbAdd(p.pid, "wins", 1);
+      dbAdd(p.pid, "wins_" + M.key, 1);
+    }
+    var total = dbAdd(p.pid, "coins", coins);
+    msg(p.pid, "+" + coins + " coins  (total " + total + ")", CFG.colors.gold);
+  });
+}
+
+function closeMatch(T) {
+  // AFK のまま試合を終えたプレイヤーは席を空ける（卓の占有を防ぐ）
+  var old = T.match;
+  if (old) {
+    old.players.forEach(function (pl) {
+      if (pl.pid && pl.auto && PL[pl.pid] && PL[pl.pid].t === T.i) {
+        msg(pl.pid, "You were AFK, so you left the table.", CFG.colors.dim);
+        leaveSeat(pl.pid, true, true);
+      }
+    });
+  }
+  clearTableView(T);
+  for (var i = 0; i < T.seats.length; i++) T.seats[i].bot = null;
+  T.match = null;
+  T.results = null;
+  T.state = "idle";
+  T.nextVoteAt = now() + CFG.timing.restartSec * 1000;
+  var hs = seatedHumans(T);
+  for (var k = 0; k < hs.length; k++) {
+    var p = prec(hs[k]);
+    p.sel = [];
+    p.cursor = 0;
+    p.ver++;
+  }
+  markDirty(T);
+}
+function abortMatch(T, reason) {
+  if (reason) tableMsg(T, reason, CFG.colors.warn);
+  if (T.match) T.match.over = true;
+  closeMatch(T);
+}
+
+function tickMatch(M, t) {
+  if (M.over) return;
+  if (M.H.tick) M.H.tick(M, t);
+  if (M.over || M.hold || M.turn < 0) return;
+  var p = M.players[M.turn];
+  if (!p || p.out) return setTurn(M, nextActive(M, M.turn, M.dir));
+  var seq = M.seq;
+  if (p.bot || p.auto) {
+    if (t < M.botAt) return;
+    M.H.bot(M, M.turn);
+    if (!M.over && M.seq === seq) M.H.timeout(M, M.turn);
+    if (!M.over && M.seq === seq) setTurn(M, nextActive(M, M.turn, M.dir));
+    return;
+  }
+  if (t < M.deadline) return;
+  p.tmo++;
+  msg(p.pid, "Time up - auto move.", CFG.colors.warn);
+  M.H.timeout(M, M.turn);
+  if (!M.over && M.seq === seq) setTurn(M, nextActive(M, M.turn, M.dir));
+  if (p.tmo >= CFG.timing.afkTimeouts && !p.auto) {
+    p.auto = true;
+    addLog(M, p.name + " is AFK - CPU plays for them.", true, CFG.colors.dim);
+    msg(p.pid, "You are AFK. Press any game button to take control again.", CFG.colors.warn);
+  }
+}
+
+function tickTable(T, t) {
+  var humans = seatedHumans(T);
+  if (T.state === "idle") {
+    if (humans.length && t >= T.nextVoteAt) startVote(T);
+  } else if (T.state === "vote") {
+    if (!humans.length) {
+      T.state = "idle";
+      T.votes = {};
+      markDirty(T);
+      return;
+    }
+    var all = true;
+    for (var i = 0; i < humans.length; i++) if (!T.votes[humans[i]]) all = false;
+    if (all || t >= T.voteEnd) resolveVote(T);
+  } else if (T.state === "play") {
+    var M = T.match;
+    if (!M) {
+      T.state = "idle";
+      return;
+    }
+    var anyHuman = false;
+    for (var k = 0; k < M.players.length; k++) {
+      var hp = M.players[k].pid;
+      if (hp && PL[hp] && PL[hp].t === T.i) anyHuman = true;
+    }
+    if (!anyHuman) return abortMatch(T, "All players left. Match closed.");
+    tickMatch(M, t);
+  } else if (T.state === "result") {
+    if (t >= T.resultEnd) closeMatch(T);
+  }
+}
+
+// ゲーム操作の共通入口（人間・Bot 共通）
+function doAction(pid, a) {
+  var p = PL[pid];
+  if (!p || p.t < 0) return msg(pid, "Sit at a table first.", CFG.colors.warn);
+  var T = TABLES[p.t];
+  var M = T.match;
+  if (!M || M.over) return;
+  var pi = playerIndex(M, pid);
+  if (pi < 0) return;
+  var pl = M.players[pi];
+  if (pl.out) return msg(pid, "You already finished. Watch the rest!", CFG.colors.dim);
+  var r;
+  try {
+    r = M.H.act(M, pi, a);
+  } catch (e) {
+    logErr("act:" + M.key, e);
+    r = "Something went wrong.";
+  }
+  if (r === true) {
+    pl.tmo = 0;
+    if (pl.auto) {
+      pl.auto = false;
+      msg(pid, "Welcome back - you are in control.", CFG.colors.good);
+    }
+    pruneSel(p, pl.hand);
+    p.ver++;
+    markDirty(T);
+  } else if (typeof r === "string") {
+    msg(pid, r, CFG.colors.warn);
+    sound(pid, "uiClick", 0.3, 0.6);
+  }
+}
+function pruneSel(p, hand) {
+  p.sel = p.sel.filter(function (id) {
+    for (var i = 0; i < hand.length; i++) if (hand[i].id === id) return true;
+    return false;
+  });
+  p.cursor = clamp(p.cursor, 0, Math.max(0, hand.length - 1));
+}
+
+/* =========================================================================
+ * [8] GAME_HANDLERS
+ *   各ハンドラが実装するもの:
+ *     key, name, howto, ui("multi"|"single"|"pick")
+ *     setup(M)              配札と初期化
+ *     act(M, pi, a)         操作 a を検証・実行。true / エラーメッセージ文字列
+ *     timeout(M, pi)        時間切れ時の自動行動
+ *     bot(M, pi)            CPU の行動
+ *     tick(M, t)?           ターン以外の時間処理（ダウト受付など）
+ *     info(M, viewerPi)     HUD に出す場の情報（CustomTextStyling の配列）
+ *     center(M)             卓中央の表示 { color, label, bg, deck }
+ *     buttons(M, pi)        その人に出すボタン
+ *     title(M, place, n)    順位の称号
+ *     interactor(M, pi)?    pi の手札メッシュを操作できる pid（既定は本人）
+ *   新しいゲームはこの形のオブジェクトを GAME_HANDLERS に追加するだけでよい。
+ * ========================================================================= */
+function S(str, color, bold, size) {
+  var st = { color: color || CFG.colors.text };
+  if (bold) st.fontWeight = "700";
+  if (size) st.fontSize = size;
+  return { str: str, style: st };
+}
+function btn(id, icon, key, desc) {
+  return { id: id, icon: icon, keycode: key, description: desc };
+}
+var NAV_BTNS = [btn("left", "arrow-left", "ArrowLeft", "Move left"), btn("right", "arrow-right", "ArrowRight", "Move right")];
+var SEL_BTN = btn("sel", "arrow-up", "ArrowUp", "Select / unselect card");
+
+/* ---------- (1) 大富豪 Daifugo ---------- */
+function dfgStr(c) {
+  if (isJoker(c)) return 99;
+  return c.r >= 3 ? c.r : c.r + 13; // 3..K=3..13, A=14, 2=15
+}
+function dfgSort(hand) {
+  var so = { S: 0, H: 1, D: 2, C: 3, X: 4 };
+  hand.sort(function (a, b) {
+    return dfgStr(a) - dfgStr(b) || so[a.s] - so[b.s];
+  });
+}
+function dfgCombo(cards) {
+  if (!cards.length || cards.length > 6) return null;
+  var nj = cards.filter(function (c) {
+    return !isJoker(c);
+  });
+  if (!nj.length) return { n: cards.length, str: 99, has8: false };
+  for (var i = 1; i < nj.length; i++) if (nj[i].r !== nj[0].r) return null;
+  return { n: cards.length, str: dfgStr(nj[0]), has8: nj[0].r === 8 };
+}
+function dfgBeats(M, combo) {
+  var f = M.d.field;
+  if (!f) return true;
+  if (combo.n !== f.n) return false;
+  if (combo.str === 99) return f.str !== 99;
+  if (f.str === 99) return false;
+  return M.d.rev ? combo.str < f.str : combo.str > f.str;
+}
+function dfgWeak(M, str) {
+  // 小さいほど弱い（革命を考慮）。ジョーカーは常に最強
+  if (str === 99) return 1000;
+  return M.d.rev ? -str : str;
+}
+function dfgGroups(hand) {
+  var map = {},
+    out = [];
+  for (var i = 0; i < hand.length; i++) {
+    var c = hand[i];
+    if (isJoker(c)) continue;
+    if (!map[c.r]) {
+      map[c.r] = { str: dfgStr(c), cards: [] };
+      out.push(map[c.r]);
+    }
+    map[c.r].cards.push(c);
+  }
+  return out;
+}
+function dfgAfterPass(M, pi) {
+  var last = M.d.last;
+  var lastActive = last >= 0 && !M.players[last].out;
+  var need = activeCount(M) - (lastActive ? 1 : 0);
+  if (M.d.passes >= need) {
+    M.d.field = null;
+    M.d.passes = 0;
+    var leader = lastActive ? last : nextActive(M, last >= 0 ? last : pi, 1);
+    addLog(M, "All passed. " + M.players[leader].name + " leads.");
+    setTurn(M, leader);
+  } else setTurn(M, nextActive(M, pi, 1));
+}
+
+var DAIFUGO = {
+  key: "daifugo",
+  name: "Daifugo",
+  howto: "Play stronger cards of the same count. 3 low, 2 high, Joker top. 8 clears. 4 cards = Revolution.",
+  ui: "multi",
+  setup: function (M) {
+    var deck = shuffle(trumpDeck(CFG.games.daifugo.jokers));
+    dealAll(M, deck);
+    M.players.forEach(function (p) {
+      dfgSort(p.hand);
+    });
+    M.d = { field: null, rev: false, last: -1, passes: 0 };
+    var st = -1;
+    M.players.forEach(function (p, i) {
+      p.hand.forEach(function (c) {
+        if (c.s === "D" && c.r === 3) st = i;
+      });
+    });
+    if (st < 0) st = rint(M.players.length);
+    addLog(M, M.players[st].name + " has 3" + CFG.suitSymbols.D + " and starts.");
+    setTurn(M, st);
+  },
+  act: function (M, pi, a) {
+    var p = M.players[pi];
+    var g = CFG.games.daifugo;
+    if (M.turn !== pi) return "Not your turn.";
+    if (a.type === "pass") {
+      if (!M.d.field) return "You lead - play any card(s).";
+      M.d.passes++;
+      addLog(M, p.name + " passed.");
+      dfgAfterPass(M, pi);
+      return true;
+    }
+    if (a.type !== "play") return "Select cards, then Play (Z) or Pass (X).";
+    var cards = findCards(p.hand, a.ids || []);
+    if (!cards || !cards.length) return "Select cards first (Up arrow or right-click a card).";
+    var combo = dfgCombo(cards);
+    if (!combo) return "Cards must share one number (Joker is wild).";
+    if (!dfgBeats(M, combo)) {
+      var f = M.d.field;
+      return combo.n !== f.n ? "You must play " + f.n + " card(s)." : "Too weak. Need " + (M.d.rev ? "weaker (Revolution)" : "stronger") + " cards.";
+    }
+    removeCards(p.hand, cards);
+    M.d.field = { n: combo.n, str: combo.str, cards: cards };
+    M.d.last = pi;
+    M.d.passes = 0;
+    addLog(M, p.name + ": " + cardsText(cards));
+    if (g.revolution && combo.n >= 4) {
+      M.d.rev = !M.d.rev;
+      addLog(M, M.d.rev ? "REVOLUTION! Weak cards are now strong." : "Counter-revolution! Order is back.", true, CFG.colors.gold);
+      tableSound(M.T, "levelup", 0.5, 0.7);
+    }
+    if (!p.hand.length) finishPlayer(M, pi);
+    if (activeCount(M) <= 1) {
+      endMatch(M, false);
+      return true;
+    }
+    if (g.eightCut && combo.has8) {
+      M.d.field = null;
+      M.d.passes = 0;
+      var lead = p.out ? nextActive(M, pi, 1) : pi;
+      addLog(M, "8-Cut! Field cleared. " + M.players[lead].name + " leads.", true, CFG.colors.accent);
+      setTurn(M, lead);
+      return true;
+    }
+    setTurn(M, nextActive(M, pi, 1));
+    return true;
+  },
+  timeout: function (M, pi) {
+    var p = M.players[pi];
+    if (M.d.field) return DAIFUGO.act(M, pi, { type: "pass" });
+    var best = null;
+    p.hand.forEach(function (c) {
+      if (!best || dfgWeak(M, dfgStr(c)) < dfgWeak(M, dfgStr(best))) best = c;
+    });
+    if (best) DAIFUGO.act(M, pi, { type: "play", ids: [best.id] });
+  },
+  bot: function (M, pi) {
+    var p = M.players[pi];
+    var groups = dfgGroups(p.hand);
+    var jokers = p.hand.filter(isJoker);
+    var weak = function (gr) {
+      return dfgWeak(M, gr.str);
+    };
+    groups.sort(function (a, b) {
+      return weak(a) - weak(b);
+    });
+    var ids = function (cards) {
+      return cards.map(function (c) {
+        return c.id;
+      });
+    };
+    var f = M.d.field;
+    if (!f) {
+      if (CFG.games.daifugo.revolution) {
+        for (var q = 0; q < groups.length; q++) {
+          if (groups[q].cards.length >= 4) {
+            var low = 0;
+            groups.forEach(function (gr) {
+              if (gr.str <= 9) low += gr.cards.length;
+            });
+            if ((!M.d.rev && low > p.hand.length / 2) || (M.d.rev && low < p.hand.length / 2)) return DAIFUGO.act(M, pi, { type: "play", ids: ids(groups[q].cards) });
+          }
+        }
+      }
+      if (groups.length) {
+        // 最強カードからは出さない（手札が少ないときを除く）
+        var g0 = groups[0]; // 最も弱い数字から出す（4枚は革命になるので最大3枚）
+        return DAIFUGO.act(M, pi, { type: "play", ids: ids(g0.cards.slice(0, Math.min(3, g0.cards.length))) });
+      }
+      return DAIFUGO.act(M, pi, { type: "play", ids: ids(jokers) });
+    }
+    for (var i = 0; i < groups.length; i++) {
+      var gr = groups[i];
+      if (gr.cards.length >= f.n && dfgBeats(M, { n: f.n, str: gr.str })) {
+        // 強いカードを序盤に浪費しない
+        if (weak(gr) >= dfgWeak(M, M.d.rev ? 3 : 14) && p.hand.length > 6 && Math.random() < 0.5) break;
+        return DAIFUGO.act(M, pi, { type: "play", ids: ids(gr.cards.slice(0, f.n)) });
+      }
+    }
+    if (jokers.length) {
+      if (f.n === 1 && f.str !== 99 && (p.hand.length <= 4 || Math.random() < 0.25)) return DAIFUGO.act(M, pi, { type: "play", ids: [jokers[0].id] });
+      for (var j = 0; j < groups.length; j++) {
+        var gj = groups[j];
+        if (gj.cards.length < f.n && gj.cards.length + jokers.length >= f.n && dfgBeats(M, { n: f.n, str: gj.str }) && p.hand.length <= 6) {
+          return DAIFUGO.act(M, pi, { type: "play", ids: ids(gj.cards.concat(jokers.slice(0, f.n - gj.cards.length))) });
+        }
+      }
+    }
+    return DAIFUGO.act(M, pi, { type: "pass" });
+  },
+  info: function (M) {
+    var C = CFG.colors;
+    var out = [S("Field: ", C.dim)];
+    if (M.d.field) {
+      M.d.field.cards.forEach(function (c) {
+        out = out.concat(cardToks(c, "hud", "15px"));
+        out.push(S(" "));
+      });
+    } else out.push(S("empty - lead anything", C.dim));
+    out.push(S("\n"));
+    if (M.d.rev) out.push(S("REVOLUTION: weak beats strong\n", C.gold, true));
+    return out;
+  },
+  center: function (M) {
+    if (!M.d.field) return { color: CFG.render.pileWhite, label: [S("Field empty", "#333333", true)], bg: CFG.colors.tagBg };
+    var lbl = [];
+    M.d.field.cards.forEach(function (c) {
+      lbl = lbl.concat(cardToks(c, "tag"));
+      lbl.push(S(" ", "#333333"));
+    });
+    if (M.d.rev) lbl.push(S("REV", "#b8860b", true));
+    return { color: CFG.render.pileWhite, label: lbl, bg: CFG.colors.tagBg };
+  },
+  buttons: function (M, pi) {
+    var b = NAV_BTNS.concat([SEL_BTN]);
+    if (M.turn === pi) {
+      b.push(btn("play", "check", "KeyZ", "Play selected"));
+      if (M.d.field) b.push(btn("pass", "forward", "KeyX", "Pass"));
+    }
+    return b;
+  },
+  hint: function (M, pi) {
+    return M.turn === pi ? (M.d.field ? "Select cards  Z play  X pass" : "You lead: select cards  Z play") : "Arrows + Up to pre-select";
+  },
+  title: function (M, place, n) {
+    if (place === 1) return "Tycoon";
+    if (place === n) return "Beggar";
+    if (n >= 4 && place === 2) return "Rich";
+    if (n >= 4 && place === n - 1) return "Poor";
+    return "Commoner";
+  },
+};
+
+/* ---------- (2) ババ抜き Old Maid ---------- */
+function omDiscardPairs(hand) {
+  var byRank = {},
+    removed = 0;
+  hand.forEach(function (c) {
+    if (isJoker(c)) return;
+    (byRank[c.r] = byRank[c.r] || []).push(c);
+  });
+  for (var r in byRank) {
+    var list = byRank[r];
+    var pairs = Math.floor(list.length / 2) * 2;
+    removeCards(hand, list.slice(0, pairs));
+    removed += pairs;
+  }
+  return removed;
+}
+function omTarget(M) {
+  if (M.turn < 0) return -1;
+  var t = nextActive(M, M.turn, 1);
+  return t === M.turn ? -1 : t;
+}
+var OLDMAID = {
+  key: "oldmaid",
+  name: "Old Maid",
+  howto: "Draw a card from the next player. Pairs are discarded. Do not end with the Joker!",
+  ui: "pick",
+  setup: function (M) {
+    var deck = shuffle(trumpDeck(1));
+    dealAll(M, deck);
+    var total = 0;
+    M.players.forEach(function (p) {
+      total += omDiscardPairs(p.hand);
+      shuffle(p.hand);
+    });
+    M.d = { discarded: total };
+    addLog(M, "Pairs discarded: " + total / 2 + ".");
+    M.players.forEach(function (p, i) {
+      if (!p.hand.length) finishPlayer(M, i);
+    });
+    if (activeCount(M) <= 1) return endMatch(M, false);
+    var starters = [];
+    M.players.forEach(function (p, i) {
+      if (!p.out) starters.push(i);
+    });
+    setTurn(M, pickOne(starters));
+  },
+  act: function (M, pi, a) {
+    if (M.turn !== pi) return "Not your turn.";
+    if (a.type !== "pick") return "Choose a card to draw (arrows + Z, or right-click a card).";
+    var ti = omTarget(M);
+    if (ti < 0) return "No one to draw from.";
+    var p = M.players[pi],
+      tg = M.players[ti];
+    var idx = clamp(a.index | 0, 0, tg.hand.length - 1);
+    var card = tg.hand.splice(idx, 1)[0];
+    if (!card) return "No card there.";
+    var pair = null;
+    if (!isJoker(card)) {
+      for (var i = 0; i < p.hand.length; i++) if (!isJoker(p.hand[i]) && p.hand[i].r === card.r) pair = p.hand[i];
+    }
+    if (pair) {
+      removeCards(p.hand, [pair]);
+      M.d.discarded += 2;
+    } else p.hand.push(card);
+    shuffle(p.hand);
+    shuffle(tg.hand);
+    msg(p.pid, "You drew " + cardText(card) + (pair ? " - pair discarded." : "."), pair ? CFG.colors.good : CFG.colors.text);
+    msg(tg.pid, p.name + " took your " + cardText(card) + ".", CFG.colors.dim);
+    addLog(M, p.name + " drew from " + tg.name + (pair ? " - pair!" : "."));
+    if (!tg.hand.length) finishPlayer(M, ti);
+    if (!p.hand.length) finishPlayer(M, pi);
+    if (activeCount(M) <= 1) {
+      M.players.forEach(function (q) {
+        if (!q.out) addLog(M, q.name + " is left with the Joker!", true, CFG.colors.warn);
+      });
+      endMatch(M, false);
+      return true;
+    }
+    setTurn(M, nextActive(M, pi, 1));
+    return true;
+  },
+  timeout: function (M, pi) {
+    var ti = omTarget(M);
+    if (ti >= 0) OLDMAID.act(M, pi, { type: "pick", index: rint(M.players[ti].hand.length) });
+  },
+  bot: function (M, pi) {
+    OLDMAID.timeout(M, pi);
+  },
+  interactor: function (M, pi) {
+    // ババ抜きでは「引く人」が相手の手札を右クリックで選べる
+    if (M.turn < 0 || M.over) return null;
+    if (omTarget(M) !== pi) return null;
+    var dr = M.players[M.turn];
+    return dr.pid && !dr.auto ? dr.pid : null;
+  },
+  interactPrompt: "Draw this card",
+  info: function (M, vpi) {
+    var C = CFG.colors;
+    var out = [S("Pairs discarded: " + M.d.discarded / 2 + "\n", C.dim)];
+    var ti = omTarget(M);
+    if (ti >= 0 && M.turn >= 0) out.push(S(M.players[M.turn].name + " draws from " + M.players[ti].name + "\n", C.text));
+    if (vpi >= 0 && vpi === M.turn && ti >= 0) {
+      var p = PL[M.players[vpi].pid];
+      var n = M.players[ti].hand.length;
+      var cur = p ? clamp(p.pickCur, 0, n - 1) : 0;
+      out.push(S("Pick from " + M.players[ti].name + ":\n", C.accent, true));
+      for (var i = 0; i < n; i++) {
+        out.push(S(i === cur ? ">[" + (i + 1) + "]< " : " [" + (i + 1) + "]  ", i === cur ? C.gold : C.text, i === cur));
+        if (i % 8 === 7) out.push(S("\n"));
+      }
+      out.push(S("\n"));
+    }
+    return out;
+  },
+  center: function (M) {
+    return { color: CFG.render.pileWhite, label: [S("Pairs " + M.d.discarded / 2, "#333333", true)], bg: CFG.colors.tagBg };
+  },
+  buttons: function (M, pi) {
+    if (M.turn !== pi) return [];
+    return NAV_BTNS.concat([btn("play", "hand", "KeyZ", "Draw the chosen card")]);
+  },
+  hint: function (M, pi) {
+    return M.turn === pi ? "Arrows choose a card  Z draw  (or right-click their card)" : "Wait for your turn";
+  },
+  title: function (M, place, n) {
+    if (place === n) return "Old Maid";
+    return place === 1 ? "Winner" : "Safe";
+  },
+};
+
+/* ---------- (3) UNO ---------- */
+function unoTop(M) {
+  return M.d.disc[M.d.disc.length - 1];
+}
+function unoCanPlay(M, c) {
+  return c.c === "W" || c.c === M.d.color || c.v === unoTop(M).v;
+}
+function unoSort(hand) {
+  var co = { R: 0, B: 1, Y: 2, G: 3, W: 4 };
+  var vo = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "S", "R", "D2", "W", "W4"];
+  hand.sort(function (a, b) {
+    return co[a.c] - co[b.c] || vo.indexOf(a.v) - vo.indexOf(b.v);
+  });
+}
+function unoBestColor(hand) {
+  var cnt = { R: 0, B: 0, Y: 0, G: 0 },
+    best = pickOne(UNO_COLORS);
+  hand.forEach(function (c) {
+    if (c.c !== "W") cnt[c.c]++;
+  });
+  UNO_COLORS.forEach(function (k) {
+    if (cnt[k] > cnt[best]) best = k;
+  });
+  return best;
+}
+function unoDraw(M, pi, n) {
+  var p = M.players[pi],
+    got = [];
+  for (var i = 0; i < n; i++) {
+    if (!M.d.draw.length) {
+      var top = M.d.disc.pop();
+      M.d.draw = shuffle(M.d.disc);
+      M.d.disc = [top];
+      if (M.d.draw.length) addLog(M, "Deck reshuffled.");
+    }
+    if (!M.d.draw.length) break;
+    var c = M.d.draw.pop();
+    p.hand.push(c);
+    got.push(c);
+  }
+  delete M.d.declared[pi];
+  delete M.d.due[pi];
+  unoSort(p.hand);
+  return got;
+}
+function unoAfterPlay(M, pi, card) {
+  var g = CFG.games.uno;
+  var p = M.players[pi];
+  M.d.drawn = -1;
+  M.d.pend = null;
+  addLog(M, p.name + ": " + cardText(card) + (card.c === "W" ? " -> " + UNO_COLOR_NAME[M.d.color] : ""));
+  if (!p.hand.length) {
+    finishPlayer(M, pi);
+    if (!g.playUntilOne || activeCount(M) <= 1) {
+      endMatch(M, true);
+      return;
+    }
+  } else if (p.hand.length === 1) {
+    if (M.d.declared[pi]) addLog(M, p.name + ": UNO!", true, CFG.colors.gold);
+    else M.d.due[pi] = now() + CFG.timing.unoGraceSec * 1000;
+  }
+  delete M.d.declared[pi];
+  var v = card.v;
+  if (v === "R") {
+    M.dir *= -1;
+    addLog(M, "Reverse!");
+    if (activeCount(M) === 2 && !p.out) return setTurn(M, pi);
+    return setTurn(M, nextActive(M, pi, M.dir));
+  }
+  if (v === "S" || v === "D2" || v === "W4") {
+    var vi = nextActive(M, pi, M.dir);
+    if (v === "D2" || v === "W4") {
+      var k = v === "D2" ? 2 : 4;
+      unoDraw(M, vi, k);
+      addLog(M, M.players[vi].name + " draws " + k + " and is skipped.");
+    } else addLog(M, M.players[vi].name + " is skipped.");
+    return setTurn(M, nextActive(M, vi, M.dir));
+  }
+  setTurn(M, nextActive(M, pi, M.dir));
+}
+var UNO = {
+  key: "uno",
+  name: "UNO",
+  howto: "Match color or number. Wild changes color. Call UNO (V) at 1 card!",
+  ui: "single",
+  setup: function (M) {
+    var deck = shuffle(unoDeck());
+    var hs = CFG.games.uno.handSize || 7;
+    M.players.forEach(function (p) {
+      for (var i = 0; i < hs; i++) p.hand.push(deck.pop());
+      unoSort(p.hand);
+    });
+    var first = deck.pop();
+    var guard = 0;
+    while (!/^[0-9]$/.test(first.v) && guard++ < 200) {
+      deck.unshift(first);
+      first = deck.pop();
+    }
+    M.d = { draw: deck, disc: [first], color: first.c, drawn: -1, pend: null, declared: {}, due: {} };
+    M.dir = 1;
+    addLog(M, "First card: " + cardText(first));
+    setTurn(M, rint(M.players.length));
+  },
+  act: function (M, pi, a) {
+    var p = M.players[pi];
+    if (a.type === "uno") {
+      if (p.hand.length === 2 && M.turn === pi) {
+        M.d.declared[pi] = true;
+        msg(p.pid, "UNO ready - now play your card.", CFG.colors.good);
+        return true;
+      }
+      if (p.hand.length === 1 && M.d.due[pi]) {
+        delete M.d.due[pi];
+        addLog(M, p.name + ": UNO!", true, CFG.colors.gold);
+        return true;
+      }
+      return "Call UNO when you have 2 cards on your turn, or right after going down to 1.";
+    }
+    if (M.turn !== pi) return "Not your turn.";
+    if (M.phase === "color") {
+      if (a.type !== "color" || UNO_COLORS.indexOf(a.color) < 0) return "Choose a color first (keys 1-4).";
+      M.d.color = a.color;
+      unoAfterPlay(M, pi, M.d.pend);
+      return true;
+    }
+    if (a.type === "play") {
+      var cards = findCards(p.hand, a.ids || []);
+      if (!cards || cards.length !== 1) return "Choose one card.";
+      var c = cards[0];
+      if (M.phase === "drawn" && c.id !== M.d.drawn) return "You can only play the card you drew, or Pass (X).";
+      if (!unoCanPlay(M, c)) return "Can't play that. Match the color (" + UNO_COLOR_NAME[M.d.color] + ") or the number/symbol.";
+      removeCards(p.hand, [c]);
+      M.d.disc.push(c);
+      if (c.c === "W") {
+        if (a.color && UNO_COLORS.indexOf(a.color) >= 0) M.d.color = a.color;
+        else {
+          M.d.pend = c;
+          setPhase(M, "color");
+          return true;
+        }
+      } else M.d.color = c.c;
+      unoAfterPlay(M, pi, c);
+      return true;
+    }
+    if (a.type === "draw") {
+      if (M.phase !== "turn") return "You already drew. Play it (Z) or Pass (X).";
+      var got = unoDraw(M, pi, 1);
+      if (!got.length) {
+        addLog(M, "No cards left to draw.");
+        setTurn(M, nextActive(M, pi, M.dir));
+        return true;
+      }
+      msg(p.pid, "You drew " + cardText(got[0]) + ".", CFG.colors.dim);
+      addLog(M, p.name + " drew a card.");
+      if (unoCanPlay(M, got[0])) {
+        M.d.drawn = got[0].id;
+        var pp = PL[p.pid];
+        if (pp) pp.cursor = p.hand.indexOf(got[0]);
+        setPhase(M, "drawn");
+      } else setTurn(M, nextActive(M, pi, M.dir));
+      return true;
+    }
+    if (a.type === "pass") {
+      if (M.phase !== "drawn") return "Draw a card first (X).";
+      addLog(M, p.name + " passed.");
+      M.d.drawn = -1;
+      setTurn(M, nextActive(M, pi, M.dir));
+      return true;
+    }
+    return "Play (Z) or Draw (X).";
+  },
+  tick: function (M, t) {
+    for (var k in M.d.due) {
+      if (t < M.d.due[k]) continue;
+      var pi = Number(k);
+      delete M.d.due[k];
+      var p = M.players[pi];
+      if (!p || p.out || p.hand.length !== 1) continue;
+      var pen = CFG.games.uno.unoPenalty || 0;
+      if (pen > 0) {
+        unoDraw(M, pi, pen);
+        addLog(M, p.name + " forgot to call UNO! +" + pen + " cards.", true, CFG.colors.warn);
+      } else addLog(M, p.name + " has 1 card left!", true, CFG.colors.gold);
+    }
+  },
+  timeout: function (M, pi) {
+    var p = M.players[pi];
+    if (M.phase === "color") return UNO.act(M, pi, { type: "color", color: unoBestColor(p.hand) });
+    if (M.phase === "drawn") return UNO.act(M, pi, { type: "pass" });
+    UNO.act(M, pi, { type: "draw" });
+    if (!M.over && M.turn === pi && M.phase === "drawn") UNO.act(M, pi, { type: "pass" });
+  },
+  bot: function (M, pi) {
+    var p = M.players[pi];
+    if (M.phase === "color") return UNO.act(M, pi, { type: "color", color: unoBestColor(p.hand) });
+    if (M.phase === "drawn") {
+      var dc = findCards(p.hand, [M.d.drawn]);
+      if (dc && unoCanPlay(M, dc[0])) {
+        if (p.hand.length === 2) M.d.declared[pi] = Math.random() < 0.9;
+        return UNO.act(M, pi, { type: "play", ids: [dc[0].id], color: unoBestColor(p.hand) });
+      }
+      return UNO.act(M, pi, { type: "pass" });
+    }
+    var playable = p.hand.filter(function (c) {
+      return unoCanPlay(M, c);
+    });
+    if (!playable.length) return UNO.act(M, pi, { type: "draw" });
+    var nx = M.players[nextActive(M, pi, M.dir)];
+    var score = function (c) {
+      var s = 0;
+      if (c.c === "W") s -= c.v === "W4" ? 30 : 20;
+      if (c.c === M.d.color) s += 10;
+      if (nx && nx.hand.length <= 2 && (c.v === "S" || c.v === "D2" || c.v === "W4" || c.v === "R")) s += 40;
+      if (/^[0-9]$/.test(c.v)) s += Number(c.v) * 0.3;
+      return s + Math.random();
+    };
+    playable.sort(function (a, b) {
+      return score(b) - score(a);
+    });
+    if (p.hand.length === 2) M.d.declared[pi] = Math.random() < 0.9;
+    var rest = p.hand.filter(function (c) {
+      return c !== playable[0];
+    });
+    return UNO.act(M, pi, { type: "play", ids: [playable[0].id], color: unoBestColor(rest) });
+  },
+  info: function (M) {
+    var C = CFG.colors;
+    var out = [S("Top: ", C.dim)].concat(cardToks(unoTop(M), "hud", "15px"));
+    out.push(S("   Color: ", C.dim));
+    out.push(S(UNO_COLOR_NAME[M.d.color].toUpperCase(), C.uno[M.d.color], true));
+    out.push(S("\nDirection: " + (M.dir > 0 ? ">> clockwise" : "<< counter") + "   Deck: " + M.d.draw.length + "\n", C.dim));
+    return out;
+  },
+  center: function (M) {
+    var top = unoTop(M);
+    return {
+      color: CFG.colors.unoRGB[M.d.color],
+      label: cardToks(top, "tag").concat(top.c === "W" ? [S(" " + UNO_COLOR_NAME[M.d.color], "#ffffff", true)] : []),
+      bg: top.c === "W" ? "#1c1c1c" : CFG.colors.uno[top.c],
+      deck: "Deck " + M.d.draw.length,
+    };
+  },
+  buttons: function (M, pi) {
+    var p = M.players[pi];
+    var b = [];
+    var canUno = (M.turn === pi && p.hand.length === 2) || (p.hand.length === 1 && M.d.due[pi]);
+    if (M.turn === pi && M.phase === "color") {
+      return [
+        btn("c_R", "circle", "Digit1", "Red"),
+        btn("c_B", "circle", "Digit2", "Blue"),
+        btn("c_Y", "circle", "Digit3", "Yellow"),
+        btn("c_G", "circle", "Digit4", "Green"),
+      ];
+    }
+    b = b.concat(NAV_BTNS);
+    if (M.turn === pi) {
+      if (M.phase === "drawn") {
+        b.push(btn("play", "check", "KeyZ", "Play the drawn card"));
+        b.push(btn("pass", "forward", "KeyX", "Pass"));
+      } else {
+        b.push(btn("play", "check", "KeyZ", "Play card"));
+        b.push(btn("draw", "layer-group", "KeyX", "Draw a card"));
+      }
+    }
+    if (canUno) b.push(btn("uno", "bullhorn", "KeyV", "Call UNO!"));
+    return b;
+  },
+  hint: function (M, pi) {
+    if (M.turn !== pi) return "Wait for your turn";
+    if (M.phase === "color") return "Choose a color: 1 Red  2 Blue  3 Yellow  4 Green";
+    if (M.phase === "drawn") return "Z play the drawn card  X pass";
+    return "Arrows choose  Z play  X draw";
+  },
+  title: function (M, place) {
+    return place === 1 ? "Winner" : "#" + place;
+  },
+};
+
+/* ---------- (4) ダウト Doubt ---------- */
+function dbtSort(hand) {
+  hand.sort(function (a, b) {
+    return a.r - b.r || (a.s < b.s ? -1 : 1);
+  });
+}
+function dbtEnd(M) {
+  M.hold = false;
+  M.phase = "turn";
+  M.d.bots = [];
+}
+function dbtNext(M, fromPi) {
+  M.d.turns++;
+  var lim = CFG.games.doubt.maxTurns || 0;
+  if (lim && M.d.turns >= lim) {
+    addLog(M, "Turn limit reached - fewest cards wins.", true, CFG.colors.gold);
+    return endMatch(M, true);
+  }
+  M.d.rank = (M.d.rank % 13) + 1;
+  setTurn(M, nextActive(M, fromPi, 1));
+}
+function dbtResolve(M, qi) {
+  var L = M.d.last;
+  if (!L) return;
+  var q = M.players[qi],
+    pl = M.players[L.pi];
+  var lie = L.cards.some(function (c) {
+    return c.r !== L.rank;
+  });
+  var n = M.d.pile.length;
+  var taker = lie ? pl : q;
+  addLog(M, q.name + " says DOUBT! Cards: " + cardsText(L.cards), true, CFG.colors.accent);
+  addLog(M, (lie ? "LIE! " : "TRUE! ") + taker.name + " takes the pile (" + n + ").", true, lie ? CFG.colors.good : CFG.colors.warn);
+  taker.hand = taker.hand.concat(M.d.pile);
+  dbtSort(taker.hand);
+  M.d.pile = [];
+  M.d.last = null;
+  dbtEnd(M);
+  tableSound(M.T, "uiClick", 0.6, 0.6);
+  if (!lie && !pl.hand.length) {
+    finishPlayer(M, L.pi);
+    return endMatch(M, true);
+  }
+  dbtNext(M, L.pi);
+}
+function dbtNoDoubt(M) {
+  var L = M.d.last;
+  M.d.last = null;
+  dbtEnd(M);
+  if (L && !M.players[L.pi].hand.length) {
+    finishPlayer(M, L.pi);
+    return endMatch(M, true);
+  }
+  dbtNext(M, L ? L.pi : M.turn);
+}
+function dbtChoose(M, pi, bluffy) {
+  var p = M.players[pi],
+    rank = M.d.rank,
+    max = CFG.games.doubt.maxCards || 4;
+  var truth = p.hand.filter(function (c) {
+    return c.r === rank;
+  });
+  if (truth.length) {
+    var pick = truth.slice(0, max);
+    if (bluffy && pick.length < max && p.hand.length > pick.length + 3 && Math.random() < 0.2) {
+      var extra = p.hand.filter(function (c) {
+        return c.r !== rank;
+      });
+      if (extra.length) pick.push(pickOne(extra));
+    }
+    return pick;
+  }
+  // 次に回ってくるまで最も遠い数字のカードを嘘で出す
+  var best = null,
+    bd = -1;
+  p.hand.forEach(function (c) {
+    var d = (c.r - rank + 13) % 13;
+    if (d > bd) {
+      bd = d;
+      best = c;
+    }
+  });
+  return best ? [best] : [];
+}
+var DOUBT = {
+  key: "doubt",
+  name: "Doubt",
+  howto: "Play 1-4 cards face down as the called number. Lying is allowed. Press C to call DOUBT!",
+  ui: "multi",
+  setup: function (M) {
+    var deck = shuffle(trumpDeck(0));
+    dealAll(M, deck);
+    M.players.forEach(function (p) {
+      dbtSort(p.hand);
+    });
+    M.d = { pile: [], rank: 1, last: null, end: 0, bots: [], turns: 0 };
+    setTurn(M, rint(M.players.length));
+  },
+  act: function (M, pi, a) {
+    var p = M.players[pi];
+    if (a.type === "doubt") {
+      if (M.phase !== "doubt" || !M.d.last) return "Nothing to doubt right now.";
+      if (M.d.last.pi === pi) return "You can't doubt yourself.";
+      dbtResolve(M, pi);
+      return true;
+    }
+    if (M.turn !== pi) return "Not your turn.";
+    if (M.phase !== "turn") return "Wait for the doubt window to close.";
+    if (a.type !== "play") return "Select 1-" + CFG.games.doubt.maxCards + " cards and press Z.";
+    var cards = findCards(p.hand, a.ids || []);
+    if (!cards || !cards.length) return "Select cards first (Up arrow or right-click a card).";
+    if (cards.length > (CFG.games.doubt.maxCards || 4)) return "Play at most " + CFG.games.doubt.maxCards + " cards.";
+    removeCards(p.hand, cards);
+    M.d.pile = M.d.pile.concat(cards);
+    M.d.last = { pi: pi, cards: cards, rank: M.d.rank };
+    addLog(M, p.name + " played " + cards.length + " x " + RANK_TXT[M.d.rank] + ".", true, CFG.colors.text);
+    // ダウトできる人間がいなければ受付時間を短縮（CPU だけの待ち時間を減らす）
+    var humanCanDoubt = M.players.some(function (q, qi) {
+      return qi !== pi && !q.out && q.pid && !q.auto;
+    });
+    var win = (humanCanDoubt ? CFG.timing.doubtSec : Math.min(1.5, CFG.timing.doubtSec)) * 1000;
+    M.d.end = now() + win;
+    M.hold = true;
+    setPhase(M, "doubt");
+    // CPU のダウト判断
+    M.d.bots = [];
+    M.players.forEach(function (b, bi) {
+      if (bi === pi || b.out || !b.bot) return;
+      var own = b.hand.filter(function (c) {
+        return c.r === M.d.rank;
+      }).length;
+      var sure = own + cards.length > 4;
+      var left = p.hand.length;
+      // 確実な嘘は必ず指摘。上がり間際・大量出しほど疑う
+      var prob = sure ? 1 : left === 0 ? 0.65 : left <= 2 ? 0.35 : cards.length >= 3 ? 0.25 : 0.05;
+      if (Math.random() < prob) M.d.bots.push({ pi: bi, at: now() + (sure ? rnd(300, Math.min(1500, win - 200)) : rnd(Math.min(900, win / 2), win - 200)) });
+    });
+    return true;
+  },
+  tick: function (M, t) {
+    if (M.phase !== "doubt") return;
+    for (var i = 0; i < M.d.bots.length; i++) {
+      if (t >= M.d.bots[i].at && !M.players[M.d.bots[i].pi].out) return dbtResolve(M, M.d.bots[i].pi);
+    }
+    if (t >= M.d.end) dbtNoDoubt(M);
+  },
+  timeout: function (M, pi) {
+    var c = dbtChoose(M, pi, false);
+    if (c.length)
+      DOUBT.act(M, pi, {
+        type: "play",
+        ids: c.map(function (x) {
+          return x.id;
+        }),
+      });
+  },
+  bot: function (M, pi) {
+    var c = dbtChoose(M, pi, true);
+    if (c.length)
+      DOUBT.act(M, pi, {
+        type: "play",
+        ids: c.map(function (x) {
+          return x.id;
+        }),
+      });
+  },
+  info: function (M) {
+    var C = CFG.colors;
+    var out = [S("Call: ", C.dim), S(RANK_TXT[M.d.rank], C.gold, true, "16px"), S("   Pile: " + M.d.pile.length + "\n", C.dim)];
+    if (M.phase === "doubt" && M.d.last) {
+      var L = M.d.last;
+      var secs = Math.max(0, Math.ceil((M.d.end - now()) / 1000));
+      out.push(S(M.players[L.pi].name + " claims " + L.cards.length + " x " + RANK_TXT[L.rank] + "  - Doubt? " + secs + "s\n", C.accent, true));
+    }
+    return out;
+  },
+  center: function (M) {
+    var lbl = [S("Pile " + M.d.pile.length, "#ffffff", true)];
+    if (M.phase === "doubt" && M.d.last) lbl.push(S("  claim " + M.d.last.cards.length + "x" + RANK_TXT[M.d.last.rank], "#ffd24a", true));
+    else lbl.push(S("  next " + RANK_TXT[M.d.rank], "#ffd24a", true));
+    return { color: CFG.render.backTrump, label: lbl, bg: "#1d2b5c" };
+  },
+  buttons: function (M, pi) {
+    var b = [];
+    if (M.phase === "doubt" && M.d.last && M.d.last.pi !== pi) b.push(btn("doubt", "hand", "KeyC", "DOUBT!"));
+    b = b.concat(NAV_BTNS, [SEL_BTN]);
+    if (M.turn === pi && M.phase === "turn") b.push(btn("play", "check", "KeyZ", "Play as " + RANK_TXT[M.d.rank]));
+    return b;
+  },
+  hint: function (M, pi) {
+    if (M.phase === "doubt") return M.d.last && M.d.last.pi !== pi ? "Think it is a lie? Press C to DOUBT!" : "Waiting for doubts...";
+    return M.turn === pi ? "Select 1-4 cards  Z play as " + RANK_TXT[M.d.rank] : "Wait for your turn";
+  },
+  title: function (M, place) {
+    return place === 1 ? "Winner" : "#" + place;
+  },
+};
+
+var GAME_HANDLERS = { daifugo: DAIFUGO, oldmaid: OLDMAID, uno: UNO, doubt: DOUBT };
+
+/* =========================================================================
+ * [9] RENDER  3Dメッシュ / HUD / ボタン
+ * ========================================================================= */
+function createMesh(type, opts, pos, info) {
+  var id = null;
+  try {
+    id = api.attemptCreateMeshEntity(type, opts, "");
+  } catch (e) {
+    logErr("createMesh", e);
+  }
+  if (!id) return null;
+  try {
+    api.setPosition(id, pos[0], pos[1], pos[2]);
+  } catch (e) {}
+  info.id = id;
+  MESH[id] = info;
+  MESH_COUNT++;
+  return id;
+}
+function killMesh(id) {
+  if (!id) return;
+  try {
+    api.deleteMeshEntity(id);
+  } catch (e) {}
+  if (MESH[id]) {
+    delete MESH[id];
+    MESH_COUNT--;
+  }
+}
+function setAll(id, key, val) {
+  try {
+    api.setTargetedPlayerSettingForEveryone(id, key, val, true);
+  } catch (e) {}
+}
+function setFor(pid, id, key, val) {
+  if (!pid) return;
+  try {
+    api.setOtherEntitySetting(pid, id, key, val);
+  } catch (e) {}
+}
+function labelObj(content, bg, border) {
+  var o = { content: content };
+  if (bg) o.backgroundColor = bg;
+  if (border && CFG.render.labelSetting === "nameTagInfo") o.border = { colour: border, style: "solid" };
+  return o;
+}
+
+function killSeatHand(T, si) {
+  var slots = T.view.hands[si];
+  if (!slots) return;
+  for (var i = 0; i < slots.length; i++) killMesh(slots[i].id);
+  T.view.hands[si] = null;
+}
+function clearTableView(T) {
+  for (var si = 0; si < T.view.hands.length; si++) killSeatHand(T, si);
+  T.view.hands = [];
+  killMesh(T.view.pile);
+  killMesh(T.view.deck);
+  T.view.pile = null;
+  T.view.deck = null;
+  T.view.pileKey = "";
+  T.view.pileCol = "";
+  T.view.deckKey = "";
+}
+
+function seatMarkerPos(T, si) {
+  var s = T.seats[si];
+  return [T.c[0] + s.dir[0] * (T.r - 0.1), T.c[1] + 0.25, T.c[2] + s.dir[1] * (T.r - 0.1)];
+}
+function renderSeats(T) {
+  var R = CFG.render,
+    M = T.match;
+  for (var si = 0; si < T.seats.length; si++) {
+    var seat = T.seats[si];
+    if (!seat.marker) {
+      seat.marker = createMesh("BloxdBlock", { blockName: R.seatBlocks.empty, size: 0.3, hideDist: R.hideDist + 16 }, seatMarkerPos(T, si), { type: "seat", t: T.i, s: si });
+      seat.mBlock = R.seatBlocks.empty;
+      seat.mKey = "";
+      if (!seat.marker) continue;
+      setAll(seat.marker, "interactable", true);
+      setAll(seat.marker, "interactionPrompt", "Sit here");
+    }
+    var pl = null,
+      pi = -1;
+    if (M) for (var k = 0; k < M.players.length; k++) if (M.players[k].si === si) {
+      pl = M.players[k];
+      pi = k;
+    }
+    var name = pl ? pl.name : seat.pid ? prec(seat.pid).name : seat.bot || "";
+    var isTurn = M && !M.over && pi >= 0 && M.turn === pi;
+    var block = !name ? R.seatBlocks.empty : pl && pl.out ? R.seatBlocks.out : isTurn ? R.seatBlocks.turn : (pl && pl.bot) || (!pl && seat.bot) ? R.seatBlocks.bot : R.seatBlocks.human;
+    var txt;
+    if (!name) txt = [S("Seat " + (si + 1) + " - open", "#555555", true)];
+    else {
+      txt = [S(si + 1 + " ", "#777777", true), S(name, "#111111", true)];
+      if (pl) {
+        if (pl.out) txt.push(S("  #" + pl.place, "#2e7d32", true));
+        else txt.push(S("  [" + pl.hand.length + "]", "#1d2b5c", true));
+      } else if (T.state === "vote" && T.votes[seat.pid]) txt.push(S("  voted", "#2e7d32", true));
+      if (isTurn) txt.unshift(S("> ", "#c62828", true));
+    }
+    var key = JSON.stringify(txt) + block;
+    if (key !== seat.mKey) {
+      seat.mKey = key;
+      if (block !== seat.mBlock) {
+        try {
+          api.updateMeshEntity(seat.marker, "BloxdBlock", { blockName: block, size: 0.3, hideDist: R.hideDist + 16 });
+        } catch (e) {}
+        seat.mBlock = block;
+      }
+      setAll(seat.marker, R.labelSetting, labelObj(txt, isTurn ? "#fff3b0" : "#f0f0f0", isTurn ? "#ffb300" : null));
+    }
+  }
+}
+
+function renderCenter(T, M) {
+  var R = CFG.render,
+    V = T.view;
+  var info = M.H.center(M);
+  var col = info.color || R.pileWhite;
+  var pos = [T.c[0], T.c[1] + 0.03, T.c[2]];
+  if (!V.pile) {
+    V.pile = createMesh("Box", { width: 0.3, height: 0.05, depth: 0.42, diffuseColor: col, hideDist: R.hideDist }, pos, { type: "pile", t: T.i });
+    V.pileCol = JSON.stringify(col);
+    V.pileKey = "";
+  }
+  if (V.pile) {
+    var ck = JSON.stringify(col);
+    if (ck !== V.pileCol) {
+      V.pileCol = ck;
+      try {
+        api.updateMeshEntity(V.pile, "Box", { width: 0.3, height: 0.05, depth: 0.42, diffuseColor: col, hideDist: R.hideDist });
+      } catch (e) {}
+    }
+    var lk = JSON.stringify(info.label) + info.bg;
+    if (lk !== V.pileKey) {
+      V.pileKey = lk;
+      setAll(V.pile, R.labelSetting, labelObj(info.label, info.bg));
+    }
+  }
+  if (info.deck) {
+    if (!V.deck) {
+      V.deck = createMesh("Box", { width: 0.3, height: 0.12, depth: 0.42, diffuseColor: R.backUno, hideDist: R.hideDist }, [T.c[0] + 0.55, T.c[1] + 0.06, T.c[2]], { type: "pile", t: T.i });
+      V.deckKey = "";
+    }
+    if (V.deck && V.deckKey !== info.deck) {
+      V.deckKey = info.deck;
+      setAll(V.deck, R.labelSetting, labelObj([S(info.deck, "#ffffff", true)], "#222222"));
+    }
+  } else if (V.deck) {
+    killMesh(V.deck);
+    V.deck = null;
+  }
+}
+
+function renderHands(T, M) {
+  var R = CFG.render;
+  var fixed = T.seats.length + 2;
+  var perSeat = Math.max(0, Math.min(R.maxCardsPerSeat, Math.floor((R.maxMeshesPerTable - fixed) / Math.max(1, M.players.length))));
+  var back = M.key === "uno" ? R.backUno : R.backTrump;
+  for (var pi = 0; pi < M.players.length; pi++) {
+    var p = M.players[pi];
+    var si = p.si;
+    var seat = T.seats[si];
+    var slots = T.view.hands[si];
+    if (slots && slots.owner !== p.pid) {
+      killSeatHand(T, si);
+      slots = null;
+    }
+    if (!slots) slots = T.view.hands[si] = [];
+    slots.owner = p.pid;
+    var shown = p.out ? 0 : Math.min(p.hand.length, perSeat);
+    while (slots.length > shown) killMesh(slots.pop().id);
+    var pr = p.pid ? PL[p.pid] : null;
+    var who = M.H.interactor ? M.H.interactor(M, pi) : p.pid && !p.out ? p.pid : null;
+    var prompt = M.H.interactor ? M.H.interactPrompt : M.H.ui === "single" ? "Choose card" : "Select card";
+    var dir = seat.dir,
+      tan = [-dir[1], dir[0]];
+    var alongX = Math.abs(tan[0]) >= Math.abs(tan[1]);
+    var dims = alongX ? [R.cardW, R.cardL] : [R.cardL, R.cardW];
+    var cols = Math.max(1, R.handCols);
+    for (var k = 0; k < shown; k++) {
+      var card = p.hand[k];
+      var row = Math.floor(k / cols),
+        col = k % cols;
+      var inRow = Math.min(cols, shown - row * cols);
+      var off = (col - (inRow - 1) / 2) * (R.cardW + R.gapW);
+      var inward = T.r - R.handInset - R.cardL / 2 - row * (R.cardL + R.gapL);
+      var selected = pr && pr.sel.indexOf(card.id) >= 0;
+      var isCur = pr && pr.cursor === k && M.H.ui !== "pick";
+      var x = T.c[0] + dir[0] * inward + tan[0] * off;
+      var z = T.c[2] + dir[1] * inward + tan[1] * off;
+      var y = T.c[1] + 0.012 + (selected ? R.liftSelected : 0);
+      var s = slots[k];
+      if (!s) {
+        var id = createMesh("Box", { width: dims[0], height: 0.02, depth: dims[1], diffuseColor: back, hideDist: R.hideDist }, [x, y, z], { type: "card", t: T.i, s: si, k: k });
+        if (!id) break;
+        s = slots[k] = { id: id, x: x, y: y, z: z, lbl: "", inter: null };
+      } else if (Math.abs(s.x - x) + Math.abs(s.y - y) + Math.abs(s.z - z) > 0.001) {
+        try {
+          api.setPosition(s.id, x, y, z);
+        } catch (e) {}
+        s.x = x;
+        s.y = y;
+        s.z = z;
+      }
+      // 本人にだけ表面ラベルを見せる
+      if (p.pid) {
+        var lk = card.id + "|" + (isCur ? 1 : 0) + (selected ? 1 : 0);
+        if (s.lbl !== lk) {
+          s.lbl = lk;
+          setFor(p.pid, s.id, R.labelSetting, labelObj(cardToks(card, "tag", R.labelFont), tagBg(card), isCur ? "#ffb300" : selected ? "#2e7d32" : null));
+        }
+      }
+      if (s.inter !== who) {
+        if (s.inter) setFor(s.inter, s.id, "interactable", false);
+        if (who) {
+          setFor(who, s.id, "interactable", true);
+          setFor(who, s.id, "interactionPrompt", prompt);
+        }
+        s.inter = who;
+      }
+    }
+  }
+}
+
+function renderTable(T) {
+  if (!CFG.render.meshes) return;
+  renderSeats(T);
+  var M = T.match;
+  if (!M) {
+    if (T.view.pile || T.view.hands.length) clearTableView(T);
+    return;
+  }
+  renderCenter(T, M);
+  renderHands(T, M);
+}
+
+/* ----- HUD (RightInfoText / middleTextLower / customButtons) ----- */
+function clearHud(p) {
+  p.hudKey = "";
+  p.midKey = "";
+  setOpt(p.pid, "RightInfoText", "");
+  setOpt(p.pid, "middleTextLower", "");
+}
+function secsLeft(ms) {
+  return Math.max(0, Math.ceil((ms - now()) / 1000));
+}
+function handHud(p, pl, M) {
+  var C = CFG.colors;
+  var out = [S("Your hand (" + pl.hand.length + "):\n", C.accent, true)];
+  var cur = clamp(p.cursor, 0, Math.max(0, pl.hand.length - 1));
+  for (var k = 0; k < pl.hand.length; k++) {
+    var c = pl.hand[k];
+    var sel = p.sel.indexOf(c.id) >= 0;
+    var isCur = k === cur && M.H.ui !== "pick";
+    var dimmed = M.key === "uno" && M.turn === playerIndex(M, p.pid) && !unoCanPlay(M, c);
+    out.push(S(isCur ? ">" : " ", C.gold, true));
+    out.push(S(String(k + 1) + ":", dimmed ? "#666666" : C.dim, false, "11px"));
+    if (sel) out.push(S("[", C.good, true));
+    out = out.concat(cardToks(c, "hud", "15px"));
+    if (sel) out.push(S("]", C.good, true));
+    out.push(S(k % 6 === 5 || k === pl.hand.length - 1 ? "\n" : "  "));
+  }
+  return out;
+}
+function buildHud(T, p) {
+  var C = CFG.colors;
+  var M = T.match;
+  var out = [S(T.name, C.accent, true, "16px")];
+  if (T.state === "idle") {
+    out.push(S("  |  open\n", C.dim));
+    out.push(S("Right-click a seat block or press Z to sit.\n", C.text));
+    return out;
+  }
+  if (T.state === "vote") {
+    out.push(S("  |  VOTE  " + secsLeft(T.voteEnd) + "s\n", C.gold, true));
+    var cnt = {};
+    for (var v in T.votes) cnt[T.votes[v]] = (cnt[T.votes[v]] || 0) + 1;
+    enabledGames().forEach(function (k, i) {
+      var mine = T.votes[p.pid] === k;
+      out.push(S((mine ? "> " : "  ") + (i + 1) + "  " + GAME_HANDLERS[k].name + "   " + (cnt[k] || 0) + "\n", mine ? C.good : C.text, mine));
+    });
+    out.push(S("Players: " + seatedHumans(T).map(function (id) { return prec(id).name; }).join(", ") + "\n", C.dim));
+    return out;
+  }
+  if (!M) return out;
+  out.push(S("  |  " + M.H.name + (T.state === "result" ? "  |  RESULTS" : "") + "\n", C.gold, true));
+  if (T.state === "result" && T.results) {
+    T.results.forEach(function (l) {
+      out.push(S(l + "\n", C.text));
+    });
+    out.push(S("Next vote soon...\n", C.dim));
+    return out;
+  }
+  var vpi = playerIndex(M, p.pid);
+  M.players.forEach(function (pl, i) {
+    var turn = i === M.turn && !M.over;
+    var line = (turn ? "> " : "  ") + pl.name + "  ";
+    out.push(S(line, turn ? C.gold : i === vpi ? C.accent : C.text, turn));
+    out.push(S(pl.out ? "#" + pl.place : pl.hand.length + " cards", pl.out ? C.good : C.dim));
+    if (pl.auto) out.push(S(" (AFK)", C.warn));
+    out.push(S("\n"));
+  });
+  out = out.concat(M.H.info(M, vpi));
+  M.log.forEach(function (l) {
+    out.push(S(l + "\n", C.dim, false, "12px"));
+  });
+  if (vpi >= 0 && !M.players[vpi].out) out = out.concat(handHud(p, M.players[vpi], M));
+  return out;
+}
+function midText(T, p) {
+  var M = T.match;
+  if (T.state === "vote") return p.t === T.i ? (T.votes[p.pid] ? "Voted. Waiting " + secsLeft(T.voteEnd) + "s" : "Vote: press 1-4   " + secsLeft(T.voteEnd) + "s") : "";
+  if (!M || T.state !== "play") return "";
+  var vpi = playerIndex(M, p.pid);
+  var cur = M.turn >= 0 ? M.players[M.turn] : null;
+  if (M.key === "doubt" && M.phase === "doubt") return (vpi >= 0 ? M.H.hint(M, vpi) + "  " : "Doubt window  ") + secsLeft(M.d.end) + "s";
+  if (vpi >= 0 && vpi === M.turn) return "YOUR TURN  " + secsLeft(M.deadline) + "s  -  " + M.H.hint(M, vpi);
+  if (!cur) return "";
+  var who = cur.name + "'s turn" + (cur.bot || cur.auto ? "" : "  " + secsLeft(M.deadline) + "s");
+  if (vpi < 0) return "Watching " + T.name + " (" + M.H.name + ")  -  " + who;
+  return who;
+}
+function buttonsFor(p) {
+  if (p.t < 0) {
+    if (p.watch >= 0) {
+      var W = TABLES[p.watch];
+      if ((W.state === "idle" || W.state === "vote") && nearestFreeSeat(W, null) >= 0) return [btn("sit", "chair", "KeyZ", "Sit at " + W.name)];
+    }
+    return [];
+  }
+  var T = TABLES[p.t],
+    M = T.match;
+  var leave = btn("leave", "door-open", "KeyX", "Leave seat");
+  if (T.state === "vote") {
+    var icons = { daifugo: "crown", oldmaid: "ghost", uno: "palette", doubt: "question" };
+    return enabledGames()
+      .map(function (k, i) {
+        return btn("v_" + k, icons[k] || "star", "Digit" + (i + 1), "Vote " + GAME_HANDLERS[k].name);
+      })
+      .concat([leave]);
+  }
+  if (!M || T.state !== "play") return [leave];
+  var pi = playerIndex(M, p.pid);
+  if (pi < 0 || M.players[pi].out) return [leave];
+  return M.H.buttons(M, pi);
+}
+
+function updateUi(p) {
+  var T = p.t >= 0 ? TABLES[p.t] : p.watch >= 0 ? TABLES[p.watch] : null;
+  if (!T) {
+    if (p.hudKey || p.midKey) clearHud(p);
+  } else {
+    var hk = T.i + ":" + T.ver + ":" + p.ver + ":" + p.t + ":" + (T.state === "vote" ? secsLeft(T.voteEnd) : "") + (T.match && T.match.phase === "doubt" ? secsLeft(T.match.d.end) : "");
+    if (hk !== p.hudKey) {
+      p.hudKey = hk;
+      setOpt(p.pid, "RightInfoText", buildHud(T, p));
+    }
+    var mt = midText(T, p);
+    if (mt !== p.midKey) {
+      p.midKey = mt;
+      setOpt(p.pid, "middleTextLower", mt ? [S(mt, mt.indexOf("YOUR TURN") === 0 ? CFG.colors.gold : CFG.colors.text, true)] : "");
+    }
+  }
+  var b = buttonsFor(p);
+  var bk = JSON.stringify(b);
+  if (bk !== p.btnKey) {
+    p.btnKey = bk;
+    setOpt(p.pid, "customButtons", b.length ? b : null);
+  }
+}
+
+/* 観戦対象の判定と自動離席（1秒ごと） */
+function scanPlayers() {
+  var ids = [];
+  try {
+    ids = api.getPlayerIds();
+  } catch (e) {}
+  for (var i = 0; i < ids.length; i++) {
+    var pid = ids[i];
+    var p = prec(pid);
+    var pos = posOf(pid);
+    if (!pos) continue;
+    if (p.t >= 0) {
+      p.watch = p.t;
+      var T = TABLES[p.t];
+      if ((T.state === "idle" || T.state === "vote") && hdist(pos, T.seats[p.s].pos) > CFG.ranges.autoLeave) {
+        msg(pid, "You walked away from " + T.name + " and left your seat.", CFG.colors.dim);
+        leaveSeat(pid, true);
+      }
+      continue;
+    }
+    var w = nearestTable(pos, CFG.ranges.spectate);
+    if (w !== p.watch) {
+      p.watch = w;
+      p.hudKey = "";
+    }
+  }
+}
+
+/* =========================================================================
+ * [10] INPUT
+ * ========================================================================= */
+function curHand(p) {
+  if (p.t < 0) return null;
+  var M = TABLES[p.t].match;
+  if (!M) return null;
+  var pi = playerIndex(M, p.pid);
+  return pi >= 0 ? { M: M, pi: pi, pl: M.players[pi] } : null;
+}
+function moveCursor(p, d) {
+  var h = curHand(p);
+  if (!h) return;
+  if (h.M.H.ui === "pick") {
+    var ti = omTarget(h.M);
+    var n = ti >= 0 ? h.M.players[ti].hand.length : 0;
+    if (n) p.pickCur = (clamp(p.pickCur, 0, n - 1) + d + n) % n;
+  } else {
+    var m = h.pl.hand.length;
+    if (m) p.cursor = (clamp(p.cursor, 0, m - 1) + d + m) % m;
+  }
+  p.ver++;
+  markDirty(h.M.T);
+}
+function toggleSel(p, k) {
+  var h = curHand(p);
+  if (!h || h.M.H.ui !== "multi") return;
+  var c = h.pl.hand[k == null ? p.cursor : k];
+  if (!c) return;
+  var i = p.sel.indexOf(c.id);
+  if (i >= 0) p.sel.splice(i, 1);
+  else p.sel.push(c.id);
+  p.ver++;
+  sound(p.pid, "uiClick", 0.3, 1.4);
+  markDirty(h.M.T);
+}
+function primaryAction(p) {
+  var h = curHand(p);
+  if (!h) return;
+  var H = h.M.H;
+  if (H.ui === "pick") return doAction(p.pid, { type: "pick", index: p.pickCur });
+  var c = h.pl.hand[clamp(p.cursor, 0, h.pl.hand.length - 1)];
+  if (H.ui === "single") return c ? doAction(p.pid, { type: "play", ids: [c.id] }) : null;
+  var ids = p.sel.length ? p.sel.slice() : c ? [c.id] : [];
+  doAction(p.pid, { type: "play", ids: ids });
+}
+
+function onButton(pid, id) {
+  var p = prec(pid);
+  if (id === "sit") {
+    if (p.watch >= 0) sit(pid, p.watch);
+    return;
+  }
+  if (id === "leave") return leaveSeat(pid, false);
+  if (id.indexOf("v_") === 0) return castVote(pid, id.slice(2));
+  if (id === "left") return moveCursor(p, -1);
+  if (id === "right") return moveCursor(p, 1);
+  if (id === "sel") return toggleSel(p);
+  if (id === "play") return primaryAction(p);
+  if (id === "pass") return doAction(pid, { type: "pass" });
+  if (id === "draw") return doAction(pid, { type: "draw" });
+  if (id === "doubt") return doAction(pid, { type: "doubt" });
+  if (id === "uno") return doAction(pid, { type: "uno" });
+  if (id.indexOf("c_") === 0) return doAction(pid, { type: "color", color: id.slice(2) });
+}
+
+function onAlt(pid, x, y, z, block, eId) {
+  var p = prec(pid);
+  var t = now();
+  if (t - p.lastAlt < 250) return; // 押しっぱなしの連続発火を抑制
+  p.lastAlt = t;
+  var info = eId != null ? MESH[eId] : null;
+  if (info) {
+    var T = TABLES[info.t];
+    if (info.type === "seat") {
+      if (p.t === T.i && p.s === info.s) return msg(pid, "You are in seat " + (info.s + 1) + ". Press X to leave.", CFG.colors.dim);
+      return sit(pid, T.i, info.s);
+    }
+    if (info.type === "card") {
+      var M = T.match;
+      if (!M) return;
+      var owner = null,
+        oi = -1;
+      for (var i = 0; i < M.players.length; i++) if (M.players[i].si === info.s) {
+        owner = M.players[i];
+        oi = i;
+      }
+      if (!owner) return;
+      if (M.H.ui === "pick") {
+        if (M.H.interactor(M, oi) === pid) doAction(pid, { type: "pick", index: info.k });
+        return;
+      }
+      if (owner.pid !== pid) return;
+      if (M.H.ui === "single") {
+        var key = owner.hand[info.k] ? String(owner.hand[info.k].id) : "";
+        if (p.cursor === info.k && p.lastAltKey === key && t - p.lastAltAt < 3000) {
+          p.lastAltKey = "";
+          return primaryAction(p);
+        }
+        p.cursor = info.k;
+        p.lastAltKey = key;
+        p.lastAltAt = t;
+        p.ver++;
+        markDirty(T);
+        return;
+      }
+      p.cursor = info.k;
+      return toggleSel(p, info.k);
+    }
+    return;
+  }
+  // 卓のブロックを右クリック -> 近くの空席に着席
+  if (p.t < 0 && x != null && block && block !== "Air") {
+    for (var ti = 0; ti < TABLES.length; ti++) {
+      var TT = TABLES[ti];
+      if (Math.abs(y + 1 - TT.c[1]) < 0.6 && hdist([x + 0.5, y, z + 0.5], TT.c) <= TT.r + 0.6) return sit(pid, ti);
+    }
+  }
+}
+
+var HELP = [
+  "CARD LOUNGE - commands (or use the on-screen buttons):",
+  "!sit [table#]  !leave  !vote 1-4  !tables  !stats",
+  "!play 1 3 5 (hand numbers)  !pass  !draw  !doubt  !uno  !color r|b|y|g  !pick N",
+  "Arrows move, Up selects, Z plays, X pass/draw, C doubt, V uno. Right-click your cards too.",
+];
+function handleCommand(pid, text) {
+  var parts = String(text).trim().replace(/^[!\/]/, "").split(/\s+/);
+  var c = (parts[0] || "").toLowerCase();
+  var args = parts.slice(1);
+  var p = prec(pid);
+  var h;
+  switch (c) {
+    case "help":
+    case "cards":
+      HELP.forEach(function (l, i) {
+        msg(pid, l, i ? CFG.colors.text : CFG.colors.accent);
+      });
+      return true;
+    case "sit":
+    case "join":
+      if (args[0]) sit(pid, Number(args[0]) - 1, args[1] ? Number(args[1]) - 1 : null);
+      else {
+        var pos = posOf(pid);
+        var ti = pos ? nearestTable(pos, CFG.ranges.sit) : -1;
+        if (ti < 0) msg(pid, "Walk closer to a table, or type !sit <table number>.", CFG.colors.warn);
+        else sit(pid, ti);
+      }
+      return true;
+    case "leave":
+    case "stand":
+      leaveSeat(pid, false);
+      return true;
+    case "vote":
+    case "v":
+      castVote(pid, args[0] || "");
+      return true;
+    case "tables":
+      TABLES.forEach(function (T) {
+        msg(pid, T.i + 1 + ". " + T.name + " - " + T.state + (T.match ? " (" + T.match.H.name + ")" : "") + "  seated " + seatedHumans(T).length + "/" + T.seats.length, CFG.colors.text);
+      });
+      return true;
+    case "stats":
+      showStats(pid);
+      return true;
+    case "play":
+    case "p":
+      h = curHand(p);
+      if (!h) {
+        msg(pid, "You are not in a match.", CFG.colors.warn);
+        return true;
+      }
+      if (h.M.H.ui === "pick") {
+        doAction(pid, { type: "pick", index: Number(args[0] || 1) - 1 });
+        return true;
+      }
+      var color = null,
+        ids = [];
+      args.forEach(function (a) {
+        var ch = a.toLowerCase()[0];
+        if (/^[0-9]+$/.test(a)) {
+          var cd = h.pl.hand[Number(a) - 1];
+          if (cd) ids.push(cd.id);
+        } else if ("rbyg".indexOf(ch) >= 0) color = ch.toUpperCase();
+      });
+      if (!ids.length && args.length) {
+        msg(pid, "Use the numbers shown next to your cards.", CFG.colors.warn);
+        return true;
+      }
+      if (!ids.length) {
+        primaryAction(p);
+        return true;
+      }
+      doAction(pid, { type: "play", ids: ids, color: color });
+      return true;
+    case "pass":
+      doAction(pid, { type: "pass" });
+      return true;
+    case "draw":
+      doAction(pid, { type: "draw" });
+      return true;
+    case "doubt":
+    case "d":
+      doAction(pid, { type: "doubt" });
+      return true;
+    case "uno":
+      doAction(pid, { type: "uno" });
+      return true;
+    case "color":
+    case "c":
+      doAction(pid, { type: "color", color: (args[0] || "").toUpperCase()[0] });
+      return true;
+    case "pick":
+      doAction(pid, { type: "pick", index: Number(args[0] || 1) - 1 });
+      return true;
+  }
+  return false;
+}
+
+/* =========================================================================
+ * [11] CALLBACKS
+ * ========================================================================= */
+function boot() {
+  var ids = [];
+  try {
+    ids = api.getPlayerIds();
+  } catch (e) {}
+  ids.forEach(function (pid) {
+    prec(pid);
+  });
+}
+
+tick = function (ms) {
+  var t = now();
+  if (!BOOTED) {
+    BOOTED = true;
+    safe("boot", boot);
+  }
+  TICK_N++;
+  for (var i = 0; i < TABLES.length; i++) {
+    var T = TABLES[i];
+    try {
+      tickTable(T, t);
+    } catch (e) {
+      T.errs++;
+      logErr("table" + i, e);
+      if (T.errs > 20) {
+        T.errs = 0;
+        safe("abort" + i, function () {
+          abortMatch(T, "Table error - match reset.");
+        });
+      }
+    }
+    if (T.dirty && t - T.lastRender >= 120) {
+      T.dirty = false;
+      T.lastRender = t;
+      safe("render" + i, function () {
+        renderTable(T);
+      });
+    }
+  }
+  if (TICK_N % 20 === 0) safe("scan", scanPlayers);
+  if (TICK_N % 5 === 0) {
+    for (var pid in PL) {
+      (function (p) {
+        safe("ui", function () {
+          updateUi(p);
+        });
+      })(PL[pid]);
+    }
+  }
+};
+
+onPlayerJoin = function (pid) {
+  safe("join", function () {
+    prec(pid);
+    msg(pid, "Welcome to the CARD LOUNGE! Walk to a table and press Z (or right-click a seat block) to sit. Type !help for commands.", CFG.colors.accent);
+  });
+};
+
+onPlayerLeave = function (pid) {
+  safe("leave", function () {
+    leaveSeat(pid, true, false);
+    delete PL[pid];
+  });
+};
+
+onPlayerPressedButton = function (pid, buttonId) {
+  safe("button", function () {
+    onButton(pid, buttonId);
+  });
+};
+
+onPlayerAltAction = function (pid, x, y, z, block, targetEId) {
+  safe("alt", function () {
+    onAlt(pid, x, y, z, block, targetEId);
+  });
+};
+
+onPlayerChat = function (pid, message) {
+  if (typeof message === "string" && message.charAt(0) === "!") {
+    var handled = safe("chat", function () {
+      return handleCommand(pid, message);
+    });
+    if (handled) return false;
+  }
+};
+
+playerCommand = function (pid, command) {
+  var handled = safe("cmd", function () {
+    return handleCommand(pid, command);
+  });
+  if (handled) return true;
+};
+
+onClose = function () {
+  for (var key in MESH) {
+    try {
+      api.deleteMeshEntity(MESH[key].id);
+    } catch (e) {}
+  }
+};
