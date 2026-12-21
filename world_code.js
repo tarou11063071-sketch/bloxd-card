@@ -56,7 +56,7 @@ var CFG = {
     enabled: true,
     back: 0.7, // 卓の縁からどれだけ外側に置くか（ブロック）
     height: 2.2, // 卓面からの高さ
-    lookIn: -0.1, // 注視点を中心からずらす量（マイナスで奥へ）
+    lookIn: 0.3, // 注視点を中心からずらす量（マイナスで奥へ）
     fov: 65,
     lookYaw: 0, // マウスで左右に見回せる角度（0 で完全固定）
     lookPitch: 0, // 上下に見回せる角度
@@ -76,20 +76,22 @@ var CFG = {
   },
 
   timing: {
-    voteSec: 15, // 投票時間
-    voteSettleSec: 4, // 全員投票後、最後の切り替えからこの秒数で確定
-    turnSec: 25, // 1ターンの制限時間
+    voteSec: 40, // 投票時間（オーナーは「すぐ開始」で早められる）
+    voteSettleSec: 8, // 全員投票後、最後の切り替えからこの秒数で確定
+    turnSec: 30, // 1ターンの制限時間（オーナーが変更できる）
     doubtSec: 5, // ダウト宣言の受付時間
     unoGraceSec: 3, // 残り1枚になってから UNO 宣言できる猶予
-    resultSec: 8, // 結果表示の時間
-    restartSec: 3, // 結果表示のあと次の投票までの待ち
+    resultSec: 10, // 結果表示の時間
+    restartSec: 10, // 結果表示のあと次の投票までの待ち
     afkTimeouts: 3, // 連続タイムアウトでCPUが代打ちする回数
   },
 
   games: {
-    daifugo: { enabled: true, minPlayers: 3, jokers: 2, eightCut: true, revolution: true },
+    // 大富豪のローカルルール（ロビーオーナーが B メニューで変更できる）
+    daifugo: { enabled: true, minPlayers: 3, jokers: 2, eightCut: true, revolution: true, jBack: false, shibari: false, spade3: false, fiveSkip: false },
     oldmaid: { enabled: true, minPlayers: 2 },
-    uno: { enabled: true, minPlayers: 2, handSize: 7, unoPenalty: 2, playUntilOne: false },
+    // drawUntil: 出せるまで引く / stack: +2・+4 を重ねて回せる
+    uno: { enabled: true, minPlayers: 2, handSize: 7, unoPenalty: 2, playUntilOne: false, drawUntil: false, stack: false },
     doubt: { enabled: true, minPlayers: 2, maxCards: 4, maxTurns: 150 }, // maxTurns 到達で手札の少ない順に決着
   },
 
@@ -116,18 +118,19 @@ var CFG = {
     meshes: true, // false で3D表示を無効化（HUD のみで遊べる）
     teleportOnSit: true,
     hideDist: 24, // カードメッシュが見える距離
-    maxMeshesPerTable: 150, // 1卓あたりのメッシュ上限
+    maxMeshesPerTable: 230, // 1卓あたりのメッシュ上限
     lobbyMeshCap: 390, // ロビー全体で使うメッシュの上限（Bloxd の上限は400）
     // カードの大きさ（ブロック単位）。手札は卓の上に立てて、重ねて並べる
-    cardW: 0.36,
-    cardH: 0.5,
+    cardW: 0.38,
+    cardH: 0.6,
     cardT: 0.012, // カードの厚み
     fanDepth: 0.026, // 重ねるとき1枚ごとに手前へずらす量（めり込み防止）
     faceMargin: 0.05, // 文字とカードの縁の間隔
     border: 0.032, // 色付きの枠の太さ
-    glyphW: 0.21, // 左上の数字の最大幅
-    glyphPx: 0.07, // 数字の1ドットの大きさ
-    suitPx: 0.045, // スート記号の1ドットの大きさ
+    glyphW: 0.22, // 左上の数字の最大幅
+    glyphPx: 0.064, // 数字の1ドットの大きさ
+    suitPx: 0.03, // マーク（スート）の1ドットの大きさ（数字の下に離して描く）
+    suitGap: 0.04, // 数字とマークの間のすき間
     pixT: 0.008, // 文字ブロックの厚み
     suitIcons: true, // 数字の下にスート記号を描く（メッシュが足りないと自動で省略）
     fanWidth: 2.4, // 手札を並べる幅
@@ -142,6 +145,8 @@ var CFG = {
     frameRed: [200, 30, 30], // ハート・ダイヤの枠
     frameBlack: [25, 35, 85], // スペード・クラブの枠（濃紺）
     frameJoker: [130, 40, 180],
+    unoBody: { R: [215, 35, 35], B: [25, 90, 200], Y: [240, 190, 20], G: [40, 160, 60], W: [22, 22, 22] }, // UNO のカードの色
+    unoEdge: [250, 250, 250], // UNO のカードの白いふち
     glyphBlocks: {
       red: "Red Concrete",
       black: "Black Concrete",
@@ -452,6 +457,8 @@ function initTables() {
       view: { pile: null, pileKey: "", pileCol: "", deck: null, deckKey: "", seatv: [], center: null, centerKey: "", labelKey: "" },
       meshN: 0,
       errs: 0,
+      owner: null, // ロビーオーナー（最初に座った人）
+      opt: null, // オーナーが変えた設定（tableOpt で作る）
     };
   });
 }
@@ -620,6 +627,7 @@ function sit(pid, ti, si) {
   }
   sound(pid, "uiClick", 0.5, 1);
   tableMsg(T, p.name + " が着席しました（" + (si + 1) + "番席）。", CFG.colors.accent);
+  if (!T.owner || !PL[T.owner] || PL[T.owner].t !== T.i) setOwner(T, pid);
   markDirty(T);
 }
 
@@ -643,6 +651,7 @@ function leaveSeat(pid, force, quiet) {
   var seat = T.seats[p.s];
   if (seat && seat.pid === pid) seat.pid = null;
   delete T.votes[pid];
+  onOwnerLeave(T, pid);
   if (!quiet) tableMsg(T, p.name + " が離席しました。", CFG.colors.dim);
   p.t = -1;
   p.s = -1;
@@ -652,6 +661,112 @@ function leaveSeat(pid, force, quiet) {
   clearHud(p);
   markDirty(T);
   return true;
+}
+
+/* ----- ロビーオーナーとテーブル設定 -----
+ *   最初に座った人がオーナー。B メニューの「テーブル設定」で人数・持ち時間・ルールを変えられる。
+ *   RULE_OPTS: [スコープ, キー, 表示名, 選択肢(数値の配列) または null(ON/OFF), 説明] */
+var RULE_OPTS = [
+  ["t", "fillTo", "人数（CPU を入れて最低この人数で遊ぶ）", [2, 3, 4, 5, 6], "人が足りないときは CPU が入ります。人がこれより多いときは全員で遊びます。"],
+  ["t", "turnSec", "1ターンの持ち時間（秒）", [15, 20, 30, 45, 60], "時間を過ぎると自動で行動します。"],
+  ["daifugo", "jokers", "大富豪: ジョーカーの枚数", [0, 1, 2], "ジョーカーは一番強いカード。ほかのカードと組み合わせて、どの数字の代わりにもなる。"],
+  ["daifugo", "eightCut", "大富豪: 8切り", null, "8 を出すと場が流れ、出した人からまた始める。"],
+  ["daifugo", "revolution", "大富豪: 革命", null, "同じ数字を4枚以上出すと強さが逆になる（3 が一番強く、2 が一番弱い）。もう一度起こすと元に戻る。"],
+  ["daifugo", "jBack", "大富豪: 11バック", null, "J を出すと、場が流れるまで強さが逆になる。"],
+  ["daifugo", "shibari", "大富豪: 縛り", null, "同じマークが2回続けて出ると、場が流れるまでそのマークしか出せない。"],
+  ["daifugo", "spade3", "大富豪: スペ3返し", null, "ジョーカー1枚に対してだけ、スペードの3 で勝てる。勝つと場が流れる。"],
+  ["daifugo", "fiveSkip", "大富豪: 5飛ばし", null, "5 を出すと、出した枚数だけ次の人を飛ばす。"],
+  ["uno", "handSize", "UNO: 最初の手札の枚数", [5, 7, 10], "ゲーム開始時に配る枚数。"],
+  ["uno", "drawUntil", "UNO: 出せるまで引く", null, "山札から引くとき、出せるカードが来るまで引き続ける。OFF なら1枚だけ引く。"],
+  ["uno", "stack", "UNO: +2 / +4 の重ね", null, "+2 には +2、+4 には +4 を重ねて次の人に回せる。重ねられない人は合計の枚数を引く。"],
+  ["uno", "unoPenalty", "UNO: UNO 宣言忘れの罰（枚）", [0, 2, 4], "残り1枚で UNO と言わなかったときに引く枚数。0 なら罰なし。"],
+  ["uno", "playUntilOne", "UNO: 最後まで順位を決める", null, "ON なら1人上がっても続けて全員の順位を決める。OFF なら1人上がったら終わり。"],
+];
+function tableOpt(T) {
+  if (!T.opt) {
+    T.opt = { fillTo: CFG.bots.fillTo, turnSec: CFG.timing.turnSec, games: {} };
+    for (var k in CFG.games) {
+      T.opt.games[k] = {};
+      for (var f in CFG.games[k]) T.opt.games[k][f] = CFG.games[k][f];
+    }
+  }
+  return T.opt;
+}
+function gameOpt(T, key) {
+  return tableOpt(T).games[key];
+}
+function optGet(T, o) {
+  return o[0] === "t" ? tableOpt(T)[o[1]] : gameOpt(T, o[0])[o[1]];
+}
+function optSet(T, o, v) {
+  if (o[0] === "t") tableOpt(T)[o[1]] = v;
+  else gameOpt(T, o[0])[o[1]] = v;
+}
+function optText(v) {
+  return v === true ? "ON" : v === false ? "OFF" : String(v);
+}
+// 有効なローカルルールの短い一覧（投票メニュー用）
+function ruleSummary(T, key) {
+  var out = [];
+  RULE_OPTS.forEach(function (o) {
+    if (o[0] !== key) return;
+    var v = optGet(T, o);
+    if (o[3] === null) {
+      if (v) out.push(o[2].split(": ")[1]);
+    } else out.push(o[2].split(": ")[1].replace("最初の手札の枚数", "手札") + " " + v);
+  });
+  return out.join(" / ");
+}
+function setOwner(T, pid) {
+  T.owner = pid;
+  if (pid) {
+    tableMsg(T, prec(pid).name + " がロビーオーナーです。B キーのメニューで人数やルールを変えられます。", CFG.colors.gold);
+    refreshMenu(pid);
+  }
+  markDirty(T);
+}
+function onOwnerLeave(T, pid) {
+  if (T.owner !== pid) return;
+  var hs = seatedHumans(T).filter(function (h) {
+    return h !== pid;
+  });
+  if (hs.length) setOwner(T, hs[0]);
+  else {
+    T.owner = null;
+    T.opt = null; // 誰もいなくなったら設定を元に戻す
+  }
+}
+function changeOpt(pid, idx, input) {
+  var p = prec(pid);
+  var T = p.t >= 0 ? TABLES[p.t] : null;
+  var o = RULE_OPTS[idx];
+  if (!T || !o) return;
+  if (T.owner !== pid) return msg(pid, "設定を変えられるのはロビーオーナーだけです。", CFG.colors.warn);
+  if (T.state === "play" || T.state === "result") return msg(pid, "試合中は設定を変えられません。次の試合から変更できます。", CFG.colors.warn);
+  var v;
+  if (o[3] === null) v = !optGet(T, o);
+  else {
+    v = Number(input);
+    if (o[3].indexOf(v) < 0) return msg(pid, "その値は選べません。", CFG.colors.warn);
+  }
+  optSet(T, o, v);
+  tableMsg(T, "設定変更: " + o[2] + " を " + optText(v) + " にしました。", CFG.colors.accent);
+  shopCall("sendOverShopInfo", [pid, [T2(o[2] + ": " + optText(v), CFG.colors.good, "15px", true)]]);
+  markDirty(T);
+  seatedHumans(T).forEach(function (h) {
+    refreshMenu(h);
+  });
+}
+// オーナー: すぐに投票を始める / 締め切る
+function ownerStart(pid) {
+  var p = prec(pid);
+  var T = p.t >= 0 ? TABLES[p.t] : null;
+  if (!T || T.owner !== pid) return msg(pid, "ロビーオーナーだけが使えます。", CFG.colors.warn);
+  if (T.state === "idle") {
+    T.nextVoteAt = 0;
+    startVote(T);
+  } else if (T.state === "vote") resolveVote(T);
+  else msg(pid, "試合中です。", CFG.colors.dim);
 }
 
 function startVote(T) {
@@ -708,6 +823,7 @@ function castVote(pid, key) {
  *   項目はプレイヤーごと（createShopItemForPlayer）。変化した時だけ作り直す。 */
 var MENU_CATS = [
   ["vote", "ゲーム投票", 30],
+  ["settings", "テーブル設定", 25],
   ["stats", "あなたの成績", 20],
   ["help", "遊び方", 10],
 ];
@@ -742,7 +858,9 @@ function menuItems(pid) {
     var H = GAME_HANDLERS[k],
       mine = voting && T.votes[pid] === k,
       bl = MN.blurb[k] || ["", ""];
+    var rs = T ? ruleSummary(T, k) : "";
     var desc = [T2(bl[0] + "\n", C.text, "13px"), T2(bl[1] + "\n", C.dim, "12px")];
+    if (rs) desc.push(T2("ルール: " + rs + "\n", C.accent, "12px"));
     if (voting) desc.push(T2("現在 " + (cnt[k] || 0) + " 票 / " + seatedHumans(T).length + " 人", mine ? C.good : C.gold, "13px", true));
     else desc.push(T2(T ? "投票の時間ではありません" : "着席すると投票できます", C.warn, "12px"));
     items.push([
@@ -761,6 +879,36 @@ function menuItems(pid) {
       },
     ]);
   });
+  var own = T && T.owner === pid,
+    canSet = own && (T.state === "idle" || T.state === "vote");
+  if (T) {
+    var ownerName = T.owner && PL[T.owner] ? PL[T.owner].name : "なし";
+    items.push([
+      "settings",
+      "start",
+      {
+        image: "Block of Gold",
+        customTitle: [T2(T.state === "vote" ? "投票を締め切って開始" : "すぐに投票を始める", C.gold, "15px", true)],
+        description: [T2("オーナー: " + ownerName + "\n", own ? C.good : C.dim, "13px", true), T2("オーナーだけが使えます。待たずに始めたいときに押してください。", C.text, "12px")],
+        buyButtonText: own ? "開始" : "オーナーのみ",
+        canBuy: !!own && (T.state === "idle" || T.state === "vote"),
+        sortPriority: 200,
+      },
+    ]);
+    RULE_OPTS.forEach(function (o, i) {
+      var v = optGet(T, o);
+      var it = {
+        image: o[0] === "uno" ? "Red Concrete" : o[0] === "daifugo" ? "Block of Gold" : "Maple Wood Planks",
+        customTitle: [T2(o[2], C.text, "14px", true)],
+        description: [T2("現在: " + optText(v) + "\n", v === false ? C.dim : C.good, "13px", true), T2(o[4], C.text, "12px")],
+        buyButtonText: !own ? "オーナーのみ" : o[3] === null ? (v ? "OFF にする" : "ON にする") : "変更",
+        canBuy: !!canSet,
+        sortPriority: 150 - i,
+      };
+      if (o[3] !== null && canSet) it.userInput = { type: "dropdown", dropdownOptions: o[3].map(String), initialValue: String(v), autoSubmit: true };
+      items.push(["settings", "o" + i, it]);
+    });
+  }
   var g = dbGet(pid, "games"),
     w = dbGet(pid, "wins");
   items.push([
@@ -785,6 +933,8 @@ function menuItems(pid) {
     ["投票", "B キーでこのメニューを開き、遊びたいゲームの「投票する」を押す。" + CFG.timing.voteSec + "秒で締め切り。", "Book"],
     ["カードを出す", "左右キーで選ぶ。上キーで複数選択。右クリックでも選べる。", "Red Concrete"],
     ["時間切れ", "持ち時間を過ぎると自動で行動します。3回続くと放置あつかい。", "Moonstone"],
+    ["ロビーオーナー", "最初に座った人がオーナー。「テーブル設定」で人数・持ち時間・ルールを変えたり、すぐ開始できる。", "Block of Gold"],
+    ["UNO の山札", "X キーか、卓の上の黒い山札を右クリックで引く。引いたカードを出さないなら X でパス。", "Red Concrete"],
   ].forEach(function (h, i) {
     items.push(["help", "h" + i, { image: h[2], customTitle: [T2(h[0], C.accent, "15px", true)], description: [T2(h[1], C.text, "13px")], buyButtonText: "OK", canBuy: false, sortPriority: 50 - i }]);
   });
@@ -812,10 +962,15 @@ function openMenu(pid) {
   if (!CFG.menu.enabled || typeof api.openShop !== "function") return cycleVote(pid); // ショップが使えない時は従来の切替投票
   refreshMenu(pid, true);
   var T = p.t >= 0 ? TABLES[p.t] : null;
-  shopCall("openShop", [pid, true, T && T.state === "vote" ? "vote" : "stats"]);
+  shopCall("openShop", [pid, true, T && T.state === "vote" ? "vote" : T && T.owner === pid ? "settings" : "stats"]);
   sound(pid, "uiClick", 0.4, 1);
 }
-function onShopBuy(pid, cat, item) {
+function onShopBuy(pid, cat, item, input) {
+  if (cat === "settings") {
+    if (item === "start") ownerStart(pid);
+    else if (/^o[0-9]+$/.test(item)) changeOpt(pid, Number(item.slice(1)), input);
+    return refreshMenu(pid);
+  }
   if (cat !== "vote" || String(item).indexOf("g_") !== 0) return;
   castVote(pid, String(item).slice(2));
   var p = prec(pid);
@@ -868,7 +1023,7 @@ function nextActive(M, from, dir) {
   return -1;
 }
 function resetTimers(M) {
-  M.deadline = now() + CFG.timing.turnSec * 1000;
+  M.deadline = now() + (M.turnSec || CFG.timing.turnSec) * 1000;
   var b = CFG.bots.thinkMs;
   M.botAt = now() + rnd(b[0], b[1]);
   markDirty(M.T);
@@ -909,7 +1064,8 @@ function startMatch(T, key) {
   var g = CFG.games[key];
   var humans = seatedHumans(T);
   var minP = g.minPlayers || 2;
-  var target = Math.min(T.seats.length, Math.max(minP, CFG.bots.enabled ? CFG.bots.fillTo || 0 : 0));
+  var TO = tableOpt(T);
+  var target = Math.min(T.seats.length, Math.max(minP, CFG.bots.enabled ? TO.fillTo || 0 : 0));
   if (humans.length >= target) target = humans.length;
   if (target < minP || (!CFG.bots.enabled && humans.length < minP)) {
     tableMsg(T, H.name + " は " + minP + " 人必要です。", CFG.colors.warn);
@@ -947,6 +1103,8 @@ function startMatch(T, key) {
     d: {},
     log: [],
     over: false,
+    opt: gameOpt(T, key),
+    turnSec: TO.turnSec || CFG.timing.turnSec,
   };
   T.match = M;
   T.state = "play";
@@ -1214,18 +1372,50 @@ function dfgCombo(cards) {
   for (var i = 1; i < nj.length; i++) if (nj[i].r !== nj[0].r) return null;
   return { n: cards.length, str: dfgStr(nj[0]), has8: nj[0].r === 8 };
 }
-function dfgBeats(M, combo) {
+// 強さが逆転しているか（革命 と 11バック の組み合わせ）
+function dfgRev(M) {
+  return !!M.d.rev !== !!M.d.jb;
+}
+// 出したカードのマーク（ジョーカー以外）を並べた文字列。縛りの判定に使う
+function dfgSuits(cards) {
+  return cards
+    .filter(function (c) {
+      return !isJoker(c);
+    })
+    .map(function (c) {
+      return c.s;
+    })
+    .sort()
+    .join("");
+}
+function dfgSuitOk(M, cards) {
+  var lock = M.d.lock;
+  if (!lock || !M.d.field) return true;
+  var su = dfgSuits(cards);
+  for (var i = 0; i < su.length; i++) if (lock.indexOf(su[i]) < 0) return false;
+  return true;
+}
+function dfgBeats(M, combo, cards) {
   var f = M.d.field;
   if (!f) return true;
   if (combo.n !== f.n) return false;
+  // スペ3返し: ジョーカー1枚にはスペードの3が勝つ
+  if (M.opt.spade3 && f.str === 99 && f.n === 1 && cards && cards.length === 1 && cards[0].s === "S" && cards[0].r === 3) return true;
   if (combo.str === 99) return f.str !== 99;
   if (f.str === 99) return false;
-  return M.d.rev ? combo.str < f.str : combo.str > f.str;
+  return dfgRev(M) ? combo.str < f.str : combo.str > f.str;
 }
 function dfgWeak(M, str) {
   // 小さいほど弱い（革命を考慮）。ジョーカーは常に最強
   if (str === 99) return 1000;
-  return M.d.rev ? -str : str;
+  return dfgRev(M) ? -str : str;
+}
+// 場を流す（8切り・全員パス・スペ3返しなど）
+function dfgClear(M) {
+  M.d.field = null;
+  M.d.passes = 0;
+  M.d.lock = "";
+  M.d.jb = false;
 }
 function dfgGroups(hand) {
   var map = {},
@@ -1246,8 +1436,7 @@ function dfgAfterPass(M, pi) {
   var lastActive = last >= 0 && !M.players[last].out;
   var need = activeCount(M) - (lastActive ? 1 : 0);
   if (M.d.passes >= need) {
-    M.d.field = null;
-    M.d.passes = 0;
+    dfgClear(M);
     var leader = lastActive ? last : nextActive(M, last >= 0 ? last : pi, 1);
     addLog(M, "全員パス。" + M.players[leader].name + " から再開。");
     setTurn(M, leader);
@@ -1260,12 +1449,12 @@ var DAIFUGO = {
   howto: "場と同じ枚数で強いカードを出す。3が最弱・2が最強・ジョーカーは最強。8切り、4枚出しで革命。",
   ui: "multi",
   setup: function (M) {
-    var deck = shuffle(trumpDeck(CFG.games.daifugo.jokers));
+    var deck = shuffle(trumpDeck(M.opt.jokers));
     dealAll(M, deck);
     M.players.forEach(function (p) {
       dfgSort(p.hand);
     });
-    M.d = { field: null, rev: false, last: -1, passes: 0 };
+    M.d = { field: null, rev: false, jb: false, lock: "", last: -1, passes: 0 };
     var st = -1;
     M.players.forEach(function (p, i) {
       p.hand.forEach(function (c) {
@@ -1278,7 +1467,7 @@ var DAIFUGO = {
   },
   act: function (M, pi, a) {
     var p = M.players[pi];
-    var g = CFG.games.daifugo;
+    var g = M.opt;
     if (M.turn !== pi) return "あなたの番ではありません。";
     if (a.type === "pass") {
       if (!M.d.field) return "親なのでパスできません。好きなカードを出してください。";
@@ -1292,9 +1481,17 @@ var DAIFUGO = {
     if (!cards || !cards.length) return "先にカードを選んでください（上矢印 またはカードを右クリック）。";
     var combo = dfgCombo(cards);
     if (!combo) return "同じ数字のカードだけ出せます（ジョーカーは代用可）。";
-    if (!dfgBeats(M, combo)) {
+    if (!dfgBeats(M, combo, cards)) {
       var f = M.d.field;
-      return combo.n !== f.n ? f.n + " 枚で出してください。" : "弱すぎます。" + (M.d.rev ? "より弱い（革命中）" : "より強い") + "カードが必要です。";
+      return combo.n !== f.n ? f.n + " 枚で出してください。" : "弱すぎます。" + (dfgRev(M) ? "より弱い（逆転中）" : "より強い") + "カードが必要です。";
+    }
+    if (!dfgSuitOk(M, cards)) return "縛り中です。" + M.d.lock.split("").map(function (k) { return CFG.suitSymbols[k]; }).join("") + " のカードしか出せません。";
+    var prevField = M.d.field;
+    var s3 = g.spade3 && prevField && prevField.str === 99 && prevField.n === 1 && cards.length === 1 && cards[0].s === "S" && cards[0].r === 3;
+    var su = dfgSuits(cards);
+    if (g.shibari && prevField && !M.d.lock && su && su.length === cards.length && su === dfgSuits(prevField.cards)) {
+      M.d.lock = su;
+      addLog(M, "縛り！ " + su.split("").map(function (k) { return CFG.suitSymbols[k]; }).join("") + " しか出せません。", true, CFG.colors.accent);
     }
     removeCards(p.hand, cards);
     M.d.field = { n: combo.n, str: combo.str, cards: cards };
@@ -1311,15 +1508,27 @@ var DAIFUGO = {
       endMatch(M, false);
       return true;
     }
-    if (g.eightCut && combo.has8) {
-      M.d.field = null;
-      M.d.passes = 0;
+    if ((g.eightCut && combo.has8) || s3) {
+      dfgClear(M);
       var lead = p.out ? nextActive(M, pi, 1) : pi;
-      addLog(M, "8切り！ 場が流れました。" + M.players[lead].name + " から再開。", true, CFG.colors.accent);
+      addLog(M, (s3 ? "スペ3返し！" : "8切り！") + " 場が流れました。" + M.players[lead].name + " から再開。", true, CFG.colors.accent);
       setTurn(M, lead);
       return true;
     }
-    setTurn(M, nextActive(M, pi, 1));
+    var rk = cards.filter(function (c) { return !isJoker(c); })[0];
+    if (g.jBack && rk && rk.r === 11) {
+      M.d.jb = !M.d.jb;
+      addLog(M, "11バック！ 場が流れるまで強さが逆になります。", true, CFG.colors.gold);
+    }
+    var nx = nextActive(M, pi, 1);
+    if (g.fiveSkip && rk && rk.r === 5) {
+      for (var sk = 0; sk < cards.length && activeCount(M) > 2; sk++) {
+        if (nx === pi) break;
+        addLog(M, "5飛ばし！ " + M.players[nx].name + " を飛ばします。");
+        nx = nextActive(M, nx, 1);
+      }
+    }
+    setTurn(M, nx);
     return true;
   },
   timeout: function (M, pi) {
@@ -1348,7 +1557,7 @@ var DAIFUGO = {
     };
     var f = M.d.field;
     if (!f) {
-      if (CFG.games.daifugo.revolution) {
+      if (M.opt.revolution) {
         for (var q = 0; q < groups.length; q++) {
           if (groups[q].cards.length >= 4) {
             var low = 0;
@@ -1366,11 +1575,19 @@ var DAIFUGO = {
       }
       return DAIFUGO.act(M, pi, { type: "play", ids: ids(jokers) });
     }
+    if (M.d.lock)
+      groups = groups.map(function (gr) {
+        return { str: gr.str, cards: gr.cards.filter(function (c) { return M.d.lock.indexOf(c.s) >= 0; }) };
+      });
+    if (M.opt.spade3 && f.str === 99 && f.n === 1) {
+      var s3c = p.hand.filter(function (c) { return c.s === "S" && c.r === 3; })[0];
+      if (s3c) return DAIFUGO.act(M, pi, { type: "play", ids: [s3c.id] });
+    }
     for (var i = 0; i < groups.length; i++) {
       var gr = groups[i];
       if (gr.cards.length >= f.n && dfgBeats(M, { n: f.n, str: gr.str })) {
         // 強いカードを序盤に浪費しない
-        if (weak(gr) >= dfgWeak(M, M.d.rev ? 3 : 14) && p.hand.length > 6 && Math.random() < 0.5) break;
+        if (weak(gr) >= dfgWeak(M, dfgRev(M) ? 3 : 14) && p.hand.length > 6 && Math.random() < 0.5) break;
         return DAIFUGO.act(M, pi, { type: "play", ids: ids(gr.cards.slice(0, f.n)) });
       }
     }
@@ -1395,7 +1612,10 @@ var DAIFUGO = {
       });
     } else out.push(S("なし（何でも出せる）", C.dim));
     out.push(S("\n"));
-    if (M.d.rev) out.push(S("革命中: 弱いカードが強い\n", C.gold, true));
+    if (M.d.rev) out.push(S("革命中\n", C.gold, true));
+    if (M.d.jb) out.push(S("11バック中\n", C.gold, true));
+    if (dfgRev(M)) out.push(S("今は弱いカードが強い\n", C.gold));
+    if (M.d.lock) out.push(S("縛り: " + M.d.lock.split("").map(function (k) { return CFG.suitSymbols[k]; }).join("") + "\n", C.accent, true));
     return out;
   },
   center: function (M) {
@@ -1567,6 +1787,7 @@ function unoTop(M) {
   return M.d.disc[M.d.disc.length - 1];
 }
 function unoCanPlay(M, c) {
+  if (M.d.stack) return c.v === M.d.stackV; // 重ね中は同じ +2 / +4 だけ
   return c.c === "W" || c.c === M.d.color || c.v === unoTop(M).v;
 }
 function unoSort(hand) {
@@ -1608,7 +1829,7 @@ function unoDraw(M, pi, n) {
   return got;
 }
 function unoAfterPlay(M, pi, card) {
-  var g = CFG.games.uno;
+  var g = M.opt;
   var p = M.players[pi];
   M.d.drawn = -1;
   M.d.pend = null;
@@ -1633,6 +1854,13 @@ function unoAfterPlay(M, pi, card) {
   }
   if (v === "S" || v === "D2" || v === "W4") {
     var vi = nextActive(M, pi, M.dir);
+    if ((v === "D2" || v === "W4") && g.stack) {
+      // 重ねありルール: 次の人に回す。重ねられなければ合計を引く
+      M.d.stack = (M.d.stack || 0) + (v === "D2" ? 2 : 4);
+      M.d.stackV = v;
+      addLog(M, M.players[vi].name + " は " + M.d.stack + " 枚引くか、" + (v === "D2" ? "+2" : "+4") + " を重ねる。", true, CFG.colors.warn);
+      return setTurn(M, vi);
+    }
     if (v === "D2" || v === "W4") {
       var k = v === "D2" ? 2 : 4;
       unoDraw(M, vi, k);
@@ -1649,7 +1877,7 @@ var UNO = {
   ui: "single",
   setup: function (M) {
     var deck = shuffle(unoDeck());
-    var hs = CFG.games.uno.handSize || 7;
+    var hs = M.opt.handSize || 7;
     M.players.forEach(function (p) {
       for (var i = 0; i < hs; i++) p.hand.push(deck.pop());
       unoSort(p.hand);
@@ -1660,7 +1888,7 @@ var UNO = {
       deck.unshift(first);
       first = deck.pop();
     }
-    M.d = { draw: deck, disc: [first], color: first.c, drawn: -1, pend: null, declared: {}, due: {} };
+    M.d = { draw: deck, disc: [first], color: first.c, drawn: -1, pend: null, declared: {}, due: {}, stack: 0, stackV: "" };
     M.dir = 1;
     addLog(M, "最初のカード: " + cardText(first));
     setTurn(M, rint(M.players.length));
@@ -1708,7 +1936,32 @@ var UNO = {
     }
     if (a.type === "draw") {
       if (M.phase !== "turn") return "もう引きました。Z で出すか X でパス。";
+      if (M.d.stack) {
+        var nst = M.d.stack;
+        M.d.stack = 0;
+        M.d.stackV = "";
+        unoDraw(M, pi, nst);
+        addLog(M, p.name + " は " + nst + " 枚引きました。", true, CFG.colors.dim);
+        setTurn(M, nextActive(M, pi, M.dir));
+        return true;
+      }
       var got = unoDraw(M, pi, 1);
+      // 出せるまで引くルール
+      if (M.opt.drawUntil) {
+        var cnt = got.length;
+        while (got.length && !unoCanPlay(M, got[0]) && cnt < 40) {
+          got = unoDraw(M, pi, 1);
+          cnt += got.length;
+        }
+        if (cnt > 1) addLog(M, p.name + " は出せるまで " + cnt + " 枚引きました。");
+        if (cnt > 1 && got.length) {
+          var pp2 = PL[p.pid];
+          if (pp2) pp2.cursor = p.hand.indexOf(got[0]);
+          M.d.drawn = got[0].id;
+          setPhase(M, "drawn");
+          return true;
+        }
+      }
       if (!got.length) {
         addLog(M, "引けるカードがありません。");
         setTurn(M, nextActive(M, pi, M.dir));
@@ -1740,7 +1993,7 @@ var UNO = {
       delete M.d.due[k];
       var p = M.players[pi];
       if (!p || p.out || p.hand.length !== 1) continue;
-      var pen = CFG.games.uno.unoPenalty || 0;
+      var pen = M.opt.unoPenalty || 0;
       if (pen > 0) {
         unoDraw(M, pi, pen);
         addLog(M, p.name + " は UNO 宣言忘れ！ " + pen + " 枚追加。", true, CFG.colors.warn);
@@ -1793,6 +2046,7 @@ var UNO = {
     out.push(S("   色: ", C.dim));
     out.push(S(UNO_COLOR_NAME[M.d.color].toUpperCase(), C.uno[M.d.color], true));
     out.push(S("\n向き: " + (M.dir > 0 ? ">> 時計回り" : "<< 反時計回り") + "   山札: " + M.d.draw.length + "\n", C.dim));
+    if (M.d.stack) out.push(S("重ね中: " + M.d.stack + " 枚\n", C.warn, true));
     return out;
   },
   center: function (M) {
@@ -1823,7 +2077,7 @@ var UNO = {
         b.push(btn("pass", "forward", "KeyX", "パス"));
       } else {
         b.push(btn("play", "check", "KeyZ", "カードを出す"));
-        b.push(btn("draw", "layer-group", "KeyX", "山札から引く"));
+        b.push(btn("draw", "layer-group", "KeyX", M.d.stack ? M.d.stack + " 枚引く" : "山札から引く"));
       }
     }
     if (canUno) b.push(btn("uno", "bullhorn", "KeyV", "UNO 宣言！"));
@@ -1833,7 +2087,8 @@ var UNO = {
     if (M.turn !== pi) return "自分の番を待ってください";
     if (M.phase === "color") return "色を選択: 1 赤  2 青  3 黄  4 緑";
     if (M.phase === "drawn") return "Z 引いたカードを出す / X パス";
-    return "矢印で選んで Z 出す / X 引く";
+    if (M.d.stack) return M.d.stack + " 枚の攻撃！ 同じカードを重ねる(Z) か X で引く";
+    return "矢印で選んで Z 出す / X または山札を右クリックで引く";
   },
   title: function (M, place) {
     return place === 1 ? "優勝" : place + "位";
@@ -1853,7 +2108,7 @@ function dbtEnd(M) {
 }
 function dbtNext(M, fromPi) {
   M.d.turns++;
-  var lim = CFG.games.doubt.maxTurns || 0;
+  var lim = M.opt.maxTurns || 0;
   if (lim && M.d.turns >= lim) {
     addLog(M, "ターン上限に達しました。手札の少ない順に決着。", true, CFG.colors.gold);
     return endMatch(M, true);
@@ -1898,7 +2153,7 @@ function dbtNoDoubt(M) {
 function dbtChoose(M, pi, bluffy) {
   var p = M.players[pi],
     rank = M.d.rank,
-    max = CFG.games.doubt.maxCards || 4;
+    max = M.opt.maxCards || 4;
   var truth = p.hand.filter(function (c) {
     return c.r === rank;
   });
@@ -1948,10 +2203,10 @@ var DOUBT = {
     }
     if (M.turn !== pi) return "あなたの番ではありません。";
     if (M.phase !== "turn") return "ダウト受付が終わるまで待ってください。";
-    if (a.type !== "play") return "1〜" + CFG.games.doubt.maxCards + " 枚選んで Z を押してください。";
+    if (a.type !== "play") return "1〜" + M.opt.maxCards + " 枚選んで Z を押してください。";
     var cards = findCards(p.hand, a.ids || []);
     if (!cards || !cards.length) return "先にカードを選んでください（上矢印 またはカードを右クリック）。";
-    if (cards.length > (CFG.games.doubt.maxCards || 4)) return "出せるのは最大 " + CFG.games.doubt.maxCards + " 枚です。";
+    if (cards.length > (M.opt.maxCards || 4)) return "出せるのは最大 " + M.opt.maxCards + " 枚です。";
     removeCards(p.hand, cards);
     M.d.pile = M.d.pile.concat(cards);
     M.d.last = { pi: pi, cards: cards, rank: M.d.rank };
@@ -2163,9 +2418,19 @@ var FONT = {
 };
 var ICON = {
   skip: ["01110", "10011", "10101", "11001", "01110"],
-  rev: ["00010", "11111", "00000", "11111", "01000"],
+  rev: ["00010", "11111", "00010", "01000", "11111", "01000"],
 };
-var SUIT_PIX = { H: ["101", "111", "010"], D: ["010", "111", "010"], S: ["010", "111", "101"], C: ["101", "010", "101"] };
+var SUIT_PIX = {
+  H: ["11011", "11111", "11111", "01110", "00100"],
+  D: ["00100", "01110", "11111", "01110", "00100"],
+  S: ["00100", "01110", "11111", "11111", "00100"],
+  C: ["01110", "01110", "11111", "11111", "00100"],
+};
+// UNO の記号（本家の絵柄に寄せたドット絵）
+var UNO_PIX = {
+  card: ["111", "111", "111", "111"], // 小さいカード（+2 / +4 の絵）
+  cardIn: ["1", "1"], // 小さいカードの中の色
+};
 var RECT_CACHE = {};
 // 1 のマスを長方形にまとめる（メッシュ数を減らす）
 function pixRects(rows) {
@@ -2206,7 +2471,8 @@ function textRows(str) {
   }
   return rows;
 }
-// カード1枚の表面の設計図。layers: { rows, block, px, x, y } (x,y はカード中心からの左上位置)
+// カード1枚の表面の設計図。
+//   frame: 外側の色 / inner: 内側の面の色 / layers: { rows, block, px, x, y, z } (x,y はカード中心からの左上位置, z は重ね順)
 function faceSpec(c, suits) {
   var R = CFG.render;
   var W = R.cardW,
@@ -2215,33 +2481,52 @@ function faceSpec(c, suits) {
   var x0 = -W / 2 + m,
     yt = H / 2 - m;
   var L = [];
-  var addText = function (rows, block, y) {
-    var px = Math.min(R.glyphPx, (rows[0].length > 3 ? R.glyphW * 1.3 : R.glyphW) / rows[0].length);
+  var addText = function (rows, block, y, maxW) {
+    var px = Math.min(R.glyphPx, (maxW || (rows[0].length > 3 ? R.glyphW * 1.3 : R.glyphW)) / rows[0].length);
     L.push({ rows: rows, block: block, px: px, x: x0, y: y });
     return rows.length * px;
   };
   var B = R.glyphBlocks;
   if (c.t === "U") {
-    if (c.c === "W") {
-      var q = R.glyphPx * 1.2,
-        qy = yt;
+    var white = B.white,
+      body = R.unoBody[c.c];
+    var spec = { frame: R.unoEdge, inner: body, layers: L };
+    if (c.v === "W" || c.v === "W4") {
+      var top = yt;
       if (c.v === "W4") {
-        qy -= addText(textRows("+4"), B.white, yt) + 0.02;
-        q = R.glyphPx * 0.8;
+        // +4: 左上に「+4」、その下に4色の小さいカードを段違いに並べる
+        top -= addText(textRows("+4"), white, yt, R.glyphW) + R.suitGap;
+        var q = R.suitPx * 1.2;
+        ["Y", "B", "R", "G"].forEach(function (k, i) {
+          L.push({ rows: UNO_PIX.card, block: B.uno[k], px: q, x: x0 + i * q * 1.6, y: top - (i % 2 ? q * 1.3 : 0), z: i });
+        });
+      } else {
+        // ワイルド: 4色の四角（本家の楕円の代わり）
+        var q2 = R.glyphPx * 1.4;
+        ["R", "B", "Y", "G"].forEach(function (k, i) {
+          L.push({ rows: ["1"], block: B.uno[k], px: q2, x: x0 + (i % 2) * q2, y: top - Math.floor(i / 2) * q2 });
+        });
       }
-      ["R", "B", "Y", "G"].forEach(function (k, i) {
-        L.push({ rows: ["1"], block: B.uno[k], px: q, x: x0 + (i % 2) * q, y: qy - Math.floor(i / 2) * q });
-      });
-      return { frame: CFG.colors.unoRGB.W, layers: L };
+      return spec;
     }
-    var rows = c.v === "S" ? ICON.skip : c.v === "R" ? ICON.rev : c.v === "D2" ? textRows("+2") : textRows(c.v);
-    addText(rows, B.uno[c.c], yt);
-    return { frame: CFG.colors.unoRGB[c.c], layers: L };
+    if (c.v === "D2") {
+      // +2: 左上に「+2」、その下に白いふちの小さいカード2枚
+      var t2 = yt - addText(textRows("+2"), white, yt, R.glyphW) - R.suitGap;
+      var q3 = R.suitPx * 1.4;
+      L.push({ rows: UNO_PIX.card, block: white, px: q3, x: x0, y: t2, z: 0 });
+      L.push({ rows: UNO_PIX.card, block: white, px: q3, x: x0 + q3 * 2, y: t2 - q3 * 1.5, z: 1 });
+      L.push({ rows: UNO_PIX.cardIn, block: B.uno[c.c], px: q3, x: x0 + q3 * 3, y: t2 - q3 * 2.5, z: 2 });
+      return spec;
+    }
+    var rows = c.v === "S" ? ICON.skip : c.v === "R" ? ICON.rev : textRows(c.v);
+    addText(rows, white, yt, c.v === "S" || c.v === "R" ? R.glyphW * 1.2 : null);
+    return spec;
   }
   var blk = isJoker(c) ? B.joker : isRedSuit(c) ? B.red : B.black;
+  // 数字は左上に大きく、マークはその下に少し離して描く
   var hgt = addText(textRows(isJoker(c) ? "JK" : RANK_TXT[c.r]), blk, yt);
-  if (suits && !isJoker(c)) L.push({ rows: SUIT_PIX[c.s], block: blk, px: R.suitPx, x: x0, y: yt - hgt - 0.02 });
-  return { frame: isJoker(c) ? R.frameJoker : isRedSuit(c) ? R.frameRed : R.frameBlack, layers: L };
+  if (suits && !isJoker(c)) L.push({ rows: SUIT_PIX[c.s], block: blk, px: R.suitPx, x: x0, y: yt - hgt - R.suitGap });
+  return { frame: isJoker(c) ? R.frameJoker : isRedSuit(c) ? R.frameRed : R.frameBlack, inner: R.faceWhite, layers: L };
 }
 var COST_CACHE = {};
 function cardCost(c, suits) {
@@ -2299,7 +2584,7 @@ function buildCard(T, card, pos, ax, opt) {
     opt.info = { type: "part", t: T.i };
     // 枠の内側の白い面
     var is = axisSize(ax, R.cardW - 2 * R.border, R.cardH - 2 * R.border, 0.004);
-    if (!add("Box", { width: is[0], height: is[1], depth: is[2], diffuseColor: R.faceWhite, hideDist: R.hideDist }, anchorFix(vadd([0, 0, 0], ax, R.cardT / 2 + 0.002, 0, 0), is), is)) return g;
+    if (!add("Box", { width: is[0], height: is[1], depth: is[2], diffuseColor: spec.inner || R.faceWhite, hideDist: R.hideDist }, anchorFix(vadd([0, 0, 0], ax, R.cardT / 2 + 0.002, 0, 0), is), is)) return g;
     for (var li = 0; li < spec.layers.length; li++) {
       var L = spec.layers[li];
       var rs = pixRects(L.rows);
@@ -2308,7 +2593,7 @@ function buildCard(T, card, pos, ax, opt) {
         var cu = L.x + (r.x + r.w / 2) * L.px,
           cv = L.y - (r.y + r.h / 2) * L.px;
         var sz = axisSize(ax, r.w * L.px, r.h * L.px, R.pixT);
-        var off = vadd([0, 0, 0], ax, R.cardT / 2 + 0.004 + R.pixT / 2, cu, cv);
+        var off = vadd([0, 0, 0], ax, R.cardT / 2 + 0.004 + R.pixT / 2 + (L.z || 0) * 0.003, cu, cv);
         if (!add("BloxdBlock", { blockName: L.block, size: sz, hideDist: R.hideDist }, anchorFix(off, sz), sz)) return g;
       }
     }
@@ -2437,7 +2722,11 @@ function renderCenter(T, M) {
   }
   if (info.deck) {
     if (!V.deck) {
-      V.deck = createMesh("Box", { width: 0.3, height: 0.12, depth: 0.42, diffuseColor: R.backUno, hideDist: R.hideDist }, [T.c[0] + 0.5, T.c[1] + 0.06, T.c[2]], { type: "pile", t: T.i });
+      V.deck = createMesh("Box", { width: 0.3, height: 0.12, depth: 0.42, diffuseColor: R.backUno, hideDist: R.hideDist }, [T.c[0] + 0.5, T.c[1] + 0.06, T.c[2]], { type: "deck", t: T.i });
+      if (V.deck) {
+        setAll(V.deck, "interactable", true);
+        setAll(V.deck, "interactionPrompt", "山札から引く");
+      }
       V.deckKey = "";
     }
     if (V.deck && V.deckKey !== info.deck) {
@@ -2499,23 +2788,25 @@ function renderHands(T, M) {
     // --- 本人用の表向きカード（本人にだけ見える） ---
     var plan = {};
     if (p.pid && n) {
-      var full = 0,
-        noSuit = 0;
-      p.hand.forEach(function (c) {
-        full += cardCost(c, true) + 0;
-        noSuit += cardCost(c, false);
-      });
-      var suits = R.suitIcons && full <= share - 1;
       var left = share - 1; // カーソル分
+      // まず全カードに数字を、余ったらマークも付ける（1枚ずつ）
       p.hand.forEach(function (c) {
-        var cost = cardCost(c, suits);
+        var cost = cardCost(c, false);
         var rest = n - Object.keys(plan).length - 1;
         if (cost + rest <= left) {
-          plan[c.id] = suits ? 2 : 1;
+          plan[c.id] = 1;
           left -= cost;
         } else {
           plan[c.id] = 0;
           left -= 1;
+        }
+      });
+      p.hand.forEach(function (c) {
+        if (!R.suitIcons || plan[c.id] !== 1) return;
+        var extra = cardCost(c, true) - cardCost(c, false);
+        if (extra > 0 && extra <= left) {
+          plan[c.id] = 2;
+          left -= extra;
         }
       });
     }
@@ -2685,7 +2976,7 @@ function buildHud(T, p) {
       out.push(S((mine ? "> " : "  ") + GAME_HANDLERS[k].name + "   " + (cnt[k] || 0) + "票\n", mine ? C.good : C.text, mine));
     });
     out.push(S(CFG.menu.enabled ? "B キーで投票メニューを開く\n" : "B キーを押すたびに投票先が切り替わります\n", C.accent));
-    out.push(S("参加者: " + seatedHumans(T).map(function (id) { return prec(id).name; }).join(", ") + "\n", C.dim));
+    out.push(S("参加者: " + seatedHumans(T).map(function (id) { return prec(id).name + (id === T.owner ? "（オーナー）" : ""); }).join(", ") + "\n", C.dim));
     return out;
   }
   if (!M) return out;
@@ -2911,6 +3202,10 @@ function onAlt(pid, x, y, z, block, eId) {
       if (p.t === T.i && p.s === info.s) return msg(pid, "あなたは " + (info.s + 1) + " 番席にいます。X キーで離席できます。", CFG.colors.dim);
       return sit(pid, T.i, info.s);
     }
+    if (info.type === "deck") {
+      if (T.match && p.t === T.i) doAction(pid, { type: "draw" });
+      return;
+    }
     if (info.type === "card") {
       var M = T.match;
       if (!M) return;
@@ -3131,9 +3426,9 @@ onPlayerPressedButton = function (pid, buttonId) {
   });
 };
 
-onPlayerBoughtShopItem = function (pid, categoryKey, itemKey) {
+onPlayerBoughtShopItem = function (pid, categoryKey, itemKey, item, userInput) {
   safe("shop", function () {
-    onShopBuy(pid, categoryKey, itemKey);
+    onShopBuy(pid, categoryKey, itemKey, userInput);
   });
 };
 

@@ -87,6 +87,20 @@ function runGame(key, humans, iter) {
     S.ctx.onPlayerChat(pid, "!sit 1");
   }
   S.adv(3500);
+  const T0 = S.ctx.TABLES[0];
+  if (T0.owner !== "p0") throw new Error("first seated player is not owner");
+  // オーナーがルールをランダムに変更（メニュー経由）
+  const RO = S.ctx.RULE_OPTS;
+  RO.forEach((o, i) => {
+    if (Math.random() < 0.5) return;
+    if (o[3] === null) S.ctx.onPlayerBoughtShopItem("p0", "settings", "o" + i, {}, "");
+    else S.ctx.onPlayerBoughtShopItem("p0", "settings", "o" + i, {}, String(o[3][Math.floor(Math.random() * o[3].length)]));
+  });
+  if (humans > 1) {
+    const before = JSON.stringify(T0.opt);
+    S.ctx.onPlayerBoughtShopItem("p1", "settings", "o3", {}, "");
+    if (JSON.stringify(T0.opt) !== before) throw new Error("non-owner changed settings");
+  }
   for (const pid of pids) {
     if (iter % 2) {
       // B キー -> メニュー -> 「投票する」
@@ -100,7 +114,7 @@ function runGame(key, humans, iter) {
       if (!S.shop.items[pid + "|vote|g_" + key].isSelected) throw new Error("vote not reflected in menu");
     } else S.ctx.onPlayerPressedButton(pid, "v_" + key);
   }
-  S.adv(4500);
+  S.adv(9000);
   const T = S.ctx.TABLES[0];
   const cam = S.opts.p0.gameCamera;
   if (!cam || cam.mode !== "fixed" || !cam.position || !cam.lookAt) throw new Error("seat camera not set");
