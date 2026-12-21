@@ -143,7 +143,7 @@ function runGame(key, humans, iter) {
   if (places !== M.players.length) throw new Error("places mismatch");
   S.adv(CFGsec(S, "resultSec") * 1000 + 500);
   if (T.match) throw new Error("match not closed");
-  const markers = S.ctx.TABLES.reduce((a, t) => a + t.seats.filter((s) => s.marker).length, 0);
+  const markers = S.ctx.TABLES.reduce((a, t) => a + t.seats.filter((s) => s.marker).length, 0) + (S.ctx.BG ? S.ctx.BG.meshCount() : 0);
   if (S.meshes.size !== markers) throw new Error("mesh leak " + S.meshes.size + " vs " + markers);
   // ランク: 人間の RP が記録され、リーダーボードに載る
   if (S.ctx.CFG.rank.enabled) {
@@ -177,5 +177,45 @@ for (const g of games) {
     total += r.ms; maxT = Math.max(maxT, r.ms);
   }
   console.log(g, "OK x" + N, "avg sim min", (total / N / 60000).toFixed(1), "max", (maxT / 60000).toFixed(1));
+}
+
+// ボードゲーム卓（オセロ / 将棋）: 人間が1手指してから CPU 同士で終局まで
+function runBoard(gameId, iter) {
+  const S = makeCtx();
+  S.adv(1500);
+  const BG = S.ctx.BG, T = BG._test.TABLES[0];
+  if (!T.built) throw new Error("board not built");
+  S.join("p0", "Human0", [T.ox + 4.5, T.oy + 1, T.oz - 2.5]);
+  S.ctx.onPlayerChat("p0", "!sit 1"); // カード卓に座ってから
+  S.players.get("p0").pos = [T.ox + 4.5, T.oy + 1, T.oz - 2.5]; // ボード卓まで歩く
+  S.ctx.onPlayerChat("p0", "!bgsit 1"); // ボード卓へ移動するとカード卓から立つ
+  if (S.ctx.PL.p0.t >= 0) throw new Error("still seated at card table");
+  S.ctx.onPlayerChat("p0", "!" + gameId);
+  S.ctx.onPlayerChat("p0", "!cpu");
+  if (T.phase !== "play") throw new Error("board game not started");
+  // 人間の1手: 黄色ヒント（将棋は先に駒を選ぶ）を右クリック
+  const N = BG._test.games[gameId].N, cell = (r, c) => [T.ox + c, T.oy, T.oz + (N - 1 - r)];
+  const click = (r, c) => { const p = cell(r, c); S.ctx.onPlayerAltAction("p0", p[0], p[1], p[2], "", null); S.adv(400); };
+  if (gameId === "shogi") click(6, 2); // 先手の歩（7七）
+  const h = Object.keys(T.hints).map(Number);
+  if (!h.length) throw new Error("no hints");
+  click(Math.floor(h[0] / N), h[0] % N);
+  if (!T.last) throw new Error("human move not applied");
+  T.seats[0] = { cpu: true, name: "CPU" };
+  T.cpuAt = 0;
+  let guard = 0;
+  while (T.phase === "play" && guard++ < 20000) S.adv(1000);
+  if (T.phase !== "over") throw new Error(gameId + " did not finish");
+  S.adv(9000);
+  if (T.phase !== "idle") throw new Error("board not reset");
+  const cardMarkers = S.ctx.TABLES.reduce((a, t) => a + t.seats.filter((s) => s.marker).length, 0);
+  if (S.meshes.size !== cardMarkers + BG.meshCount() || BG.meshCount() !== 20) throw new Error("board mesh leak " + S.meshes.size + " / " + BG.meshCount());
+  if (S.errors.length) throw new Error("api errors: " + S.errors.slice(0, 5).join(", "));
+  if (S.logs.length) throw new Error("logs: " + S.logs.slice(0, 3).join("\n"));
+}
+for (const g of ["othello", "shogi"]) {
+  const n = Math.max(1, Math.floor(N / 5));
+  for (let i = 0; i < n; i++) runBoard(g, i);
+  console.log("board " + g, "OK x" + n);
 }
 module.exports = { makeCtx };
