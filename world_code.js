@@ -111,6 +111,24 @@ var CFG = {
     autoLeave: 12, // 試合中以外に席からこれ以上離れると自動で離席
   },
 
+  // ランク: 試合の順位で RP（ランクポイント）が増減する。全ゲーム共通
+  rank: {
+    enabled: true,
+    // [名前, 必要 RP, 色, ショップの画像]
+    tiers: [
+      ["木", 0, "#c08a50", "Maple Wood Planks"],
+      ["石", 200, "#a8a8a8", "Stone"],
+      ["鉄", 500, "#e6e6e6", "Block of Iron"],
+      ["金", 900, "#ffd24a", "Block of Gold"],
+      ["ダイヤ", 1400, "#5ee6ff", "Block of Diamond"],
+    ],
+    win: 30, // 1位でもらえる基本 RP
+    lose: -20, // 最下位で失う基本 RP（間の順位はその間）
+    gainMul: [1.3, 1.15, 1, 0.9, 0.8], // ランクごとの増え方の倍率（木→ダイヤ）
+    loseMul: [0.3, 0.6, 0.9, 1.1, 1.3], // ランクごとの減り方の倍率
+    boardSize: 20, // リーダーボードに載せる人数
+  },
+
   rewards: {
     coinsForPlaying: 5, // 参加報酬
     coinsPerPlace: [30, 15, 5], // 1位, 2位, 3位 の追加報酬
@@ -835,6 +853,7 @@ var MENU_CATS = [
   ["rules_daifugo", "大富豪のルール", 28],
   ["rules_uno", "UNO のルール", 27],
   ["settings", "テーブル設定", 25],
+  ["ranking", "ランキング", 22],
   ["stats", "あなたの成績", 20],
   ["help", "遊び方", 10],
 ];
@@ -928,6 +947,57 @@ function menuItems(pid) {
       ]);
     });
   }
+  if (CFG.rank.enabled) {
+    var RK = CFG.rank.tiers,
+      myRp = dbGet(pid, "rp"),
+      myT = tierOf(myRp);
+    var nextT = RK[myT + 1];
+    items.push([
+      "ranking",
+      "me",
+      {
+        image: RK[myT][3],
+        customTitle: [T2("あなた: " + RK[myT][0] + " ランク", RK[myT][2], "17px", true)],
+        description: [
+          T2(myRp + " RP\n", C.text, "15px", true),
+          T2(nextT ? "次の " + nextT[0] + " まで あと " + (nextT[1] - myRp) + " RP" : "最高ランクです", C.accent, "12px"),
+        ],
+        buyButtonText: "あなた",
+        canBuy: false,
+        isSelected: true,
+        sortPriority: 1000,
+      },
+    ]);
+    boardLoad().forEach(function (e, i) {
+      var et = tierOf(e.rp);
+      items.push([
+        "ranking",
+        "b" + i,
+        {
+          image: RK[et][3],
+          customTitle: [T2(i + 1 + "位  ", i < 3 ? C.gold : C.text, "15px", true), T2(e.n, C.text, "15px", true)],
+          description: [T2(RK[et][0] + "  " + e.rp + " RP\n", RK[et][2], "13px", true), T2((e.w || 0) + " 勝 / " + (e.g || 0) + " 試合", C.dim, "12px")],
+          buyButtonText: RK[et][0],
+          canBuy: false,
+          sortPriority: 900 - i,
+        },
+      ]);
+    });
+    RK.forEach(function (t, i) {
+      items.push([
+        "ranking",
+        "t" + i,
+        {
+          image: t[3],
+          customTitle: [T2(t[0] + " ランク", t[2], "14px", true)],
+          description: [T2(t[1] + " RP から" + (RK[i + 1] ? "（" + (RK[i + 1][1] - 1) + " RP まで）" : "") + "\n", C.text, "12px"), T2("1位で最大 +" + Math.round(CFG.rank.win * CFG.rank.gainMul[i]) + " / 最下位で " + Math.round(CFG.rank.lose * CFG.rank.loseMul[i]) + " RP", C.dim, "12px")],
+          buyButtonText: "ランク表",
+          canBuy: false,
+          sortPriority: 100 - i,
+        },
+      ]);
+    });
+  }
   var g = dbGet(pid, "games"),
     w = dbGet(pid, "wins");
   items.push([
@@ -981,8 +1051,14 @@ function openMenu(pid) {
   if (!CFG.menu.enabled || typeof api.openShop !== "function") return cycleVote(pid); // ショップが使えない時は従来の切替投票
   refreshMenu(pid, true);
   var T = p.t >= 0 ? TABLES[p.t] : null;
-  shopCall("openShop", [pid, true, T && T.state === "vote" ? "vote" : T && T.owner === pid ? "settings" : "stats"]);
+  // toggle は使わない: B は Bloxd 標準のショップキーでもあるため、同時に押されると開いてすぐ閉じてしまう
+  shopCall("openShop", [pid, false, T && T.state === "vote" ? "vote" : T && T.owner === pid ? "settings" : "stats"]);
   sound(pid, "uiClick", 0.4, 1);
+}
+function openRanking(pid) {
+  refreshMenu(pid, true);
+  if (!shopCall("openShop", [pid, false, "ranking"])) return showStats(pid);
+  sound(pid, "uiClick", 0.4, 1.2);
 }
 function onShopBuy(pid, cat, item, input) {
   if (cat === "settings" || String(cat).indexOf("rules_") === 0) {
@@ -1187,6 +1263,87 @@ function endMatch(M, restByCards) {
   markDirty(M.T);
 }
 
+/* ----- ランク（木・石・鉄・金・ダイヤ） ----- */
+function tierOf(rp) {
+  var t = CFG.rank.tiers,
+    i = 0;
+  for (var k = 0; k < t.length; k++) if (rp >= t[k][1]) i = k;
+  return i;
+}
+function tierName(rp) {
+  return CFG.rank.tiers[tierOf(rp)][0];
+}
+function rpDelta(rp, idx, n) {
+  var K = CFG.rank,
+    ti = tierOf(rp);
+  var sc = n > 1 ? (n - 1 - idx) / (n - 1) : 1; // 1位=1, 最下位=0
+  var raw = K.lose + (K.win - K.lose) * sc;
+  return Math.round(raw * (raw >= 0 ? K.gainMul[ti] : K.loseMul[ti]));
+}
+// ロビーの DB にリーダーボード（上位）を保存する
+function boardLoad() {
+  try {
+    var v = api.getLobbyDbValue(CFG.rewards.dbPrefix + "board");
+    var a = v ? JSON.parse(String(v)) : [];
+    return Array.isArray(a) ? a : [];
+  } catch (e) {
+    return MEMDB._board || [];
+  }
+}
+function boardSave(list) {
+  try {
+    api.setLobbyDbValue(CFG.rewards.dbPrefix + "board", JSON.stringify(list));
+  } catch (e) {
+    MEMDB._board = list;
+  }
+}
+function playerKey(pid) {
+  try {
+    var id = api.getPlayerDbId(pid);
+    if (id) return String(id);
+  } catch (e) {}
+  return "n:" + prec(pid).name;
+}
+function boardUpdate(pid, rp) {
+  var key = playerKey(pid),
+    list = boardLoad().filter(function (e) {
+      return e.k !== key;
+    });
+  list.push({ k: key, n: prec(pid).name, rp: rp, w: dbGet(pid, "wins"), g: dbGet(pid, "games") });
+  list.sort(function (a, b) {
+    return b.rp - a.rp;
+  });
+  boardSave(list.slice(0, CFG.rank.boardSize));
+}
+// Bloxd 標準のリーダーボード（Tab）にもランクを出す
+function showRankTag(pid) {
+  if (!CFG.rank.enabled) return;
+  var rp = dbGet(pid, "rp"),
+    t = CFG.rank.tiers[tierOf(rp)];
+  setOpt(pid, "lobbyLeaderboardInfo", { name: { displayName: "名前", sortPriority: 0 }, rank: { displayName: "ランク", sortPriority: 1 }, rp: { displayName: "RP", sortPriority: 2 } });
+  try {
+    api.setTargetedPlayerSettingForEveryone(pid, "lobbyLeaderboardValues", { rank: t[0], rp: rp }, true);
+    api.setTargetedPlayerSettingForEveryone(pid, "colorInLobbyLeaderboard", t[2], true);
+  } catch (e) {}
+}
+function awardRank(M, p, idx) {
+  if (!CFG.rank.enabled) return;
+  var rp = dbGet(p.pid, "rp");
+  var d = rpDelta(rp, idx, M.players.length);
+  var nrp = Math.max(0, rp + d);
+  dbAdd(p.pid, "rp", nrp - rp);
+  var a = tierOf(rp),
+    b = tierOf(nrp),
+    T = CFG.rank.tiers;
+  msg(p.pid, "ランク: " + T[b][0] + "  " + nrp + " RP（" + (nrp - rp >= 0 ? "+" : "") + (nrp - rp) + "）", T[b][2]);
+  if (b > a) {
+    tableMsg(M.T, p.name + " が " + T[b][0] + " ランクに昇格しました！", T[b][2]);
+    sound(p.pid, "levelup", 0.7, 1.2);
+  } else if (b < a) msg(p.pid, T[b][0] + " ランクに降格しました。", CFG.colors.warn);
+  boardUpdate(p.pid, nrp);
+  showRankTag(p.pid);
+}
+
 function awardResults(M) {
   var R = CFG.rewards;
   M.places.forEach(function (pi, idx) {
@@ -1201,6 +1358,7 @@ function awardResults(M) {
     }
     var total = dbAdd(p.pid, "coins", coins);
     msg(p.pid, "+" + coins + " コイン（合計 " + total + "）", CFG.colors.gold);
+    awardRank(M, p, idx);
   });
 }
 
@@ -1454,6 +1612,188 @@ function dfgWeak(M, str) {
   if (str === 99) return 1000;
   return dfgRev(M) ? -str : str;
 }
+/* ---- 大富豪 CPU ----
+ *   出せる手をすべて作り、点数を付けて一番良い手を選ぶ。
+ *   ・出たカードを覚えていて、「もう誰にも返されない手」（最強の手）を判定する
+ *   ・弱いカードから捨てる / ペアや3枚組を崩さない / 強いカード（2・ジョーカー・8）は温存する
+ *   ・残り手数が少なくなったら、最強の手で親を取ってから最後の手で上がる
+ *   ・相手が上がりそうなら出し惜しみせず止めに行く / 反則上がりを避ける */
+function dfgIdx(M, c) {
+  if (isJoker(c)) return 14;
+  var st = dfgStr(c); // 3..15
+  return dfgRev(M) ? 15 - st : st - 3; // 0(最弱)..12(最強)
+}
+function dfgIsControl(M, c) {
+  return isJoker(c) || dfgIdx(M, c) >= 12;
+}
+// 自分から見て、まだ見えていないカード（相手の手札にあり得るカード）の数字ごとの枚数
+function dfgUnseen(M, pi) {
+  var cnt = {},
+    jk = M.opt.jokers || 0;
+  for (var r = 1; r <= 13; r++) cnt[r] = 4;
+  var seen = (M.d.played || []).concat(M.players[pi].hand);
+  seen.forEach(function (c) {
+    if (isJoker(c)) jk--;
+    else cnt[c.r]--;
+  });
+  cnt.jk = Math.max(0, jk);
+  return cnt;
+}
+// この手（同じ数字 n 枚）に勝てる手が、相手側に残っている可能性があるか
+function dfgCanBeBeaten(M, pi, combo, cards) {
+  if (combo.seq) return true; // 階段は判定が難しいので慎重に
+  if (M.opt.eightCut && combo.has8) return false;
+  var un = dfgUnseen(M, pi);
+  if (combo.str === 99) return M.opt.spade3 && combo.n === 1 && un[3] > 0 && !M.players[pi].hand.some(function (c) { return c.s === "S" && c.r === 3; });
+  for (var r = 1; r <= 13; r++) {
+    var st = r >= 3 ? r : r + 13;
+    var stronger = dfgRev(M) ? st < combo.str : st > combo.str;
+    if (stronger && un[r] + un.jk >= combo.n) return true;
+  }
+  return un.jk >= combo.n && combo.n > 0;
+}
+function dfgMoves(M, pi) {
+  var p = M.players[pi],
+    hand = p.hand,
+    out = [];
+  var jokers = hand.filter(isJoker);
+  var groups = dfgGroups(hand);
+  var maxN = 6;
+  groups.forEach(function (gr) {
+    for (var k = 1; k <= Math.min(gr.cards.length, maxN); k++) {
+      out.push(gr.cards.slice(0, k));
+      for (var j = 1; j <= jokers.length && k + j <= maxN; j++) out.push(gr.cards.slice(0, k).concat(jokers.slice(0, j)));
+    }
+  });
+  for (var j2 = 1; j2 <= jokers.length; j2++) out.push(jokers.slice(0, j2));
+  if (M.opt.kaidan) {
+    ["S", "H", "D", "C"].forEach(function (su) {
+      var cs = hand
+        .filter(function (c) {
+          return c.s === su;
+        })
+        .sort(function (a, b) {
+          return dfgStr(a) - dfgStr(b);
+        });
+      for (var i = 0; i < cs.length; i++) {
+        var run = [cs[i]];
+        for (var k2 = i + 1; k2 < cs.length && dfgStr(cs[k2]) === dfgStr(run[run.length - 1]) + 1; k2++) {
+          run.push(cs[k2]);
+          if (run.length >= 3) out.push(run.slice());
+        }
+      }
+    });
+  }
+  // 縛りでマークが合わない場合、同じ数字の別のマークで作り直す
+  if (M.d.lock && M.d.field) {
+    groups.forEach(function (gr) {
+      var ok = gr.cards.filter(function (c) {
+        return M.d.lock.indexOf(c.s) >= 0;
+      });
+      if (ok.length && ok.length < gr.cards.length) out.push(ok.slice(0, M.d.field.n));
+    });
+  }
+  return out.filter(function (cards) {
+    var combo = dfgCombo(cards, M.opt.kaidan);
+    return combo && dfgBeats(M, combo, cards) && dfgSuitOk(M, cards);
+  });
+}
+function dfgBotMove(M, pi) {
+  var p = M.players[pi],
+    hand = p.hand,
+    f = M.d.field,
+    g = M.opt;
+  var moves = dfgMoves(M, pi);
+  if (!moves.length) return null;
+  var minOpp = 99;
+  M.players.forEach(function (q, qi) {
+    if (qi !== pi && !q.out) minOpp = Math.min(minOpp, q.hand.length);
+  });
+  var danger = minOpp <= 2;
+  var groupsNow = dfgGroups(hand);
+  var rankCount = {};
+  hand.forEach(function (c) {
+    if (!isJoker(c)) rankCount[c.r] = (rankCount[c.r] || 0) + 1;
+  });
+  var best = null,
+    bestScore = -1e9;
+  moves.forEach(function (cards) {
+    var combo = dfgCombo(cards, g.kaidan);
+    var left = hand.length - cards.length;
+    var rest = hand.filter(function (c) {
+      return cards.indexOf(c) < 0;
+    });
+    var restGroups = dfgGroups(rest).length + (rest.some(isJoker) ? 1 : 0);
+    var sc = 0;
+    var avg = 0,
+      ctrl = 0,
+      jk = 0;
+    cards.forEach(function (c) {
+      avg += dfgIdx(M, c);
+      if (dfgIsControl(M, c)) ctrl++;
+      if (isJoker(c)) jk++;
+    });
+    avg /= cards.length;
+    // 上がり
+    if (left === 0) {
+      if (g.foulFinish && dfgFoul(M, cards)) sc -= 500;
+      else sc += 1000;
+    }
+    // 弱いカードを捨てるほど良い。たくさん捨てるほど良い
+    sc += (12 - avg) * 1.6 + cards.length * 2.2;
+    // 組を崩すのは損（同じ数字を残す）
+    if (!combo.seq) {
+      var nj = cards.filter(function (c) {
+        return !isJoker(c);
+      });
+      if (nj.length) {
+        var have = rankCount[nj[0].r] || 0;
+        if (nj.length < have) sc -= 6 + (have - nj.length) * 2;
+      }
+    }
+    // ジョーカーを数合わせに使うのは損
+    if (jk && cards.length > jk) sc -= 9 * jk;
+    // 強いカードは温存（終盤・危険時は使う）
+    var late = rest.length <= 4 || danger;
+    if (!late) sc -= ctrl * 5 + jk * 4;
+    // 最強の手（誰にも返せない）なら親を取れる
+    var top = !dfgCanBeBeaten(M, pi, combo, cards);
+    if (top && left > 0) {
+      sc += late ? 14 : 4;
+      if (restGroups <= 2) sc += restGroups <= 1 ? 60 : 12; // 次の親で残りを全部出して上がれる
+    }
+    // 8切り・砂嵐・スペ3返しで親を取る
+    if (g.eightCut && combo.has8 && left > 0) sc += restGroups <= 2 ? 25 : f ? 9 : 2;
+    if (g.revolution && combo.n >= 4 && !combo.seq) {
+      // 革命で自分が有利になるか（弱いカードが多いか）
+      var weakN = rest.filter(function (c) {
+        return !isJoker(c) && dfgIdx(M, c) <= 5;
+      }).length;
+      var strongN = rest.filter(function (c) {
+        return !isJoker(c) && dfgIdx(M, c) >= 8;
+      }).length;
+      sc += (weakN - strongN) * 4;
+    }
+    if (g.sevenPass && !combo.seq && combo.r === 7 && left > 0) sc += 5 * Math.min(cards.length, left);
+    if (g.tenDiscard && !combo.seq && combo.r === 10 && left > 0) sc += 5 * Math.min(cards.length, left);
+    if (combo.seq) sc += 6;
+    // 反則上がりの準備: 最後に禁止カードだけが残るのは避ける
+    if (g.foulFinish && rest.length && rest.length <= 2 && dfgFoul(M, rest)) sc -= 30;
+    // 返しやすい場では最小限の強さで返す
+    if (f) sc -= Math.max(0, avg - dfgIdx(M, f.cards.filter(function (c) { return !isJoker(c); })[0] || f.cards[0])) * 0.4;
+    if (sc > bestScore) {
+      bestScore = sc;
+      best = cards;
+    }
+  });
+  if (f) {
+    // パスの価値: 手札が多く、強いカードしか出せないならパス
+    var passScore = danger ? -40 : -4;
+    if (groupsNow.length <= 2) passScore -= 10;
+    if (bestScore < passScore) return null;
+  }
+  return best;
+}
 // 手札から弱い順に n 枚
 function dfgWeakest(M, hand, n) {
   return hand
@@ -1514,7 +1854,7 @@ var DAIFUGO = {
     M.players.forEach(function (p) {
       dfgSort(p.hand);
     });
-    M.d = { field: null, rev: false, jb: false, lock: "", last: -1, passes: 0, fouls: [] };
+    M.d = { field: null, rev: false, jb: false, lock: "", last: -1, passes: 0, fouls: [], played: [] };
     M.dir = 1;
     var st = -1;
     M.players.forEach(function (p, i) {
@@ -1556,6 +1896,7 @@ var DAIFUGO = {
     }
     var sand = g.sandstorm && combo.n === 3 && combo.r === 3 && !cards.some(isJoker);
     removeCards(p.hand, cards);
+    M.d.played = M.d.played.concat(cards);
     M.d.field = { n: combo.n, str: combo.str, seq: !!combo.seq, cards: cards };
     M.d.last = pi;
     M.d.passes = 0;
@@ -1577,7 +1918,10 @@ var DAIFUGO = {
           dfgSort(M.players[to].hand);
           addLog(M, "7渡し！ " + p.name + " が " + M.players[to].name + " に " + give.length + " 枚渡しました。", true, CFG.colors.accent);
         }
-      } else addLog(M, "10捨て！ " + p.name + " が " + give.length + " 枚捨てました。", true, CFG.colors.accent);
+      } else {
+        M.d.played = M.d.played.concat(give);
+        addLog(M, "10捨て！ " + p.name + " が " + give.length + " 枚捨てました。", true, CFG.colors.accent);
+      }
     }
     if (!p.hand.length) {
       if (g.foulFinish && dfgFoul(M, cards)) {
@@ -1628,71 +1972,10 @@ var DAIFUGO = {
     if (best) DAIFUGO.act(M, pi, { type: "play", ids: [best.id] });
   },
   bot: function (M, pi) {
-    var p = M.players[pi];
-    var groups = dfgGroups(p.hand);
-    var jokers = p.hand.filter(isJoker);
-    var weak = function (gr) {
-      return dfgWeak(M, gr.str);
-    };
-    groups.sort(function (a, b) {
-      return weak(a) - weak(b);
-    });
-    var ids = function (cards) {
-      return cards.map(function (c) {
-        return c.id;
-      });
-    };
-    var f = M.d.field;
-    if (!f) {
-      if (M.opt.revolution) {
-        for (var q = 0; q < groups.length; q++) {
-          if (groups[q].cards.length >= 4) {
-            var low = 0;
-            groups.forEach(function (gr) {
-              if (gr.str <= 9) low += gr.cards.length;
-            });
-            if ((!M.d.rev && low > p.hand.length / 2) || (M.d.rev && low < p.hand.length / 2)) return DAIFUGO.act(M, pi, { type: "play", ids: ids(groups[q].cards) });
-          }
-        }
-      }
-      if (groups.length) {
-        // 最強カードからは出さない（手札が少ないときを除く）
-        var g0 = groups[0]; // 最も弱い数字から出す（4枚は革命になるので最大3枚）
-        return DAIFUGO.act(M, pi, { type: "play", ids: ids(g0.cards.slice(0, Math.min(3, g0.cards.length))) });
-      }
-      return DAIFUGO.act(M, pi, { type: "play", ids: ids(jokers) });
-    }
-    if (M.d.lock)
-      groups = groups.map(function (gr) {
-        return { str: gr.str, cards: gr.cards.filter(function (c) { return M.d.lock.indexOf(c.s) >= 0; }) };
-      });
-    if (M.opt.sandstorm && f.n === 3 && !f.seq) {
-      var threes = p.hand.filter(function (c) { return c.r === 3; });
-      if (threes.length >= 3) return DAIFUGO.act(M, pi, { type: "play", ids: threes.slice(0, 3).map(function (c) { return c.id; }) });
-    }
-    if (f.seq) return DAIFUGO.act(M, pi, { type: "pass" });
-    if (M.opt.spade3 && f.str === 99 && f.n === 1) {
-      var s3c = p.hand.filter(function (c) { return c.s === "S" && c.r === 3; })[0];
-      if (s3c) return DAIFUGO.act(M, pi, { type: "play", ids: [s3c.id] });
-    }
-    for (var i = 0; i < groups.length; i++) {
-      var gr = groups[i];
-      if (gr.cards.length >= f.n && dfgBeats(M, { n: f.n, str: gr.str })) {
-        // 強いカードを序盤に浪費しない
-        if (weak(gr) >= dfgWeak(M, dfgRev(M) ? 3 : 14) && p.hand.length > 6 && Math.random() < 0.5) break;
-        return DAIFUGO.act(M, pi, { type: "play", ids: ids(gr.cards.slice(0, f.n)) });
-      }
-    }
-    if (jokers.length) {
-      if (f.n === 1 && f.str !== 99 && (p.hand.length <= 4 || Math.random() < 0.25)) return DAIFUGO.act(M, pi, { type: "play", ids: [jokers[0].id] });
-      for (var j = 0; j < groups.length; j++) {
-        var gj = groups[j];
-        if (gj.cards.length < f.n && gj.cards.length + jokers.length >= f.n && dfgBeats(M, { n: f.n, str: gj.str }) && p.hand.length <= 6) {
-          return DAIFUGO.act(M, pi, { type: "play", ids: ids(gj.cards.concat(jokers.slice(0, f.n - gj.cards.length))) });
-        }
-      }
-    }
-    return DAIFUGO.act(M, pi, { type: "pass" });
+    var mv = dfgBotMove(M, pi);
+    if (!mv) return DAIFUGO.act(M, pi, { type: "pass" });
+    var r = DAIFUGO.act(M, pi, { type: "play", ids: mv.map(function (c) { return c.id; }) });
+    if (r !== true && M.d.field) DAIFUGO.act(M, pi, { type: "pass" });
   },
   info: function (M) {
     var C = CFG.colors;
@@ -1728,7 +2011,7 @@ var DAIFUGO = {
     var b = NAV_BTNS.concat([SEL_BTN]);
     if (M.turn === pi) {
       b.push(btn("play", "check", "KeyZ", "選んだカードを出す"));
-      if (M.d.field) b.push(btn("pass", "forward", "KeyX", "パス"));
+      if (M.d.field) b.push(btn("pass", "ban", "KeyX", "パス"));
     }
     return b;
   },
@@ -1889,6 +2172,82 @@ function unoSort(hand) {
     return co[a.c] - co[b.c] || vo.indexOf(a.v) - vo.indexOf(b.v);
   });
 }
+/* ---- UNO CPU ----
+ *   ・相手が山札を引いた時の色を覚えて「その色を持っていない」と推理する
+ *   ・次の人が残り少ないときは +2 / +4 / スキップ / リバースで止める
+ *   ・ワイルドは最後の切り札として温存し、色は「自分が多く持ち、次の人が持っていない色」を選ぶ
+ *   ・大きい数字（点数の高いカード）から先に出す */
+function unoNextDanger(M, pi) {
+  var nx = nextActive(M, pi, M.dir);
+  return nx >= 0 && nx !== pi ? M.players[nx].hand.length : 99;
+}
+function unoBotColor(M, pi, hand) {
+  var nx = nextActive(M, pi, M.dir);
+  var lacks = (M.d.lacks && M.d.lacks[nx]) || {};
+  var best = null,
+    bs = -1e9;
+  UNO_COLORS.forEach(function (k) {
+    var sc = 0;
+    hand.forEach(function (c) {
+      if (c.c === k) sc += 3 + (/^[0-9]$/.test(c.v) ? Number(c.v) / 10 : 1);
+    });
+    if (lacks[k]) sc += 4;
+    sc += Math.random() * 0.5;
+    if (sc > bs) {
+      bs = sc;
+      best = k;
+    }
+  });
+  return best;
+}
+function unoBotPick(M, pi) {
+  var p = M.players[pi];
+  var playable = p.hand.filter(function (c) {
+    return unoCanPlay(M, c);
+  });
+  if (!playable.length) return null;
+  var nx = nextActive(M, pi, M.dir);
+  var nxN = unoNextDanger(M, pi);
+  var lacks = (M.d.lacks && M.d.lacks[nx]) || {};
+  var colorCnt = { R: 0, B: 0, Y: 0, G: 0, W: 0 };
+  p.hand.forEach(function (c) {
+    colorCnt[c.c]++;
+  });
+  var minOpp = 99;
+  M.players.forEach(function (q, qi) {
+    if (qi !== pi && !q.out) minOpp = Math.min(minOpp, q.hand.length);
+  });
+  var best = null,
+    bs = -1e9;
+  playable.forEach(function (c) {
+    var sc = 0,
+      act = c.v === "S" || c.v === "R" || c.v === "D2" || c.v === "W4";
+    if (M.d.stack) sc += 100; // 重ね返しは常に良い
+    if (c.c === "W") sc -= p.hand.length <= 2 ? -5 : c.v === "W4" ? 25 : 18; // ワイルドは温存
+    else {
+      sc += colorCnt[c.c] * 2; // 多く持っている色を続ける
+      if (lacks[c.c]) sc += 6; // 次の人が持っていない色
+      if (/^[0-9]$/.test(c.v)) sc += Number(c.v) * 0.4; // 点の高いカードから
+    }
+    if (nxN <= 2) {
+      if (act) sc += 40; // 次の人の上がりを止める
+      if (c.v === "W4") sc += 30;
+    } else if (act) sc -= 2; // 平時は記号カードを少し温存
+    if (c.v === "R" && minOpp <= 2 && nxN > 2) sc -= 6; // 逆回りで危ない人に回さない
+    // 最後の2枚: 残りが出しやすい形にする（ワイルドを残すのが理想）
+    if (p.hand.length === 2) {
+      var other = p.hand[0] === c ? p.hand[1] : p.hand[0];
+      if (other.c === "W") sc += 20;
+      if (other.c === c.c || other.v === c.v) sc += 10;
+    }
+    sc += Math.random();
+    if (sc > bs) {
+      bs = sc;
+      best = c;
+    }
+  });
+  return best;
+}
 function unoBestColor(hand) {
   var cnt = { R: 0, B: 0, Y: 0, G: 0 },
     best = pickOne(UNO_COLORS);
@@ -1925,6 +2284,7 @@ function unoAfterPlay(M, pi, card) {
   var p = M.players[pi];
   M.d.drawn = -1;
   M.d.pend = null;
+  if (M.d.lacks && M.d.lacks[pi] && card.c !== "W") delete M.d.lacks[pi][card.c];
   addLog(M, p.name + ": " + cardText(card) + (card.c === "W" ? " -> " + UNO_COLOR_NAME[M.d.color] : ""));
   if (!p.hand.length) {
     finishPlayer(M, pi);
@@ -2037,6 +2397,11 @@ var UNO = {
         setTurn(M, nextActive(M, pi, M.dir));
         return true;
       }
+      // 出せるカードがなくて引いた → その色を持っていないと推理できる（CPU の記憶）
+      if (!p.hand.some(function (c) { return unoCanPlay(M, c); })) {
+        M.d.lacks = M.d.lacks || {};
+        (M.d.lacks[pi] = M.d.lacks[pi] || {})[M.d.color] = true;
+      }
       var got = unoDraw(M, pi, 1);
       // 出せるまで引くルール
       if (M.opt.drawUntil) {
@@ -2101,36 +2466,24 @@ var UNO = {
   },
   bot: function (M, pi) {
     var p = M.players[pi];
-    if (M.phase === "color") return UNO.act(M, pi, { type: "color", color: unoBestColor(p.hand) });
+    if (M.phase === "color") return UNO.act(M, pi, { type: "color", color: unoBotColor(M, pi, p.hand) });
     if (M.phase === "drawn") {
       var dc = findCards(p.hand, [M.d.drawn]);
-      if (dc && unoCanPlay(M, dc[0])) {
-        if (p.hand.length === 2) M.d.declared[pi] = Math.random() < 0.9;
-        return UNO.act(M, pi, { type: "play", ids: [dc[0].id], color: unoBestColor(p.hand) });
+      // 引いたカードは基本出す。+4 / ワイルドは手札が多いときは温存
+      if (dc && unoCanPlay(M, dc[0]) && !(dc[0].c === "W" && p.hand.length > 4 && unoNextDanger(M, pi) > 2)) {
+        if (p.hand.length === 2) M.d.declared[pi] = Math.random() < 0.97;
+        var rest0 = p.hand.filter(function (c) { return c !== dc[0]; });
+        return UNO.act(M, pi, { type: "play", ids: [dc[0].id], color: unoBotColor(M, pi, rest0) });
       }
       return UNO.act(M, pi, { type: "pass" });
     }
-    var playable = p.hand.filter(function (c) {
-      return unoCanPlay(M, c);
-    });
-    if (!playable.length) return UNO.act(M, pi, { type: "draw" });
-    var nx = M.players[nextActive(M, pi, M.dir)];
-    var score = function (c) {
-      var s = 0;
-      if (c.c === "W") s -= c.v === "W4" ? 30 : 20;
-      if (c.c === M.d.color) s += 10;
-      if (nx && nx.hand.length <= 2 && (c.v === "S" || c.v === "D2" || c.v === "W4" || c.v === "R")) s += 40;
-      if (/^[0-9]$/.test(c.v)) s += Number(c.v) * 0.3;
-      return s + Math.random();
-    };
-    playable.sort(function (a, b) {
-      return score(b) - score(a);
-    });
-    if (p.hand.length === 2) M.d.declared[pi] = Math.random() < 0.9;
+    var pick = unoBotPick(M, pi);
+    if (!pick) return UNO.act(M, pi, { type: "draw" });
+    if (p.hand.length === 2) M.d.declared[pi] = Math.random() < 0.97;
     var rest = p.hand.filter(function (c) {
-      return c !== playable[0];
+      return c !== pick;
     });
-    return UNO.act(M, pi, { type: "play", ids: [playable[0].id], color: unoBestColor(rest) });
+    return UNO.act(M, pi, { type: "play", ids: [pick.id], color: unoBotColor(M, pi, rest) });
   },
   info: function (M) {
     var C = CFG.colors;
@@ -2166,13 +2519,13 @@ var UNO = {
     if (M.turn === pi) {
       if (M.phase === "drawn") {
         b.push(btn("play", "check", "KeyZ", "引いたカードを出す"));
-        b.push(btn("pass", "forward", "KeyX", "パス"));
+        b.push(btn("pass", "ban", "KeyX", "パス"));
       } else {
         b.push(btn("play", "check", "KeyZ", "カードを出す"));
         b.push(btn("draw", "layer-group", "KeyX", M.d.stack ? M.d.stack + " 枚引く" : "山札から引く"));
       }
     }
-    if (canUno) b.push(btn("uno", "bullhorn", "KeyV", "UNO 宣言！"));
+    if (canUno) b.push(btn("uno", "bell", "KeyV", "UNO 宣言！"));
     return b;
   },
   hint: function (M, pi) {
@@ -2220,6 +2573,13 @@ function dbtResolve(M, qi) {
   var taker = lie ? pl : q;
   addLog(M, q.name + " がダウト！ 中身: " + cardsText(L.cards), true, CFG.colors.accent);
   addLog(M, (lie ? "嘘でした！ " : "本当でした！ ") + taker.name + " が場の " + n + " 枚を引き取ります。", true, lie ? CFG.colors.good : CFG.colors.warn);
+  // 表になったカードと、それを持っていった人を全員が覚える
+  var ti = M.players.indexOf(taker);
+  M.d.known = (M.d.known || []).concat(
+    L.cards.map(function (c) {
+      return { id: c.id, r: c.r, to: ti };
+    })
+  );
   taker.hand = taker.hand.concat(M.d.pile);
   dbtSort(taker.hand);
   M.d.pile = [];
@@ -2242,6 +2602,38 @@ function dbtNoDoubt(M) {
   }
   dbtNext(M, L ? L.pi : M.turn);
 }
+/* ---- ダウト CPU ----
+ *   ・自分の手札と、ダウトで表になったカード（誰が持っていったか）を覚える
+ *   ・宣言枚数が「残りの可能な枚数」を超えたら確実な嘘としてダウト
+ *   ・それ以外は超幾何分布で「その枚数を本当に持っていた確率」を計算して判断 */
+function dbtLieProb(M, bi, ci, rank, n) {
+  var b = M.players[bi],
+    cp = M.players[ci];
+  var acc = b.hand.filter(function (c) {
+    return c.r === rank;
+  }).length;
+  var accAll = 0;
+  (M.d.known || []).forEach(function (k) {
+    if (k.to === ci || k.to === bi) return;
+    accAll++;
+    if (k.r === rank) acc++;
+  });
+  var K = Math.max(0, 4 - acc); // 宣言した人が持ち得る枚数
+  if (n > K) return 1;
+  var N = Math.max(1, 52 - b.hand.length - accAll); // 見えていないカード
+  var h = Math.min(N, cp.hand.length + n); // 出す前の手札
+  // P(X >= n), X ~ 超幾何(N, K, h)
+  var comb = function (a, k) {
+    if (k < 0 || k > a) return 0;
+    var r = 1;
+    for (var i = 1; i <= k; i++) r = (r * (a - k + i)) / i;
+    return r;
+  };
+  var tot = comb(N, h),
+    pt = 0;
+  for (var x = n; x <= Math.min(K, h); x++) pt += (comb(K, x) * comb(N - K, h - x)) / tot;
+  return clamp(1 - pt, 0, 1);
+}
 function dbtChoose(M, pi, bluffy) {
   var p = M.players[pi],
     rank = M.d.rank,
@@ -2251,11 +2643,18 @@ function dbtChoose(M, pi, bluffy) {
   });
   if (truth.length) {
     var pick = truth.slice(0, max);
-    if (bluffy && pick.length < max && p.hand.length > pick.length + 3 && Math.random() < 0.2) {
-      var extra = p.hand.filter(function (c) {
-        return c.r !== rank;
+    // 本当のカードに嘘を1枚混ぜる（場が小さく、ばれても痛くないときだけ）。混ぜるのは次に回ってくるまで遠い数字
+    if (bluffy && pick.length < max && pick.length <= 2 && p.hand.length > pick.length + 3 && M.d.pile.length < 6 && Math.random() < 0.3) {
+      var far = null,
+        fd = -1;
+      p.hand.forEach(function (c) {
+        var d = (c.r - rank + 13) % 13;
+        if (c.r !== rank && d > fd) {
+          fd = d;
+          far = c;
+        }
       });
-      if (extra.length) pick.push(pickOne(extra));
+      if (far) pick.push(far);
     }
     return pick;
   }
@@ -2300,6 +2699,12 @@ var DOUBT = {
     if (!cards || !cards.length) return "先にカードを選んでください（上矢印 またはカードを右クリック）。";
     if (cards.length > (M.opt.maxCards || 4)) return "出せるのは最大 " + M.opt.maxCards + " 枚です。";
     removeCards(p.hand, cards);
+    if (M.d.known)
+      M.d.known = M.d.known.filter(function (k) {
+        return !cards.some(function (c) {
+          return c.id === k.id;
+        });
+      });
     M.d.pile = M.d.pile.concat(cards);
     M.d.last = { pi: pi, cards: cards, rank: M.d.rank };
     addLog(M, p.name + ": 「" + RANK_TXT[M.d.rank] + "」を " + cards.length + " 枚", true, CFG.colors.text);
@@ -2315,14 +2720,13 @@ var DOUBT = {
     M.d.bots = [];
     M.players.forEach(function (b, bi) {
       if (bi === pi || b.out || !b.bot) return;
-      var own = b.hand.filter(function (c) {
-        return c.r === M.d.rank;
-      }).length;
-      var sure = own + cards.length > 4;
+      var pl = dbtLieProb(M, bi, pi, M.d.rank, cards.length);
       var left = p.hand.length;
-      // 確実な嘘は必ず指摘。上がり間際・大量出しほど疑う
-      var prob = sure ? 1 : left === 0 ? 0.65 : left <= 2 ? 0.35 : cards.length >= 3 ? 0.25 : 0.05;
-      if (Math.random() < prob) M.d.bots.push({ pi: bi, at: now() + (sure ? rnd(300, Math.min(1500, win - 200)) : rnd(Math.min(900, win / 2), win - 200)) });
+      // 上がり間際は甘く、場が大きいとき（外すと痛い）は慎重に
+      var th = left === 0 ? 0.3 : left <= 2 ? 0.45 : 0.6;
+      th += Math.min(0.2, M.d.pile.length * 0.01);
+      var sure = pl >= 0.999;
+      if (sure || (pl > th && Math.random() < 0.85)) M.d.bots.push({ pi: bi, at: now() + (sure ? rnd(300, Math.min(1500, win - 200)) : rnd(Math.min(900, win / 2), win - 200)) });
     });
     return true;
   },
@@ -3085,6 +3489,10 @@ function buildHud(T, p) {
     var turn = i === M.turn && !M.over;
     var line = (turn ? "> " : "  ") + pl.name + "  ";
     out.push(S(line, turn ? C.gold : i === vpi ? C.accent : C.text, turn));
+    if (pl.pid && CFG.rank.enabled) {
+      var trp = dbGet(pl.pid, "rp");
+      out.push(S("[" + tierName(trp) + "] ", CFG.rank.tiers[tierOf(trp)][2], true, "11px"));
+    }
     out.push(S(pl.out ? pl.place + "位" : pl.hand.length + "枚", pl.out ? C.good : C.dim));
     if (pl.auto) out.push(S("（放置）", C.warn));
     out.push(S("\n"));
@@ -3113,11 +3521,21 @@ function midText(T, p) {
   if (vpi < 0) return T.name + "（" + M.H.name + "）を観戦中  -  " + who;
   return who;
 }
+// どの状態でも G でランキング、B でメニュー（投票中は投票ボタンが B を使う）
 function buttonsFor(p) {
+  var b = buttonsFor0(p);
+  var hasB = b.some(function (x) {
+    return x.keycode === "KeyB";
+  });
+  if (CFG.menu.enabled && !hasB) b = b.concat([btn("menu", "bars", "KeyB", "メニュー")]);
+  if (CFG.rank.enabled) b = b.concat([btn("rank", "trophy", "KeyG", "ランキング")]);
+  return b;
+}
+function buttonsFor0(p) {
   if (p.t < 0) {
     if (p.watch >= 0) {
       var W = TABLES[p.watch];
-      if ((W.state === "idle" || W.state === "vote") && nearestFreeSeat(W, null) >= 0) return [btn("sit", "chair", "KeyZ", W.name + " に座る")];
+      if ((W.state === "idle" || W.state === "vote") && nearestFreeSeat(W, null) >= 0) return [btn("sit", "user", "KeyZ", W.name + " に座る")];
     }
     return [];
   }
@@ -3127,8 +3545,8 @@ function buttonsFor(p) {
   if (T.state === "vote") {
     var cur = T.votes[p.pid];
     var nextK = nextVoteKey(cur);
-    if (CFG.menu.enabled) return [btn("menu", "check-to-slot", "KeyB", cur ? "投票メニュー（" + GAME_HANDLERS[cur].name + " に投票中）" : "投票メニューを開く"), leave];
-    return [btn("vote", "check-to-slot", "KeyB", cur ? "投票を切替（次: " + GAME_HANDLERS[nextK].name + "）" : "投票する（" + GAME_HANDLERS[nextK].name + "）"), leave];
+    if (CFG.menu.enabled) return [btn("menu", "circle-check", "KeyB", cur ? "投票メニュー（" + GAME_HANDLERS[cur].name + " に投票中）" : "投票メニューを開く"), leave];
+    return [btn("vote", "circle-check", "KeyB", cur ? "投票を切替（次: " + GAME_HANDLERS[nextK].name + "）" : "投票する（" + GAME_HANDLERS[nextK].name + "）"), leave];
   }
   if (!M || T.state !== "play") return [leave];
   var pi = playerIndex(M, p.pid);
@@ -3270,6 +3688,7 @@ function onButton(pid, id) {
   if (id === "leave") return leaveSeat(pid, false);
   if (id === "vote") return cycleVote(pid);
   if (id === "menu") return openMenu(pid);
+  if (id === "rank") return openRanking(pid);
   if (id.indexOf("v_") === 0) return castVote(pid, id.slice(2));
   if (id === "left") return moveCursor(p, -1);
   if (id === "right") return moveCursor(p, 1);
@@ -3501,7 +3920,8 @@ tick = function (ms) {
 onPlayerJoin = function (pid) {
   safe("join", function () {
     prec(pid);
-    msg(pid, "カードラウンジへようこそ！ テーブルに近づいて Z キー（または席のブロックを右クリック）で着席。コマンドは !help で確認できます。", CFG.colors.accent);
+    showRankTag(pid);
+    msg(pid, "カードラウンジへようこそ！ テーブルに近づいて Z キー（または席のブロックを右クリック）で着席。G キーでランキング。コマンドは !help で確認できます。", CFG.colors.accent);
   });
 };
 
@@ -3516,6 +3936,14 @@ onPlayerPressedButton = function (pid, buttonId) {
   safe("button", function () {
     onButton(pid, buttonId);
   });
+};
+
+// B キー（Bloxd 標準）でショップが開いたときも中身を最新にする
+onPlayerToggledShopMenu = function (pid, isOpen) {
+  if (isOpen)
+    safe("shopOpen", function () {
+      refreshMenu(pid);
+    });
 };
 
 onPlayerBoughtShopItem = function (pid, categoryKey, itemKey, item, userInput) {

@@ -36,15 +36,18 @@ function makeCtx() {
     sendMessage(pid, m) { msgs.push([pid, m]); },
     playSound() {},
     setClientOption(pid, k, v) { (opts[pid] = opts[pid] || {})[k] = v; },
-    setTargetedPlayerSettingForEveryone(id) { if (!meshes.has(id)) errors.push("setAll missing " + id); },
+    setTargetedPlayerSettingForEveryone(id) { if (!meshes.has(id) && !players.has(id)) errors.push("setAll missing " + id); },
     setOtherEntitySetting(pid, id) { if (!meshes.has(id)) errors.push("setFor missing " + id); },
-    getPlayerDbValue() { return null; },
+    getPlayerDbValue(pid, k) { return pdb[pid + "|" + k] ?? null; },
+    getLobbyDbValue(k) { return ldb[k] ?? null; },
+    setLobbyDbValue(k, v) { if (typeof v !== "string" && typeof v !== "number") errors.push("lobby db type"); ldb[k] = v; },
+    getPlayerDbId(pid) { return "db_" + pid; },
     getBlock(x, y, z) { const k = x + "," + y + "," + z; return blocks.has(k) ? blocks.get(k) : (y < GROUND ? "Grass Block" : "Air"); },
     getBlockSolidity(x, y, z) { return api.getBlock(x, y, z) !== "Air"; },
     setBlock(x, y, z, n) { blocks.set(x + "," + y + "," + z, n); },
     isBlockInLoadedChunk() { return true; },
-    setPlayerDbValue() {},
-    openShop(pid, toggle, cat) { shop.open = [pid, cat]; },
+    setPlayerDbValue(pid, k, v) { pdb[pid + "|" + k] = v; },
+    openShop(pid, toggle, cat) { if (toggle) errors.push("openShop toggle (closes on B)"); shop.open = [pid, cat]; },
     configureShopCategoryForPlayer(pid, cat, cfg) { if (!cfg.customTitle) errors.push("cat title"); },
     createShopItemForPlayer(pid, cat, key, item) {
       if (!item.image) errors.push("shop image");
@@ -54,11 +57,12 @@ function makeCtx() {
     sendOverShopInfo() {},
   };
   const shop = { open: null, items: {} };
+  const pdb = {}, ldb = {};
   const ctx = { api, console: { log: (m) => logs.push(String(m)) }, Date: { now: () => T } };
   vm.createContext(ctx);
   vm.runInContext(code, ctx);
   return {
-    blocks, shop, ctx, api, meshes, opts, logs, msgs, players, errors,
+    blocks, shop, pdb, ldb, ctx, api, meshes, opts, logs, msgs, players, errors,
     adv(ms) { const steps = Math.round(ms / 50); for (let i = 0; i < steps; i++) { T += 50; ctx.tick(50); } },
     join(pid, name, pos) { players.set(pid, { name, pos }); ctx.onPlayerJoin(pid); },
     leave(pid) { ctx.onPlayerLeave(pid); players.delete(pid); },
@@ -141,6 +145,17 @@ function runGame(key, humans, iter) {
   if (T.match) throw new Error("match not closed");
   const markers = S.ctx.TABLES.reduce((a, t) => a + t.seats.filter((s) => s.marker).length, 0);
   if (S.meshes.size !== markers) throw new Error("mesh leak " + S.meshes.size + " vs " + markers);
+  // ランク: 人間の RP が記録され、リーダーボードに載る
+  if (S.ctx.CFG.rank.enabled) {
+    const board = JSON.parse(S.ldb["cl_board"] || "[]");
+    if (!board.length) throw new Error("leaderboard empty");
+    if (board.some((e, i) => i && board[i - 1].rp < e.rp)) throw new Error("board not sorted");
+    const b = (S.opts.p0.customButtons || []).find((x) => x.keycode === "KeyG");
+    if (!b) throw new Error("no G button");
+    S.ctx.onPlayerPressedButton("p0", "rank");
+    if (!S.shop.open || S.shop.open[1] !== "ranking") throw new Error("ranking not opened");
+    if (!S.shop.items["p0|ranking|me"]) throw new Error("no my-rank item");
+  }
   if (iter === 0) {
     S.ctx.onPlayerPressedButton("p0", "leave");
     S.adv(500);
