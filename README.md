@@ -127,6 +127,8 @@ bots: {
 
 ### 時間・ルール・報酬
 
+- `CFG.camera`: 着席中の固定視点。`back`（縁からの距離）、`height`（高さ）、`lookIn`（注視点のずれ）、`fov`（視野角）、`lookYaw` / `lookPitch`（マウスで見回せる角度、0 で完全固定）。`enabled: false` で固定しません
+- `CFG.render.centerScale`: 場の中央のカードの大きさの倍率
 - `CFG.menu`: B メニューの各ゲームの画像（`images`、ブロック名やアイテム名）と説明文（`blurb`）
 - `CFG.tableBuild`: 卓面 `felt`・縁 `rim`・縁の飾り `rimAccent`・まわりのじゅうたん `carpet` / `carpetWidth`（`""` で無効）
 - `CFG.timing`: 投票時間、1 ターンの制限時間、ダウト受付時間、UNO 宣言の猶予など

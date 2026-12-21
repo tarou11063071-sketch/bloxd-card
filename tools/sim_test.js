@@ -102,6 +102,8 @@ function runGame(key, humans, iter) {
   }
   S.adv(4500);
   const T = S.ctx.TABLES[0];
+  const cam = S.opts.p0.gameCamera;
+  if (!cam || cam.mode !== "fixed" || !cam.position || !cam.lookAt) throw new Error("seat camera not set");
   if (T.state !== "play" || T.match.key !== key) throw new Error("did not start " + key + " state=" + T.state);
   const M = T.match;
   for (const p of M.players) if (p.pid) p.auto = true; // humans let the CPU play
@@ -125,6 +127,11 @@ function runGame(key, humans, iter) {
   if (T.match) throw new Error("match not closed");
   const markers = S.ctx.TABLES.reduce((a, t) => a + t.seats.filter((s) => s.marker).length, 0);
   if (S.meshes.size !== markers) throw new Error("mesh leak " + S.meshes.size + " vs " + markers);
+  if (iter === 0) {
+    S.ctx.onPlayerPressedButton("p0", "leave");
+    S.adv(500);
+    if (S.opts.p0.gameCamera.mode !== "default") throw new Error("camera not restored");
+  }
   if (S.errors.length) throw new Error("api errors: " + S.errors.slice(0, 5).join(", "));
   if (S.logs.length) throw new Error("logs: " + S.logs.slice(0, 3).join("\n"));
   return { ms, players: M.players.length, state: T.state };

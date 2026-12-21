@@ -51,6 +51,18 @@ var CFG = {
     carpetWidth: 2, // じゅうたんの幅（ブロック）
   },
 
+  // 着席中のカメラ（視点）固定。自分の席の後ろ上から卓の中央を見下ろす
+  camera: {
+    enabled: true,
+    back: 0.7, // 卓の縁からどれだけ外側に置くか（ブロック）
+    height: 2.2, // 卓面からの高さ
+    lookIn: -0.1, // 注視点を中心からずらす量（マイナスで奥へ）
+    fov: 65,
+    lookYaw: 0, // マウスで左右に見回せる角度（0 で完全固定）
+    lookPitch: 0, // 上下に見回せる角度
+    blendMs: 600, // 切り替えのなめらかさ
+  },
+
   // B キーで開くメニュー（Bloxd のショップ画面を使う）
   menu: {
     enabled: true,
@@ -120,6 +132,7 @@ var CFG = {
     suitIcons: true, // 数字の下にスート記号を描く（メッシュが足りないと自動で省略）
     fanWidth: 2.4, // 手札を並べる幅
     minStep: 0.27, // カードの最小間隔（これより詰まると2段目に並べる）
+    centerScale: 1.8, // 場のカード（中央）の大きさの倍率
     rowRise: 0.42, // 2段目の高さ
     fanInset: 0.35, // 卓の縁から手札までの距離
     liftSelected: 0.1, // 選択中カードの持ち上げ量
@@ -2367,11 +2380,27 @@ function fanPos(T, seat, k, n) {
   return { pos: vadd(base, ax, -row * 0.3 + (idx - (inRow - 1) / 2) * R.fanDepth, off, 0), ax: ax, d: d };
 }
 
+/* 場のカードだけ大きく描くため、描画設定を一時的に拡大して呼ぶ */
+function scaledRender(k, fn) {
+  var R = CFG.render;
+  if (k === 1) return fn();
+  var big = {};
+  for (var f in R) big[f] = R[f];
+  ["cardW", "cardH", "border", "faceMargin", "glyphW", "glyphPx", "suitPx"].forEach(function (f) {
+    big[f] = R[f] * k;
+  });
+  CFG.render = big;
+  try {
+    return fn();
+  } finally {
+    CFG.render = R;
+  }
+}
 function renderCenter(T, M) {
   var R = CFG.render,
     V = T.view;
   var info = M.H.center(M);
-  var cpos = [T.c[0] - 0.25, T.c[1] + R.cardT / 2 + 0.005, T.c[2]];
+  var cpos = [T.c[0] - 0.2, T.c[1] + R.cardT / 2 + 0.005, T.c[2]];
   // 場のカード（全員に見える）を寝かせて表示
   var ck = info.card ? info.card.id + "" : "";
   if (ck !== V.centerKey) {
@@ -2379,7 +2408,10 @@ function renderCenter(T, M) {
     V.center = null;
     V.centerKey = ck;
     V.labelKey = "";
-    if (info.card) V.center = buildCard(T, info.card, cpos, cardAxes(null, true), { face: true, suits: true, info: { type: "pile", t: T.i } });
+    if (info.card)
+      V.center = scaledRender(R.centerScale || 1, function () {
+        return buildCard(T, info.card, cpos, cardAxes(null, true), { face: true, suits: true, info: { type: "pile", t: T.i } });
+      });
   }
   // カードがないとき（ダウトの山・ババ抜きの捨て札）は箱で表示
   var col = info.color || R.pileWhite;
@@ -2405,7 +2437,7 @@ function renderCenter(T, M) {
   }
   if (info.deck) {
     if (!V.deck) {
-      V.deck = createMesh("Box", { width: 0.3, height: 0.12, depth: 0.42, diffuseColor: R.backUno, hideDist: R.hideDist }, [T.c[0] + 0.3, T.c[1] + 0.06, T.c[2]], { type: "pile", t: T.i });
+      V.deck = createMesh("Box", { width: 0.3, height: 0.12, depth: 0.42, diffuseColor: R.backUno, hideDist: R.hideDist }, [T.c[0] + 0.5, T.c[1] + 0.06, T.c[2]], { type: "pile", t: T.i });
       V.deckKey = "";
     }
     if (V.deck && V.deckKey !== info.deck) {
@@ -2721,7 +2753,32 @@ function buttonsFor(p) {
   return M.H.buttons(M, pi);
 }
 
+/* 着席中は席ごとの固定カメラ、離席したら元のカメラに戻す */
+function updateCamera(p) {
+  var K = CFG.camera;
+  if (!K.enabled) return;
+  var T = p.t >= 0 ? TABLES[p.t] : null;
+  var seat = T && T.ready ? T.seats[p.s] : null;
+  var key = seat ? T.i + ":" + p.s + ":" + T.c[1] : "";
+  if (key === p.camKey) return;
+  p.camKey = key;
+  if (!seat) return setOpt(p.pid, "gameCamera", { mode: "default", blendInMs: K.blendMs });
+  var d = seat.dir,
+    c = T.c,
+    out = T.r + K.back;
+  var cam = {
+    mode: "fixed",
+    position: [c[0] + d[0] * out, c[1] + K.height, c[2] + d[1] * out],
+    lookAt: [c[0] + d[0] * K.lookIn, c[1], c[2] + d[1] * K.lookIn],
+    fov: K.fov,
+    blendInMs: K.blendMs,
+  };
+  if (K.lookYaw || K.lookPitch) cam.playerLook = { maxYaw: K.lookYaw, maxPitch: K.lookPitch };
+  setOpt(p.pid, "gameCamera", cam);
+}
+
 function updateUi(p) {
+  updateCamera(p);
   var T = p.t >= 0 ? TABLES[p.t] : p.watch >= 0 ? TABLES[p.watch] : null;
   if (!T) {
     if (p.hudKey || p.midKey) clearHud(p);
