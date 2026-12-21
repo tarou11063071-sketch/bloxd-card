@@ -63,6 +63,25 @@ var CFG = {
     blendMs: 600, // 切り替えのなめらかさ
   },
 
+  // テーブルを囲む建物（ホール）。テーブルの位置から大きさを自動で決める
+  hall: {
+    enabled: true,
+    margin: 5, // 一番外側のテーブル（じゅうたん含む）から壁までの距離
+    height: 7, // 天井までの高さ
+    perTick: 250, // 1 tick に処理するブロック数（重くならないように分けて建てる）
+    floor: ["Pine Wood Planks", "Maple Wood Planks"], // 床（2色の市松模様）
+    wallBase: "Stone Bricks", // 壁の下の段
+    wall: "White Concrete", // 壁
+    pillar: "Pine Log", // 柱
+    window: "Glass",
+    roof: "Cherry Wood Planks", // 天井
+    lamp: "Dim Lamp On", // 天井の明かり
+    path: "Red Carpet", // 入口から中央への通路
+    shelf: "Bookshelf", // 壁ぎわの本棚
+    centerpiece: "Block of Gold", // 中央の飾り
+    lantern: "Lantern",
+  },
+
   // B キーで開くメニュー（Bloxd のショップ画面を使う）
   menu: {
     enabled: true,
@@ -488,8 +507,144 @@ initTables();
 
 /* ---- テーブルの設置（地面検出＋ブロック配置） ---- */
 function isTableBlock(name) {
-  var B = CFG.tableBuild;
-  return name === B.felt || name === B.rim || name === B.rimAccent;
+  var B = CFG.tableBuild,
+    Hb = CFG.hall;
+  // 地面を探すときは、テーブルとホールの屋根・壁などを地面と見なさない（床は地面として扱う）
+  return name === B.felt || name === B.rim || name === B.rimAccent || name === B.carpet || (Hb.enabled && [Hb.roof, Hb.lamp, Hb.wall, Hb.wallBase, Hb.pillar, Hb.window, Hb.shelf, Hb.centerpiece, Hb.lantern].indexOf(name) >= 0);
+}
+
+/* ---- ホール（テーブルを置く建物） ----
+ *   全テーブルの設置が終わったら、テーブルを囲む四角い建物の「作業リスト」を作り、
+ *   1 tick に perTick 個ずつ処理する。今と違うブロックだけを置き換えるので、毎回起動しても安全。 */
+var HALL = { state: "wait", ops: null, i: 0 };
+function hallPlan() {
+  var Hc = CFG.hall,
+    B = CFG.tableBuild;
+  var minX = 1e9,
+    maxX = -1e9,
+    minZ = 1e9,
+    maxZ = -1e9,
+    top = 1e9;
+  TABLES.forEach(function (T) {
+    var ext = T.r + (B.carpet ? B.carpetWidth || 0 : 0);
+    minX = Math.min(minX, Math.floor(T.c[0] - ext));
+    maxX = Math.max(maxX, Math.ceil(T.c[0] + ext));
+    minZ = Math.min(minZ, Math.floor(T.c[2] - ext));
+    maxZ = Math.max(maxZ, Math.ceil(T.c[2] + ext));
+    top = Math.min(top, Math.floor(T.c[1]) - 1); // テーブル面の y（= 床の1つ上）
+  });
+  var m = Hc.margin;
+  var x0 = minX - m,
+    x1 = maxX + m,
+    z0 = minZ - m,
+    z1 = maxZ + m;
+  var fy = top - 1, // 床
+    H = Hc.height,
+    ry = top + H; // 天井
+  var cx = Math.floor((x0 + x1) / 2),
+    cz = Math.floor((z0 + z1) / 2);
+  var ops = [];
+  var put = function (x, y, z, n) {
+    ops.push([x, y, z, n]);
+  };
+  var inTable = function (x, z) {
+    for (var i = 0; i < TABLES.length; i++) {
+      var T = TABLES[i];
+      if (hdist([x + 0.5, 0, z + 0.5], T.c) <= T.r + (B.carpet ? B.carpetWidth || 0 : 0) + 0.5) return true;
+    }
+    return false;
+  };
+  var door = function (x, z, y) {
+    // 各辺の中央に幅3・高さ4の入口
+    var onX = (z === z0 || z === z1) && Math.abs(x - cx) <= 1;
+    var onZ = (x === x0 || x === x1) && Math.abs(z - cz) <= 1;
+    return (onX || onZ) && y < top + 4;
+  };
+  for (var x = x0; x <= x1; x++) {
+    for (var z = z0; z <= z1; z++) {
+      var edge = x === x0 || x === x1 || z === z0 || z === z1;
+      var corner = (x === x0 || x === x1) && (z === z0 || z === z1);
+      // 床（テーブルは床の1段上に置かれる）
+      put(x, fy, z, Hc.floor[(x + z) & 1]);
+      // 天井と明かり
+      put(x, ry, z, !edge && (x - x0) % 4 === 2 && (z - z0) % 4 === 2 ? Hc.lamp : Hc.roof);
+      for (var y = top; y < ry; y++) {
+        if (edge) {
+          var along = x === x0 || x === x1 ? z - z0 : x - x0;
+          var pil = corner || along % 5 === 0;
+          var n;
+          if (door(x, z, y)) n = "Air";
+          else if (pil) n = Hc.pillar;
+          else if (y === top) n = Hc.wallBase;
+          else if ((y === top + 2 || y === top + 3) && along % 5 !== 0) n = Hc.window;
+          else n = Hc.wall;
+          put(x, y, z, n);
+        } else if (!inTable(x, z)) put(x, y, z, null); // 中の邪魔なブロックを消す
+      }
+    }
+  }
+  // 入口から中央への赤い通路（テーブルの上は通らない）
+  for (var a = x0 + 1; a < x1; a++) for (var w = -1; w <= 1; w++) if (!inTable(a, cz + w)) put(a, top, cz + w, Hc.path);
+  for (var b = z0 + 1; b < z1; b++) for (var w2 = -1; w2 <= 1; w2++) if (!inTable(cx + w2, b)) put(cx + w2, top, b, Hc.path);
+  // 中央の飾り（金のブロックとランタン）
+  if (!inTable(cx, cz)) {
+    put(cx, top, cz, Hc.centerpiece);
+    put(cx, top + 1, cz, Hc.lantern);
+  }
+  // 壁ぎわの本棚とランタン（入口と柱を避ける）
+  for (var k = x0 + 2; k <= x1 - 2; k++) {
+    if (Math.abs(k - cx) <= 2) continue;
+    [z0 + 1, z1 - 1].forEach(function (zz) {
+      if (inTable(k, zz)) return;
+      if ((k - x0) % 5 === 0) put(k, top, zz, Hc.lantern);
+      else if ((k - x0) % 5 !== 1 && (k - x0) % 5 !== 4) put(k, top, zz, Hc.shelf);
+    });
+  }
+  for (var k2 = z0 + 2; k2 <= z1 - 2; k2++) {
+    if (Math.abs(k2 - cz) <= 2) continue;
+    [x0 + 1, x1 - 1].forEach(function (xx) {
+      if (inTable(xx, k2)) return;
+      if ((k2 - z0) % 5 === 0) put(xx, top, k2, Hc.lantern);
+      else if ((k2 - z0) % 5 !== 1 && (k2 - z0) % 5 !== 4) put(xx, top, k2, Hc.shelf);
+    });
+  }
+  return ops;
+}
+function tickHall() {
+  var Hc = CFG.hall;
+  if (!Hc.enabled || HALL.state === "done" || typeof api.setBlock !== "function") return;
+  if (HALL.state === "wait") {
+    for (var i = 0; i < TABLES.length; i++) if (!TABLES[i].ready) return;
+    HALL.ops = hallPlan();
+    HALL.i = 0;
+    HALL.state = "build";
+  }
+  var ops = HALL.ops,
+    n = 0;
+  // 後から置く物（通路・飾り）が「中を空にする」処理で消されないよう、空にする処理は置く予定の場所を避ける
+  if (!HALL.keep) {
+    HALL.keep = {};
+    ops.forEach(function (o) {
+      if (o[3]) HALL.keep[o[0] + "," + o[1] + "," + o[2]] = true;
+    });
+  }
+  while (HALL.i < ops.length && n < Hc.perTick) {
+    var o = ops[HALL.i++];
+    n++;
+    if (typeof api.isBlockInLoadedChunk === "function" && !api.isBlockInLoadedChunk(o[0], o[1], o[2])) {
+      if ((o[4] = (o[4] || 0) + 1) < 50) ops.push(o); // 読み込まれていない場所は後でもう一度
+      continue;
+    }
+    var cur = api.getBlock(o[0], o[1], o[2]);
+    if (o[3] === null) {
+      if (cur && cur !== "Air" && !HALL.keep[o[0] + "," + o[1] + "," + o[2]]) api.setBlock(o[0], o[1], o[2], "Air");
+    } else if (cur !== o[3]) api.setBlock(o[0], o[1], o[2], o[3]);
+  }
+  if (HALL.i >= ops.length) {
+    HALL.state = "done";
+    HALL.ops = null;
+    HALL.keep = null;
+  }
 }
 function buildTable(T) {
   var B = CFG.tableBuild;
@@ -3973,6 +4128,7 @@ function boot() {
 }
 
 tick = function (ms) {
+  safe("hall", tickHall);
   var t = now();
   if (!BOOTED) {
     BOOTED = true;
