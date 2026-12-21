@@ -88,7 +88,10 @@ var CFG = {
 
   games: {
     // 大富豪のローカルルール（ロビーオーナーが B メニューで変更できる）
-    daifugo: { enabled: true, minPlayers: 3, jokers: 2, eightCut: true, revolution: true, jBack: false, shibari: false, spade3: false, fiveSkip: false },
+    daifugo: {
+      enabled: true, minPlayers: 3, jokers: 2, eightCut: true, revolution: true, jBack: false, shibari: false, spade3: false, fiveSkip: false,
+      kaidan: false, sevenPass: false, tenDiscard: false, nineReverse: false, sandstorm: false, foulFinish: false,
+    },
     oldmaid: { enabled: true, minPlayers: 2 },
     // drawUntil: 出せるまで引く / stack: +2・+4 を重ねて回せる
     uno: { enabled: true, minPlayers: 2, handSize: 7, unoPenalty: 2, playUntilOne: false, drawUntil: false, stack: false },
@@ -676,6 +679,12 @@ var RULE_OPTS = [
   ["daifugo", "shibari", "大富豪: 縛り", null, "同じマークが2回続けて出ると、場が流れるまでそのマークしか出せない。"],
   ["daifugo", "spade3", "大富豪: スペ3返し", null, "ジョーカー1枚に対してだけ、スペードの3 で勝てる。勝つと場が流れる。"],
   ["daifugo", "fiveSkip", "大富豪: 5飛ばし", null, "5 を出すと、出した枚数だけ次の人を飛ばす。"],
+  ["daifugo", "kaidan", "大富豪: 階段", null, "同じマークで数字が3枚以上続くカード（例: 4 5 6 のハート）をまとめて出せる。次の人は同じ枚数の、より強い階段しか出せない。"],
+  ["daifugo", "sevenPass", "大富豪: 7渡し", null, "7 を出すと、出した枚数だけ自分の弱いカードを次の人に渡す（自動で選ばれる）。"],
+  ["daifugo", "tenDiscard", "大富豪: 10捨て", null, "10 を出すと、出した枚数だけ自分の弱いカードを捨てられる（自動で選ばれる）。"],
+  ["daifugo", "nineReverse", "大富豪: 9リバース", null, "9 を出すと、順番が逆回りになる。"],
+  ["daifugo", "sandstorm", "大富豪: 砂嵐", null, "3 を3枚出すと、3枚出しの場なら何にでも勝てて、場が流れる。"],
+  ["daifugo", "foulFinish", "大富豪: 反則上がり", null, "最後の1手に ジョーカー・2（革命中は3）・8（8切りありのとき）・スペードの3（スペ3返しありのとき）を含めて上がると最下位になる。"],
   ["uno", "handSize", "UNO: 最初の手札の枚数", [5, 7, 10], "ゲーム開始時に配る枚数。"],
   ["uno", "drawUntil", "UNO: 出せるまで引く", null, "山札から引くとき、出せるカードが来るまで引き続ける。OFF なら1枚だけ引く。"],
   ["uno", "stack", "UNO: +2 / +4 の重ね", null, "+2 には +2、+4 には +4 を重ねて次の人に回せる。重ねられない人は合計の枚数を引く。"],
@@ -745,10 +754,10 @@ function changeOpt(pid, idx, input) {
   if (T.state === "play" || T.state === "result") return msg(pid, "試合中は設定を変えられません。次の試合から変更できます。", CFG.colors.warn);
   var v;
   if (o[3] === null) v = !optGet(T, o);
-  else {
+  else if (input !== undefined && input !== "" && input !== null) {
     v = Number(input);
     if (o[3].indexOf(v) < 0) return msg(pid, "その値は選べません。", CFG.colors.warn);
-  }
+  } else v = o[3][(o[3].indexOf(optGet(T, o)) + 1) % o[3].length]; // 押すたびに次の値へ
   optSet(T, o, v);
   tableMsg(T, "設定変更: " + o[2] + " を " + optText(v) + " にしました。", CFG.colors.accent);
   shopCall("sendOverShopInfo", [pid, [T2(o[2] + ": " + optText(v), CFG.colors.good, "15px", true)]]);
@@ -823,6 +832,8 @@ function castVote(pid, key) {
  *   項目はプレイヤーごと（createShopItemForPlayer）。変化した時だけ作り直す。 */
 var MENU_CATS = [
   ["vote", "ゲーム投票", 30],
+  ["rules_daifugo", "大富豪のルール", 28],
+  ["rules_uno", "UNO のルール", 27],
   ["settings", "テーブル設定", 25],
   ["stats", "あなたの成績", 20],
   ["help", "遊び方", 10],
@@ -861,6 +872,7 @@ function menuItems(pid) {
     var rs = T ? ruleSummary(T, k) : "";
     var desc = [T2(bl[0] + "\n", C.text, "13px"), T2(bl[1] + "\n", C.dim, "12px")];
     if (rs) desc.push(T2("ルール: " + rs + "\n", C.accent, "12px"));
+    if (RULE_OPTS.some(function (o) { return o[0] === k; })) desc.push(T2("ルールは「" + H.name + " のルール」タブで変更（オーナー）\n", C.dim, "11px"));
     if (voting) desc.push(T2("現在 " + (cnt[k] || 0) + " 票 / " + seatedHumans(T).length + " 人", mine ? C.good : C.gold, "13px", true));
     else desc.push(T2(T ? "投票の時間ではありません" : "着席すると投票できます", C.warn, "12px"));
     items.push([
@@ -895,18 +907,25 @@ function menuItems(pid) {
         sortPriority: 200,
       },
     ]);
+    // ルールは投票と同じく、押すだけで切り替わる（ON/OFF、または次の値へ）
     RULE_OPTS.forEach(function (o, i) {
       var v = optGet(T, o);
-      var it = {
-        image: o[0] === "uno" ? "Red Concrete" : o[0] === "daifugo" ? "Block of Gold" : "Maple Wood Planks",
-        customTitle: [T2(o[2], C.text, "14px", true)],
-        description: [T2("現在: " + optText(v) + "\n", v === false ? C.dim : C.good, "13px", true), T2(o[4], C.text, "12px")],
-        buyButtonText: !own ? "オーナーのみ" : o[3] === null ? (v ? "OFF にする" : "ON にする") : "変更",
-        canBuy: !!canSet,
-        sortPriority: 150 - i,
-      };
-      if (o[3] !== null && canSet) it.userInput = { type: "dropdown", dropdownOptions: o[3].map(String), initialValue: String(v), autoSubmit: true };
-      items.push(["settings", "o" + i, it]);
+      var on = v !== false;
+      var nextV = o[3] === null ? !v : o[3][(o[3].indexOf(v) + 1) % o[3].length];
+      var title = o[2].indexOf(": ") > 0 ? o[2].split(": ")[1] : o[2];
+      items.push([
+        o[0] === "t" ? "settings" : "rules_" + o[0],
+        "o" + i,
+        {
+          image: o[0] === "uno" ? (on ? "Red Concrete" : "Black Concrete") : o[0] === "daifugo" ? (on ? "Block of Gold" : "Stone") : "Maple Wood Planks",
+          customTitle: [T2(title, on ? C.text : C.dim, "15px", true), T2("  " + optText(v), on ? C.good : C.dim, "15px", true)],
+          description: [T2(o[4], C.text, "12px")],
+          buyButtonText: !own ? "オーナーのみ" : o[3] === null ? (v ? "OFF にする" : "ON にする") : optText(nextV) + " にする",
+          canBuy: !!canSet,
+          isSelected: o[3] === null && !!v,
+          sortPriority: 150 - i,
+        },
+      ]);
     });
   }
   var g = dbGet(pid, "games"),
@@ -966,7 +985,7 @@ function openMenu(pid) {
   sound(pid, "uiClick", 0.4, 1);
 }
 function onShopBuy(pid, cat, item, input) {
-  if (cat === "settings") {
+  if (cat === "settings" || String(cat).indexOf("rules_") === 0) {
     if (item === "start") ownerStart(pid);
     else if (/^o[0-9]+$/.test(item)) changeOpt(pid, Number(item.slice(1)), input);
     return refreshMenu(pid);
@@ -1147,6 +1166,9 @@ function endMatch(M, restByCards) {
     rest.sort(function (a, b) {
       return M.players[a].hand.length - M.players[b].hand.length;
     });
+  // 反則上がりの人は最下位（先に反則した人ほど下）
+  var fouls = (M.d && M.d.fouls) || [];
+  for (var f = fouls.length - 1; f >= 0; f--) rest.push(fouls[f]);
   for (var k = 0; k < rest.length; k++) {
     M.places.push(rest[k]);
     M.players[rest[k]].place = M.places.length;
@@ -1363,14 +1385,34 @@ function dfgSort(hand) {
     return dfgStr(a) - dfgStr(b) || so[a.s] - so[b.s];
   });
 }
-function dfgCombo(cards) {
-  if (!cards.length || cards.length > 6) return null;
+function dfgCombo(cards, kaidan) {
+  if (!cards.length || cards.length > 13) return null;
   var nj = cards.filter(function (c) {
     return !isJoker(c);
   });
-  if (!nj.length) return { n: cards.length, str: 99, has8: false };
-  for (var i = 1; i < nj.length; i++) if (nj[i].r !== nj[0].r) return null;
-  return { n: cards.length, str: dfgStr(nj[0]), has8: nj[0].r === 8 };
+  if (!nj.length) return cards.length <= 6 ? { n: cards.length, str: 99, has8: false } : null;
+  var same = true;
+  for (var i = 1; i < nj.length; i++) if (nj[i].r !== nj[0].r) same = false;
+  if (same && cards.length <= 6) return { n: cards.length, str: dfgStr(nj[0]), has8: nj[0].r === 8, r: nj[0].r };
+  // 階段: 同じマークで数字が3枚以上続く（ジョーカーで穴埋めできる）
+  if (!kaidan || cards.length < 3) return null;
+  var st = nj
+    .map(function (c) {
+      if (c.s !== nj[0].s) return -1;
+      return dfgStr(c);
+    })
+    .sort(function (a, b) {
+      return a - b;
+    });
+  if (st[0] < 0) return null;
+  for (var k = 1; k < st.length; k++) if (st[k] === st[k - 1]) return null;
+  var lo = st[0],
+    gaps = st[st.length - 1] - lo + 1 - st.length,
+    jk = cards.length - nj.length;
+  if (gaps > jk) return null;
+  var hi = lo + cards.length - 1;
+  if (hi > 15) lo -= hi - 15; // 余ったジョーカーは下に付ける
+  return { n: cards.length, str: lo, seq: true, has8: lo <= 8 && lo + cards.length - 1 >= 8 };
 }
 // 強さが逆転しているか（革命 と 11バック の組み合わせ）
 function dfgRev(M) {
@@ -1398,7 +1440,9 @@ function dfgSuitOk(M, cards) {
 function dfgBeats(M, combo, cards) {
   var f = M.d.field;
   if (!f) return true;
-  if (combo.n !== f.n) return false;
+  if (combo.n !== f.n || !!combo.seq !== !!f.seq) return false;
+  // 砂嵐: 3 を3枚で何にでも勝てる
+  if (M.opt.sandstorm && combo.n === 3 && combo.r === 3 && cards && !cards.some(isJoker)) return true;
   // スペ3返し: ジョーカー1枚にはスペードの3が勝つ
   if (M.opt.spade3 && f.str === 99 && f.n === 1 && cards && cards.length === 1 && cards[0].s === "S" && cards[0].r === 3) return true;
   if (combo.str === 99) return f.str !== 99;
@@ -1409,6 +1453,22 @@ function dfgWeak(M, str) {
   // 小さいほど弱い（革命を考慮）。ジョーカーは常に最強
   if (str === 99) return 1000;
   return dfgRev(M) ? -str : str;
+}
+// 手札から弱い順に n 枚
+function dfgWeakest(M, hand, n) {
+  return hand
+    .slice()
+    .sort(function (a, b) {
+      return dfgWeak(M, dfgStr(a)) - dfgWeak(M, dfgStr(b));
+    })
+    .slice(0, n);
+}
+// 反則上がりになるカードを含むか
+function dfgFoul(M, cards) {
+  var strong = dfgRev(M) ? 3 : 2;
+  return cards.some(function (c) {
+    return isJoker(c) || c.r === strong || (M.opt.eightCut && c.r === 8) || (M.opt.spade3 && c.s === "S" && c.r === 3);
+  });
 }
 // 場を流す（8切り・全員パス・スペ3返しなど）
 function dfgClear(M) {
@@ -1437,10 +1497,10 @@ function dfgAfterPass(M, pi) {
   var need = activeCount(M) - (lastActive ? 1 : 0);
   if (M.d.passes >= need) {
     dfgClear(M);
-    var leader = lastActive ? last : nextActive(M, last >= 0 ? last : pi, 1);
+    var leader = lastActive ? last : nextActive(M, last >= 0 ? last : pi, M.dir);
     addLog(M, "全員パス。" + M.players[leader].name + " から再開。");
     setTurn(M, leader);
-  } else setTurn(M, nextActive(M, pi, 1));
+  } else setTurn(M, nextActive(M, pi, M.dir));
 }
 
 var DAIFUGO = {
@@ -1454,7 +1514,8 @@ var DAIFUGO = {
     M.players.forEach(function (p) {
       dfgSort(p.hand);
     });
-    M.d = { field: null, rev: false, jb: false, lock: "", last: -1, passes: 0 };
+    M.d = { field: null, rev: false, jb: false, lock: "", last: -1, passes: 0, fouls: [] };
+    M.dir = 1;
     var st = -1;
     M.players.forEach(function (p, i) {
       p.hand.forEach(function (c) {
@@ -1479,8 +1540,8 @@ var DAIFUGO = {
     if (a.type !== "play") return "カードを選んで Z で出す / X でパス。";
     var cards = findCards(p.hand, a.ids || []);
     if (!cards || !cards.length) return "先にカードを選んでください（上矢印 またはカードを右クリック）。";
-    var combo = dfgCombo(cards);
-    if (!combo) return "同じ数字のカードだけ出せます（ジョーカーは代用可）。";
+    var combo = dfgCombo(cards, g.kaidan);
+    if (!combo) return g.kaidan ? "同じ数字か、同じマークで3枚以上続く数字（階段）を出してください。" : "同じ数字のカードだけ出せます（ジョーカーは代用可）。";
     if (!dfgBeats(M, combo, cards)) {
       var f = M.d.field;
       return combo.n !== f.n ? f.n + " 枚で出してください。" : "弱すぎます。" + (dfgRev(M) ? "より弱い（逆転中）" : "より強い") + "カードが必要です。";
@@ -1493,8 +1554,9 @@ var DAIFUGO = {
       M.d.lock = su;
       addLog(M, "縛り！ " + su.split("").map(function (k) { return CFG.suitSymbols[k]; }).join("") + " しか出せません。", true, CFG.colors.accent);
     }
+    var sand = g.sandstorm && combo.n === 3 && combo.r === 3 && !cards.some(isJoker);
     removeCards(p.hand, cards);
-    M.d.field = { n: combo.n, str: combo.str, cards: cards };
+    M.d.field = { n: combo.n, str: combo.str, seq: !!combo.seq, cards: cards };
     M.d.last = pi;
     M.d.passes = 0;
     addLog(M, p.name + ": " + cardsText(cards));
@@ -1503,29 +1565,54 @@ var DAIFUGO = {
       addLog(M, M.d.rev ? "革命！ 強さが逆転しました。" : "革命返し！ 強さが元に戻りました。", true, CFG.colors.gold);
       tableSound(M.T, "levelup", 0.5, 0.7);
     }
-    if (!p.hand.length) finishPlayer(M, pi);
+    var rk = combo.seq ? null : cards.filter(function (c) { return !isJoker(c); })[0];
+    // 7渡し: 出した枚数だけ弱いカードを次の人に渡す / 10捨て: 出した枚数だけ弱いカードを捨てる
+    if (rk && p.hand.length && ((g.sevenPass && rk.r === 7) || (g.tenDiscard && rk.r === 10))) {
+      var give = dfgWeakest(M, p.hand, cards.length);
+      removeCards(p.hand, give);
+      if (rk.r === 7) {
+        var to = nextActive(M, pi, M.dir);
+        if (to !== pi) {
+          M.players[to].hand = M.players[to].hand.concat(give);
+          dfgSort(M.players[to].hand);
+          addLog(M, "7渡し！ " + p.name + " が " + M.players[to].name + " に " + give.length + " 枚渡しました。", true, CFG.colors.accent);
+        }
+      } else addLog(M, "10捨て！ " + p.name + " が " + give.length + " 枚捨てました。", true, CFG.colors.accent);
+    }
+    if (!p.hand.length) {
+      if (g.foulFinish && dfgFoul(M, cards)) {
+        // 反則上がり: ジョーカー・2（革命中は3）・8 で上がると最下位
+        p.out = true;
+        p.foul = true;
+        M.d.fouls = (M.d.fouls || []).concat([pi]);
+        addLog(M, "反則上がり！ " + p.name + " は最下位になります。", true, CFG.colors.warn);
+      } else finishPlayer(M, pi);
+    }
     if (activeCount(M) <= 1) {
       endMatch(M, false);
       return true;
     }
-    if ((g.eightCut && combo.has8) || s3) {
+    if ((g.eightCut && combo.has8) || s3 || sand) {
       dfgClear(M);
-      var lead = p.out ? nextActive(M, pi, 1) : pi;
-      addLog(M, (s3 ? "スペ3返し！" : "8切り！") + " 場が流れました。" + M.players[lead].name + " から再開。", true, CFG.colors.accent);
+      var lead = p.out ? nextActive(M, pi, M.dir) : pi;
+      addLog(M, (s3 ? "スペ3返し！" : sand ? "砂嵐！" : "8切り！") + " 場が流れました。" + M.players[lead].name + " から再開。", true, CFG.colors.accent);
       setTurn(M, lead);
       return true;
     }
-    var rk = cards.filter(function (c) { return !isJoker(c); })[0];
+    if (g.nineReverse && rk && rk.r === 9) {
+      M.dir *= -1;
+      addLog(M, "9リバース！ 順番が逆回りになりました。", true, CFG.colors.accent);
+    }
     if (g.jBack && rk && rk.r === 11) {
       M.d.jb = !M.d.jb;
       addLog(M, "11バック！ 場が流れるまで強さが逆になります。", true, CFG.colors.gold);
     }
-    var nx = nextActive(M, pi, 1);
+    var nx = nextActive(M, pi, M.dir);
     if (g.fiveSkip && rk && rk.r === 5) {
       for (var sk = 0; sk < cards.length && activeCount(M) > 2; sk++) {
         if (nx === pi) break;
         addLog(M, "5飛ばし！ " + M.players[nx].name + " を飛ばします。");
-        nx = nextActive(M, nx, 1);
+        nx = nextActive(M, nx, M.dir);
       }
     }
     setTurn(M, nx);
@@ -1579,6 +1666,11 @@ var DAIFUGO = {
       groups = groups.map(function (gr) {
         return { str: gr.str, cards: gr.cards.filter(function (c) { return M.d.lock.indexOf(c.s) >= 0; }) };
       });
+    if (M.opt.sandstorm && f.n === 3 && !f.seq) {
+      var threes = p.hand.filter(function (c) { return c.r === 3; });
+      if (threes.length >= 3) return DAIFUGO.act(M, pi, { type: "play", ids: threes.slice(0, 3).map(function (c) { return c.id; }) });
+    }
+    if (f.seq) return DAIFUGO.act(M, pi, { type: "pass" });
     if (M.opt.spade3 && f.str === 99 && f.n === 1) {
       var s3c = p.hand.filter(function (c) { return c.s === "S" && c.r === 3; })[0];
       if (s3c) return DAIFUGO.act(M, pi, { type: "play", ids: [s3c.id] });
