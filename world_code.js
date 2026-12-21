@@ -33,14 +33,24 @@ var CFG = {
    *  seats  : 席の立ち位置を直接指定する場合 [[x,y,z], ...]（最大6、seatCountより優先）
    *  seatDist / floorY / angle0 : 自動配置時の 中心からの距離 / 足元の高さ / 開始角度(度) */
   tables: [
-    { name: "Table 1", center: [0.5, 6, 0.5], radius: 2.5, seatCount: 6 },
-    { name: "Table 2", center: [16.5, 6, 0.5], radius: 2.5, seatCount: 6 },
-    { name: "Table 3", center: [0.5, 6, 16.5], radius: 2.5, seatCount: 6 },
-    { name: "Table 4", center: [16.5, 6, 16.5], radius: 2.5, seatCount: 6 },
+    { name: "テーブル1", center: [0.5, 6, 0.5], radius: 2.5, seatCount: 6 },
+    { name: "テーブル2", center: [16.5, 6, 0.5], radius: 2.5, seatCount: 6 },
+    { name: "テーブル3", center: [0.5, 6, 16.5], radius: 2.5, seatCount: 6 },
+    { name: "テーブル4", center: [16.5, 6, 16.5], radius: 2.5, seatCount: 6 },
   ],
+
+  /* テーブルの自動設置。中心の真下の地面を探し、その上に高さ1ブロックの円形テーブルを置く。
+   * autoGround: true なら center の y は無視して地面の高さに合わせる（探索開始の目安にだけ使う） */
+  tableBuild: {
+    enabled: true,
+    autoGround: true,
+    felt: "Green Wool", // 卓面
+    rim: "Maple Wood Planks", // 縁
+  },
 
   timing: {
     voteSec: 15, // 投票時間
+    voteSettleSec: 4, // 全員投票後、最後の切り替えからこの秒数で確定
     turnSec: 25, // 1ターンの制限時間
     doubtSec: 5, // ダウト宣言の受付時間
     unoGraceSec: 3, // 残り1枚になってから UNO 宣言できる猶予
@@ -60,7 +70,7 @@ var CFG = {
     enabled: true,
     fillTo: 3, // 人間がこの人数未満なら CPU で埋める（各ゲームの minPlayers が下限）
     thinkMs: [700, 1600], // CPU の思考時間（ランダム）
-    names: ["CPU Ace", "CPU Ben", "CPU Cat", "CPU Dan", "CPU Eve", "CPU Fox"],
+    names: ["CPU太郎", "CPU花子", "CPU次郎", "CPU桜", "CPU健太", "CPU美咲"],
   },
 
   ranges: {
@@ -218,7 +228,7 @@ function posOf(pid) {
  *   UNO     : { id, t:"U", c:"R|B|Y|G|W", v:"0".."9"|"S"|"R"|"D2"|"W"|"W4" }
  * ========================================================================= */
 var RANK_TXT = [null, "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
-var UNO_COLOR_NAME = { R: "Red", B: "Blue", Y: "Yellow", G: "Green", W: "Wild" };
+var UNO_COLOR_NAME = { R: "赤", B: "青", Y: "黄", G: "緑", W: "ワイルド" };
 var UNO_COLORS = ["R", "B", "Y", "G"];
 var CARD_SEQ = 0;
 
@@ -250,12 +260,12 @@ function isRedSuit(c) {
   return c.s === "H" || c.s === "D";
 }
 function unoValTxt(v) {
-  return v === "S" ? "SKIP" : v === "R" ? "REV" : v === "D2" ? "+2" : v === "W" ? "WILD" : v === "W4" ? "WILD+4" : v;
+  return v === "S" ? "スキップ" : v === "R" ? "リバース" : v === "D2" ? "+2" : v === "W" ? "ワイルド" : v === "W4" ? "ワイルド+4" : v;
 }
 // 平文（チャット・ログ用）
 function cardText(c) {
-  if (c.t === "U") return c.c === "W" ? unoValTxt(c.v) : UNO_COLOR_NAME[c.c] + " " + unoValTxt(c.v);
-  if (isJoker(c)) return "JOKER";
+  if (c.t === "U") return c.c === "W" ? unoValTxt(c.v) : UNO_COLOR_NAME[c.c] + unoValTxt(c.v);
+  if (isJoker(c)) return "ジョーカー";
   return RANK_TXT[c.r] + CFG.suitSymbols[c.s];
 }
 function cardsText(cards) {
@@ -271,16 +281,16 @@ function cardToks(c, ctx, size) {
   };
   if (c.t === "U") {
     if (c.c === "W") {
-      var word = c.v === "W4" ? "W+4" : "WILD";
+      var word = c.v === "W4" ? "ワイルド+4" : "ワイルド";
       var out = [];
       for (var i = 0; i < word.length; i++) out.push({ str: word[i], style: st(C.uno[UNO_COLORS[i % 4]]) });
       return out;
     }
-    var txt = c.c + (c.v.length === 1 ? c.v : " " + unoValTxt(c.v));
+    var txt = UNO_COLOR_NAME[c.c] + unoValTxt(c.v);
     if (ctx === "tag") return [{ str: txt, style: st(c.c === "Y" ? "#111111" : "#ffffff") }];
     return [{ str: txt, style: st(C.uno[c.c]) }];
   }
-  if (isJoker(c)) return [{ str: "JK", style: st(C.joker) }];
+  if (isJoker(c)) return [{ str: "JOKER", style: st(C.joker) }];
   var red = isRedSuit(c);
   var col = ctx === "tag" ? (red ? C.tagRed : C.tagBlack) : red ? C.hudRed : C.hudBlack;
   return [{ str: RANK_TXT[c.r] + CFG.suitSymbols[c.s], style: st(col) }];
@@ -372,7 +382,7 @@ function initTables() {
     });
     return {
       i: ti,
-      name: tc.name || "Table " + (ti + 1),
+      name: tc.name || "テーブル" + (ti + 1),
       c: c,
       r: r,
       seats: seats,
@@ -383,6 +393,8 @@ function initTables() {
       match: null,
       resultEnd: 0,
       results: null,
+      ready: false, // テーブル設置（地面検出）が済んだか
+      buildTry: 0,
       dirty: true,
       ver: 1,
       lastRender: 0,
@@ -392,6 +404,46 @@ function initTables() {
   });
 }
 initTables();
+
+/* ---- テーブルの設置（地面検出＋ブロック配置） ---- */
+function isTableBlock(name) {
+  var B = CFG.tableBuild;
+  return name === B.felt || name === B.rim;
+}
+function buildTable(T) {
+  var B = CFG.tableBuild;
+  if (!B.enabled || typeof api.getBlock !== "function") {
+    T.ready = true;
+    return;
+  }
+  var cx = Math.floor(T.c[0]),
+    cz = Math.floor(T.c[2]);
+  var startY = Math.floor(T.c[1]) + 10;
+  if (typeof api.isBlockInLoadedChunk === "function" && !api.isBlockInLoadedChunk(cx, startY - 10, cz)) return; // チャンク未ロード: 後で再試行
+  var top = Math.floor(T.c[1]) - 1; // 卓ブロックを置く y
+  if (B.autoGround) {
+    for (var y = startY; y > startY - 60; y--) {
+      var name = api.getBlock(cx, y, cz);
+      if (name && name !== "Air" && !isTableBlock(name) && api.getBlockSolidity(cx, y, cz)) {
+        top = y + 1;
+        break;
+      }
+    }
+  }
+  // 卓面とカードの高さ、席の高さを地面に合わせる
+  T.c[1] = top + 1;
+  for (var i = 0; i < T.seats.length; i++) T.seats[i].pos[1] = top;
+  var r = T.r;
+  for (var bx = Math.floor(T.c[0] - r) - 1; bx <= Math.ceil(T.c[0] + r); bx++) {
+    for (var bz = Math.floor(T.c[2] - r) - 1; bz <= Math.ceil(T.c[2] + r); bz++) {
+      var d = hdist([bx + 0.5, 0, bz + 0.5], T.c);
+      if (d > r) continue;
+      api.setBlock(bx, top, bz, d > r - 0.9 ? B.rim : B.felt);
+    }
+  }
+  T.ready = true;
+  markDirty(T);
+}
 
 function markDirty(T) {
   T.dirty = true;
@@ -439,10 +491,10 @@ function dbAdd(pid, key, d) {
 }
 function showStats(pid) {
   var C = CFG.colors;
-  msg(pid, "Coins: " + dbGet(pid, "coins") + "   Games: " + dbGet(pid, "games") + "   Wins: " + dbGet(pid, "wins"), C.gold);
+  msg(pid, "コイン: " + dbGet(pid, "coins") + "   試合数: " + dbGet(pid, "games") + "   勝利数: " + dbGet(pid, "wins"), C.gold);
   var line = [];
   for (var k in GAME_HANDLERS) line.push(GAME_HANDLERS[k].name + " " + dbGet(pid, "wins_" + k) + "/" + dbGet(pid, "plays_" + k));
-  msg(pid, "Wins/Plays  " + line.join("   "), C.dim);
+  msg(pid, "勝利/試合  " + line.join("   "), C.dim);
 }
 
 /* =========================================================================
@@ -480,12 +532,13 @@ function nearestFreeSeat(T, pos) {
 function sit(pid, ti, si) {
   var p = prec(pid);
   var T = TABLES[ti];
-  if (!T) return msg(pid, "No such table.", CFG.colors.warn);
-  if (T.state === "play" || T.state === "result") return msg(pid, T.name + " is in a match. Watch from nearby - seats open after it ends.", CFG.colors.warn);
-  if (p.t === ti && (si == null || si === p.s)) return msg(pid, "You are already seated. Press X to leave.", CFG.colors.dim);
+  if (!T) return msg(pid, "そのテーブルはありません。", CFG.colors.warn);
+  if (!T.ready) return msg(pid, T.name + " は準備中です。少し待ってください。", CFG.colors.dim);
+  if (T.state === "play" || T.state === "result") return msg(pid, T.name + " は試合中です。近くで観戦できます（試合後に席が空きます）。", CFG.colors.warn);
+  if (p.t === ti && (si == null || si === p.s)) return msg(pid, "すでに着席しています。Xキーで離席できます。", CFG.colors.dim);
   if (p.t >= 0 && !leaveSeat(pid, false, true)) return;
   if (si == null || !T.seats[si] || !seatFree(T.seats[si])) si = nearestFreeSeat(T, posOf(pid));
-  if (si < 0) return msg(pid, T.name + " is full.", CFG.colors.warn);
+  if (si < 0) return msg(pid, T.name + " は満席です。", CFG.colors.warn);
   var seat = T.seats[si];
   seat.pid = pid;
   p.t = ti;
@@ -500,7 +553,7 @@ function sit(pid, ti, si) {
     } catch (e) {}
   }
   sound(pid, "uiClick", 0.5, 1);
-  tableMsg(T, p.name + " sat down (seat " + (si + 1) + ").", CFG.colors.accent);
+  tableMsg(T, p.name + " が着席しました（" + (si + 1) + "番席）。", CFG.colors.accent);
   markDirty(T);
 }
 
@@ -515,7 +568,7 @@ function leaveSeat(pid, force, quiet) {
     if (!force) {
       if (now() - p.forfeitAt > 5000) {
         p.forfeitAt = now();
-        msg(pid, "Match in progress. Type !leave again within 5s to forfeit (a CPU takes your seat).", CFG.colors.warn);
+        msg(pid, "試合中です。5秒以内にもう一度 !leave と入力すると棄権します（CPUが代わりに打ちます）。", CFG.colors.warn);
         return false;
       }
     }
@@ -524,7 +577,7 @@ function leaveSeat(pid, force, quiet) {
   var seat = T.seats[p.s];
   if (seat && seat.pid === pid) seat.pid = null;
   delete T.votes[pid];
-  if (!quiet) tableMsg(T, p.name + " left the table.", CFG.colors.dim);
+  if (!quiet) tableMsg(T, p.name + " が離席しました。", CFG.colors.dim);
   p.t = -1;
   p.s = -1;
   p.sel = [];
@@ -544,7 +597,7 @@ function startVote(T) {
       return i + 1 + " " + GAME_HANDLERS[k].name;
     })
     .join("   ");
-  tableMsg(T, "Vote for a game (keys 1-4 or !vote): " + list, CFG.colors.accent);
+  tableMsg(T, "Bキーで投票（押すたびにゲームが切り替わります）: " + list, CFG.colors.accent);
   markDirty(T);
 }
 function enabledGames() {
@@ -558,18 +611,30 @@ var GAME_ALIASES = {
   uno: "uno",
   doubt: "doubt", cheat: "doubt", bs: "doubt",
 };
+// B キー: 押すたびに投票先を次のゲームへ切り替える
+function nextVoteKey(cur) {
+  var list = enabledGames();
+  var i = list.indexOf(cur);
+  return list[(i + 1) % list.length];
+}
+function cycleVote(pid) {
+  var p = PL[pid];
+  if (!p || p.t < 0) return msg(pid, "先にテーブルに着席してください。", CFG.colors.warn);
+  castVote(pid, nextVoteKey(TABLES[p.t].votes[pid]));
+}
 function castVote(pid, key) {
   var p = PL[pid];
-  if (!p || p.t < 0) return msg(pid, "Sit at a table first.", CFG.colors.warn);
+  if (!p || p.t < 0) return msg(pid, "先にテーブルに着席してください。", CFG.colors.warn);
   var T = TABLES[p.t];
-  if (T.state !== "vote") return msg(pid, "Voting is not open right now.", CFG.colors.dim);
+  if (T.state !== "vote") return msg(pid, "今は投票できません。", CFG.colors.dim);
   var list = enabledGames();
   if (/^[0-9]$/.test(key)) key = list[Number(key) - 1];
   else key = GAME_ALIASES[String(key).toLowerCase()];
-  if (!key || list.indexOf(key) < 0) return msg(pid, "Unknown game. Use 1-" + list.length + ".", CFG.colors.warn);
+  if (!key || list.indexOf(key) < 0) return msg(pid, "不明なゲームです。1〜" + list.length + " で指定してください。", CFG.colors.warn);
   T.votes[pid] = key;
+  T.lastVoteAt = now();
   sound(pid, "uiClick", 0.4, 1.2);
-  tableMsg(T, p.name + " voted " + GAME_HANDLERS[key].name + ".", CFG.colors.dim);
+  tableMsg(T, p.name + " → " + GAME_HANDLERS[key].name + " に投票", CFG.colors.dim);
   markDirty(T);
 }
 function resolveVote(T) {
@@ -649,7 +714,7 @@ function finishPlayer(M, pi) {
   p.out = true;
   M.places.push(pi);
   p.place = M.places.length;
-  addLog(M, p.name + " finished #" + p.place + "!", true, CFG.colors.good);
+  addLog(M, p.name + " が " + p.place + "位で上がり！", true, CFG.colors.good);
   if (p.pid) sound(p.pid, "levelup", 0.5, 1);
 }
 
@@ -661,7 +726,7 @@ function startMatch(T, key) {
   var target = Math.min(T.seats.length, Math.max(minP, CFG.bots.enabled ? CFG.bots.fillTo || 0 : 0));
   if (humans.length >= target) target = humans.length;
   if (target < minP || (!CFG.bots.enabled && humans.length < minP)) {
-    tableMsg(T, H.name + " needs " + minP + " players.", CFG.colors.warn);
+    tableMsg(T, H.name + " は " + minP + " 人必要です。", CFG.colors.warn);
     T.state = "idle";
     T.nextVoteAt = now() + CFG.timing.restartSec * 1000;
     return;
@@ -709,7 +774,7 @@ function startMatch(T, key) {
     p.pickCur = 0;
     p.ver++;
   }
-  tableMsg(T, H.name + " starts! " + players.length + " players. " + H.howto, CFG.colors.accent);
+  tableMsg(T, H.name + " 開始！（" + players.length + "人）" + H.howto, CFG.colors.accent);
   tableSound(T, "levelup", 0.4, 1.3);
   H.setup(M);
   markDirty(T);
@@ -721,10 +786,10 @@ function replaceWithBot(M, pi) {
   p.pid = null;
   p.bot = true;
   p.auto = false;
-  p.name = "CPU (" + oldName + ")";
+  p.name = "CPU（" + oldName + "）";
   M.T.seats[p.si].bot = p.name;
   killSeatHand(M.T, p.si);
-  addLog(M, oldName + " left. A CPU takes over.", true, CFG.colors.dim);
+  addLog(M, oldName + " が退出しました。CPUが引き継ぎます。", true, CFG.colors.dim);
 }
 
 // restByCards: 未上がりのプレイヤーを手札の少ない順に順位付け
@@ -746,10 +811,10 @@ function endMatch(M, restByCards) {
   var n = M.players.length;
   var lines = M.places.map(function (pi, idx) {
     var p = M.players[pi];
-    return idx + 1 + ". " + p.name + " (" + M.H.title(M, idx + 1, n) + ")";
+    return idx + 1 + "位 " + p.name + "（" + M.H.title(M, idx + 1, n) + "）";
   });
   M.T.results = lines;
-  tableMsg(M.T, "RESULTS - " + M.H.name + ":  " + lines.join("   "), CFG.colors.gold);
+  tableMsg(M.T, "結果 - " + M.H.name + ":  " + lines.join("   "), CFG.colors.gold);
   awardResults(M);
   M.T.state = "result";
   M.T.resultEnd = now() + CFG.timing.resultSec * 1000;
@@ -769,7 +834,7 @@ function awardResults(M) {
       dbAdd(p.pid, "wins_" + M.key, 1);
     }
     var total = dbAdd(p.pid, "coins", coins);
-    msg(p.pid, "+" + coins + " coins  (total " + total + ")", CFG.colors.gold);
+    msg(p.pid, "+" + coins + " コイン（合計 " + total + "）", CFG.colors.gold);
   });
 }
 
@@ -779,7 +844,7 @@ function closeMatch(T) {
   if (old) {
     old.players.forEach(function (pl) {
       if (pl.pid && pl.auto && PL[pl.pid] && PL[pl.pid].t === T.i) {
-        msg(pl.pid, "You were AFK, so you left the table.", CFG.colors.dim);
+        msg(pl.pid, "放置状態だったため離席しました。", CFG.colors.dim);
         leaveSeat(pl.pid, true, true);
       }
     });
@@ -821,17 +886,28 @@ function tickMatch(M, t) {
   }
   if (t < M.deadline) return;
   p.tmo++;
-  msg(p.pid, "Time up - auto move.", CFG.colors.warn);
+  msg(p.pid, "時間切れ - 自動で行動しました。", CFG.colors.warn);
   M.H.timeout(M, M.turn);
   if (!M.over && M.seq === seq) setTurn(M, nextActive(M, M.turn, M.dir));
   if (p.tmo >= CFG.timing.afkTimeouts && !p.auto) {
     p.auto = true;
-    addLog(M, p.name + " is AFK - CPU plays for them.", true, CFG.colors.dim);
-    msg(p.pid, "You are AFK. Press any game button to take control again.", CFG.colors.warn);
+    addLog(M, p.name + " は放置中のため CPU が代打ちします。", true, CFG.colors.dim);
+    msg(p.pid, "放置状態です。ゲームのボタンを押すと操作に戻れます。", CFG.colors.warn);
   }
 }
 
 function tickTable(T, t) {
+  if (!T.ready) {
+    if (t >= T.buildTry) {
+      T.buildTry = t + 1000;
+      try {
+        buildTable(T);
+      } catch (e) {
+        logErr("build" + T.i, e);
+      }
+    }
+    return;
+  }
   var humans = seatedHumans(T);
   if (T.state === "idle") {
     if (humans.length && t >= T.nextVoteAt) startVote(T);
@@ -844,7 +920,8 @@ function tickTable(T, t) {
     }
     var all = true;
     for (var i = 0; i < humans.length; i++) if (!T.votes[humans[i]]) all = false;
-    if (all || t >= T.voteEnd) resolveVote(T);
+    // 全員投票済みでも、最後の切り替えから voteSettleSec 秒は待つ（B で選び直せるように）
+    if ((all && t - (T.lastVoteAt || 0) >= CFG.timing.voteSettleSec * 1000) || t >= T.voteEnd) resolveVote(T);
   } else if (T.state === "play") {
     var M = T.match;
     if (!M) {
@@ -856,7 +933,7 @@ function tickTable(T, t) {
       var hp = M.players[k].pid;
       if (hp && PL[hp] && PL[hp].t === T.i) anyHuman = true;
     }
-    if (!anyHuman) return abortMatch(T, "All players left. Match closed.");
+    if (!anyHuman) return abortMatch(T, "プレイヤーが全員退出したため試合を終了しました。");
     tickMatch(M, t);
   } else if (T.state === "result") {
     if (t >= T.resultEnd) closeMatch(T);
@@ -866,26 +943,26 @@ function tickTable(T, t) {
 // ゲーム操作の共通入口（人間・Bot 共通）
 function doAction(pid, a) {
   var p = PL[pid];
-  if (!p || p.t < 0) return msg(pid, "Sit at a table first.", CFG.colors.warn);
+  if (!p || p.t < 0) return msg(pid, "先にテーブルに着席してください。", CFG.colors.warn);
   var T = TABLES[p.t];
   var M = T.match;
   if (!M || M.over) return;
   var pi = playerIndex(M, pid);
   if (pi < 0) return;
   var pl = M.players[pi];
-  if (pl.out) return msg(pid, "You already finished. Watch the rest!", CFG.colors.dim);
+  if (pl.out) return msg(pid, "もう上がっています。観戦してお待ちください。", CFG.colors.dim);
   var r;
   try {
     r = M.H.act(M, pi, a);
   } catch (e) {
     logErr("act:" + M.key, e);
-    r = "Something went wrong.";
+    r = "エラーが発生しました。";
   }
   if (r === true) {
     pl.tmo = 0;
     if (pl.auto) {
       pl.auto = false;
-      msg(pid, "Welcome back - you are in control.", CFG.colors.good);
+      msg(pid, "おかえりなさい。操作に戻りました。", CFG.colors.good);
     }
     pruneSel(p, pl.hand);
     p.ver++;
@@ -928,8 +1005,8 @@ function S(str, color, bold, size) {
 function btn(id, icon, key, desc) {
   return { id: id, icon: icon, keycode: key, description: desc };
 }
-var NAV_BTNS = [btn("left", "arrow-left", "ArrowLeft", "Move left"), btn("right", "arrow-right", "ArrowRight", "Move right")];
-var SEL_BTN = btn("sel", "arrow-up", "ArrowUp", "Select / unselect card");
+var NAV_BTNS = [btn("left", "arrow-left", "ArrowLeft", "左へ"), btn("right", "arrow-right", "ArrowRight", "右へ")];
+var SEL_BTN = btn("sel", "arrow-up", "ArrowUp", "カードを選択/解除");
 
 /* ---------- (1) 大富豪 Daifugo ---------- */
 function dfgStr(c) {
@@ -986,15 +1063,15 @@ function dfgAfterPass(M, pi) {
     M.d.field = null;
     M.d.passes = 0;
     var leader = lastActive ? last : nextActive(M, last >= 0 ? last : pi, 1);
-    addLog(M, "All passed. " + M.players[leader].name + " leads.");
+    addLog(M, "全員パス。" + M.players[leader].name + " から再開。");
     setTurn(M, leader);
   } else setTurn(M, nextActive(M, pi, 1));
 }
 
 var DAIFUGO = {
   key: "daifugo",
-  name: "Daifugo",
-  howto: "Play stronger cards of the same count. 3 low, 2 high, Joker top. 8 clears. 4 cards = Revolution.",
+  name: "大富豪",
+  howto: "場と同じ枚数で強いカードを出す。3が最弱・2が最強・ジョーカーは最強。8切り、4枚出しで革命。",
   ui: "multi",
   setup: function (M) {
     var deck = shuffle(trumpDeck(CFG.games.daifugo.jokers));
@@ -1010,28 +1087,28 @@ var DAIFUGO = {
       });
     });
     if (st < 0) st = rint(M.players.length);
-    addLog(M, M.players[st].name + " has 3" + CFG.suitSymbols.D + " and starts.");
+    addLog(M, M.players[st].name + " が 3" + CFG.suitSymbols.D + " を持っているので先攻です。");
     setTurn(M, st);
   },
   act: function (M, pi, a) {
     var p = M.players[pi];
     var g = CFG.games.daifugo;
-    if (M.turn !== pi) return "Not your turn.";
+    if (M.turn !== pi) return "あなたの番ではありません。";
     if (a.type === "pass") {
-      if (!M.d.field) return "You lead - play any card(s).";
+      if (!M.d.field) return "親なのでパスできません。好きなカードを出してください。";
       M.d.passes++;
-      addLog(M, p.name + " passed.");
+      addLog(M, p.name + " はパス。");
       dfgAfterPass(M, pi);
       return true;
     }
-    if (a.type !== "play") return "Select cards, then Play (Z) or Pass (X).";
+    if (a.type !== "play") return "カードを選んで Z で出す / X でパス。";
     var cards = findCards(p.hand, a.ids || []);
-    if (!cards || !cards.length) return "Select cards first (Up arrow or right-click a card).";
+    if (!cards || !cards.length) return "先にカードを選んでください（上矢印 またはカードを右クリック）。";
     var combo = dfgCombo(cards);
-    if (!combo) return "Cards must share one number (Joker is wild).";
+    if (!combo) return "同じ数字のカードだけ出せます（ジョーカーは代用可）。";
     if (!dfgBeats(M, combo)) {
       var f = M.d.field;
-      return combo.n !== f.n ? "You must play " + f.n + " card(s)." : "Too weak. Need " + (M.d.rev ? "weaker (Revolution)" : "stronger") + " cards.";
+      return combo.n !== f.n ? f.n + " 枚で出してください。" : "弱すぎます。" + (M.d.rev ? "より弱い（革命中）" : "より強い") + "カードが必要です。";
     }
     removeCards(p.hand, cards);
     M.d.field = { n: combo.n, str: combo.str, cards: cards };
@@ -1040,7 +1117,7 @@ var DAIFUGO = {
     addLog(M, p.name + ": " + cardsText(cards));
     if (g.revolution && combo.n >= 4) {
       M.d.rev = !M.d.rev;
-      addLog(M, M.d.rev ? "REVOLUTION! Weak cards are now strong." : "Counter-revolution! Order is back.", true, CFG.colors.gold);
+      addLog(M, M.d.rev ? "革命！ 強さが逆転しました。" : "革命返し！ 強さが元に戻りました。", true, CFG.colors.gold);
       tableSound(M.T, "levelup", 0.5, 0.7);
     }
     if (!p.hand.length) finishPlayer(M, pi);
@@ -1052,7 +1129,7 @@ var DAIFUGO = {
       M.d.field = null;
       M.d.passes = 0;
       var lead = p.out ? nextActive(M, pi, 1) : pi;
-      addLog(M, "8-Cut! Field cleared. " + M.players[lead].name + " leads.", true, CFG.colors.accent);
+      addLog(M, "8切り！ 場が流れました。" + M.players[lead].name + " から再開。", true, CFG.colors.accent);
       setTurn(M, lead);
       return true;
     }
@@ -1124,44 +1201,44 @@ var DAIFUGO = {
   },
   info: function (M) {
     var C = CFG.colors;
-    var out = [S("Field: ", C.dim)];
+    var out = [S("場: ", C.dim)];
     if (M.d.field) {
       M.d.field.cards.forEach(function (c) {
         out = out.concat(cardToks(c, "hud", "15px"));
         out.push(S(" "));
       });
-    } else out.push(S("empty - lead anything", C.dim));
+    } else out.push(S("なし（何でも出せる）", C.dim));
     out.push(S("\n"));
-    if (M.d.rev) out.push(S("REVOLUTION: weak beats strong\n", C.gold, true));
+    if (M.d.rev) out.push(S("革命中: 弱いカードが強い\n", C.gold, true));
     return out;
   },
   center: function (M) {
-    if (!M.d.field) return { color: CFG.render.pileWhite, label: [S("Field empty", "#333333", true)], bg: CFG.colors.tagBg };
+    if (!M.d.field) return { color: CFG.render.pileWhite, label: [S("場なし", "#333333", true)], bg: CFG.colors.tagBg };
     var lbl = [];
     M.d.field.cards.forEach(function (c) {
       lbl = lbl.concat(cardToks(c, "tag"));
       lbl.push(S(" ", "#333333"));
     });
-    if (M.d.rev) lbl.push(S("REV", "#b8860b", true));
+    if (M.d.rev) lbl.push(S("革命", "#b8860b", true));
     return { color: CFG.render.pileWhite, label: lbl, bg: CFG.colors.tagBg };
   },
   buttons: function (M, pi) {
     var b = NAV_BTNS.concat([SEL_BTN]);
     if (M.turn === pi) {
-      b.push(btn("play", "check", "KeyZ", "Play selected"));
-      if (M.d.field) b.push(btn("pass", "forward", "KeyX", "Pass"));
+      b.push(btn("play", "check", "KeyZ", "選んだカードを出す"));
+      if (M.d.field) b.push(btn("pass", "forward", "KeyX", "パス"));
     }
     return b;
   },
   hint: function (M, pi) {
-    return M.turn === pi ? (M.d.field ? "Select cards  Z play  X pass" : "You lead: select cards  Z play") : "Arrows + Up to pre-select";
+    return M.turn === pi ? (M.d.field ? "カードを選んで Z 出す / X パス" : "親です: カードを選んで Z で出す") : "矢印と上キーで先に選んでおけます";
   },
   title: function (M, place, n) {
-    if (place === 1) return "Tycoon";
-    if (place === n) return "Beggar";
-    if (n >= 4 && place === 2) return "Rich";
-    if (n >= 4 && place === n - 1) return "Poor";
-    return "Commoner";
+    if (place === 1) return "大富豪";
+    if (place === n) return "大貧民";
+    if (n >= 4 && place === 2) return "富豪";
+    if (n >= 4 && place === n - 1) return "貧民";
+    return "平民";
   },
 };
 
@@ -1188,8 +1265,8 @@ function omTarget(M) {
 }
 var OLDMAID = {
   key: "oldmaid",
-  name: "Old Maid",
-  howto: "Draw a card from the next player. Pairs are discarded. Do not end with the Joker!",
+  name: "ババ抜き",
+  howto: "次の人から1枚引き、ペアは捨てる。最後にジョーカーを持っていたら負け！",
   ui: "pick",
   setup: function (M) {
     var deck = shuffle(trumpDeck(1));
@@ -1200,7 +1277,7 @@ var OLDMAID = {
       shuffle(p.hand);
     });
     M.d = { discarded: total };
-    addLog(M, "Pairs discarded: " + total / 2 + ".");
+    addLog(M, "捨てたペア: " + total / 2 + " 組");
     M.players.forEach(function (p, i) {
       if (!p.hand.length) finishPlayer(M, i);
     });
@@ -1212,15 +1289,15 @@ var OLDMAID = {
     setTurn(M, pickOne(starters));
   },
   act: function (M, pi, a) {
-    if (M.turn !== pi) return "Not your turn.";
-    if (a.type !== "pick") return "Choose a card to draw (arrows + Z, or right-click a card).";
+    if (M.turn !== pi) return "あなたの番ではありません。";
+    if (a.type !== "pick") return "引くカードを選んでください（矢印＋Z、またはカードを右クリック）。";
     var ti = omTarget(M);
-    if (ti < 0) return "No one to draw from.";
+    if (ti < 0) return "引ける相手がいません。";
     var p = M.players[pi],
       tg = M.players[ti];
     var idx = clamp(a.index | 0, 0, tg.hand.length - 1);
     var card = tg.hand.splice(idx, 1)[0];
-    if (!card) return "No card there.";
+    if (!card) return "そこにカードはありません。";
     var pair = null;
     if (!isJoker(card)) {
       for (var i = 0; i < p.hand.length; i++) if (!isJoker(p.hand[i]) && p.hand[i].r === card.r) pair = p.hand[i];
@@ -1231,14 +1308,14 @@ var OLDMAID = {
     } else p.hand.push(card);
     shuffle(p.hand);
     shuffle(tg.hand);
-    msg(p.pid, "You drew " + cardText(card) + (pair ? " - pair discarded." : "."), pair ? CFG.colors.good : CFG.colors.text);
-    msg(tg.pid, p.name + " took your " + cardText(card) + ".", CFG.colors.dim);
-    addLog(M, p.name + " drew from " + tg.name + (pair ? " - pair!" : "."));
+    msg(p.pid, cardText(card) + " を引きました" + (pair ? "。ペアを捨てました。" : "。"), pair ? CFG.colors.good : CFG.colors.text);
+    msg(tg.pid, p.name + " があなたの " + cardText(card) + " を引きました。", CFG.colors.dim);
+    addLog(M, p.name + " が " + tg.name + " から引きました" + (pair ? "（ペア！）" : ""));
     if (!tg.hand.length) finishPlayer(M, ti);
     if (!p.hand.length) finishPlayer(M, pi);
     if (activeCount(M) <= 1) {
       M.players.forEach(function (q) {
-        if (!q.out) addLog(M, q.name + " is left with the Joker!", true, CFG.colors.warn);
+        if (!q.out) addLog(M, q.name + " がジョーカーを持ったまま負け！", true, CFG.colors.warn);
       });
       endMatch(M, false);
       return true;
@@ -1260,17 +1337,17 @@ var OLDMAID = {
     var dr = M.players[M.turn];
     return dr.pid && !dr.auto ? dr.pid : null;
   },
-  interactPrompt: "Draw this card",
+  interactPrompt: "このカードを引く",
   info: function (M, vpi) {
     var C = CFG.colors;
-    var out = [S("Pairs discarded: " + M.d.discarded / 2 + "\n", C.dim)];
+    var out = [S("捨てたペア: " + M.d.discarded / 2 + " 組\n", C.dim)];
     var ti = omTarget(M);
-    if (ti >= 0 && M.turn >= 0) out.push(S(M.players[M.turn].name + " draws from " + M.players[ti].name + "\n", C.text));
+    if (ti >= 0 && M.turn >= 0) out.push(S(M.players[M.turn].name + " → " + M.players[ti].name + " から引く\n", C.text));
     if (vpi >= 0 && vpi === M.turn && ti >= 0) {
       var p = PL[M.players[vpi].pid];
       var n = M.players[ti].hand.length;
       var cur = p ? clamp(p.pickCur, 0, n - 1) : 0;
-      out.push(S("Pick from " + M.players[ti].name + ":\n", C.accent, true));
+      out.push(S(M.players[ti].name + " から引くカード:\n", C.accent, true));
       for (var i = 0; i < n; i++) {
         out.push(S(i === cur ? ">[" + (i + 1) + "]< " : " [" + (i + 1) + "]  ", i === cur ? C.gold : C.text, i === cur));
         if (i % 8 === 7) out.push(S("\n"));
@@ -1280,18 +1357,18 @@ var OLDMAID = {
     return out;
   },
   center: function (M) {
-    return { color: CFG.render.pileWhite, label: [S("Pairs " + M.d.discarded / 2, "#333333", true)], bg: CFG.colors.tagBg };
+    return { color: CFG.render.pileWhite, label: [S("ペア " + M.d.discarded / 2 + "組", "#333333", true)], bg: CFG.colors.tagBg };
   },
   buttons: function (M, pi) {
     if (M.turn !== pi) return [];
-    return NAV_BTNS.concat([btn("play", "hand", "KeyZ", "Draw the chosen card")]);
+    return NAV_BTNS.concat([btn("play", "hand", "KeyZ", "選んだカードを引く")]);
   },
   hint: function (M, pi) {
-    return M.turn === pi ? "Arrows choose a card  Z draw  (or right-click their card)" : "Wait for your turn";
+    return M.turn === pi ? "矢印で選んで Z で引く（相手のカードを右クリックでも可）" : "自分の番を待ってください";
   },
   title: function (M, place, n) {
-    if (place === n) return "Old Maid";
-    return place === 1 ? "Winner" : "Safe";
+    if (place === n) return "負け";
+    return place === 1 ? "1抜け" : "セーフ";
   },
 };
 
@@ -1328,7 +1405,7 @@ function unoDraw(M, pi, n) {
       var top = M.d.disc.pop();
       M.d.draw = shuffle(M.d.disc);
       M.d.disc = [top];
-      if (M.d.draw.length) addLog(M, "Deck reshuffled.");
+      if (M.d.draw.length) addLog(M, "山札を切り直しました。");
     }
     if (!M.d.draw.length) break;
     var c = M.d.draw.pop();
@@ -1353,14 +1430,14 @@ function unoAfterPlay(M, pi, card) {
       return;
     }
   } else if (p.hand.length === 1) {
-    if (M.d.declared[pi]) addLog(M, p.name + ": UNO!", true, CFG.colors.gold);
+    if (M.d.declared[pi]) addLog(M, p.name + ": UNO！", true, CFG.colors.gold);
     else M.d.due[pi] = now() + CFG.timing.unoGraceSec * 1000;
   }
   delete M.d.declared[pi];
   var v = card.v;
   if (v === "R") {
     M.dir *= -1;
-    addLog(M, "Reverse!");
+    addLog(M, "リバース！");
     if (activeCount(M) === 2 && !p.out) return setTurn(M, pi);
     return setTurn(M, nextActive(M, pi, M.dir));
   }
@@ -1369,8 +1446,8 @@ function unoAfterPlay(M, pi, card) {
     if (v === "D2" || v === "W4") {
       var k = v === "D2" ? 2 : 4;
       unoDraw(M, vi, k);
-      addLog(M, M.players[vi].name + " draws " + k + " and is skipped.");
-    } else addLog(M, M.players[vi].name + " is skipped.");
+      addLog(M, M.players[vi].name + " は " + k + " 枚引いてスキップ。");
+    } else addLog(M, M.players[vi].name + " はスキップ。");
     return setTurn(M, nextActive(M, vi, M.dir));
   }
   setTurn(M, nextActive(M, pi, M.dir));
@@ -1378,7 +1455,7 @@ function unoAfterPlay(M, pi, card) {
 var UNO = {
   key: "uno",
   name: "UNO",
-  howto: "Match color or number. Wild changes color. Call UNO (V) at 1 card!",
+  howto: "同じ色か同じ数字・記号を出す。ワイルドで色を変更。残り1枚で UNO 宣言（V）！",
   ui: "single",
   setup: function (M) {
     var deck = shuffle(unoDeck());
@@ -1395,7 +1472,7 @@ var UNO = {
     }
     M.d = { draw: deck, disc: [first], color: first.c, drawn: -1, pend: null, declared: {}, due: {} };
     M.dir = 1;
-    addLog(M, "First card: " + cardText(first));
+    addLog(M, "最初のカード: " + cardText(first));
     setTurn(M, rint(M.players.length));
   },
   act: function (M, pi, a) {
@@ -1403,29 +1480,29 @@ var UNO = {
     if (a.type === "uno") {
       if (p.hand.length === 2 && M.turn === pi) {
         M.d.declared[pi] = true;
-        msg(p.pid, "UNO ready - now play your card.", CFG.colors.good);
+        msg(p.pid, "UNO 宣言しました。カードを出してください。", CFG.colors.good);
         return true;
       }
       if (p.hand.length === 1 && M.d.due[pi]) {
         delete M.d.due[pi];
-        addLog(M, p.name + ": UNO!", true, CFG.colors.gold);
+        addLog(M, p.name + ": UNO！", true, CFG.colors.gold);
         return true;
       }
-      return "Call UNO when you have 2 cards on your turn, or right after going down to 1.";
+      return "UNO は「自分の番で残り2枚のとき」か「残り1枚になった直後」に宣言できます。";
     }
-    if (M.turn !== pi) return "Not your turn.";
+    if (M.turn !== pi) return "あなたの番ではありません。";
     if (M.phase === "color") {
-      if (a.type !== "color" || UNO_COLORS.indexOf(a.color) < 0) return "Choose a color first (keys 1-4).";
+      if (a.type !== "color" || UNO_COLORS.indexOf(a.color) < 0) return "先に色を選んでください（1〜4キー）。";
       M.d.color = a.color;
       unoAfterPlay(M, pi, M.d.pend);
       return true;
     }
     if (a.type === "play") {
       var cards = findCards(p.hand, a.ids || []);
-      if (!cards || cards.length !== 1) return "Choose one card.";
+      if (!cards || cards.length !== 1) return "カードを1枚選んでください。";
       var c = cards[0];
-      if (M.phase === "drawn" && c.id !== M.d.drawn) return "You can only play the card you drew, or Pass (X).";
-      if (!unoCanPlay(M, c)) return "Can't play that. Match the color (" + UNO_COLOR_NAME[M.d.color] + ") or the number/symbol.";
+      if (M.phase === "drawn" && c.id !== M.d.drawn) return "引いたカードだけ出せます。出さない場合は X でパス。";
+      if (!unoCanPlay(M, c)) return "出せません。色（" + UNO_COLOR_NAME[M.d.color] + "）か数字・記号を合わせてください。";
       removeCards(p.hand, [c]);
       M.d.disc.push(c);
       if (c.c === "W") {
@@ -1440,15 +1517,15 @@ var UNO = {
       return true;
     }
     if (a.type === "draw") {
-      if (M.phase !== "turn") return "You already drew. Play it (Z) or Pass (X).";
+      if (M.phase !== "turn") return "もう引きました。Z で出すか X でパス。";
       var got = unoDraw(M, pi, 1);
       if (!got.length) {
-        addLog(M, "No cards left to draw.");
+        addLog(M, "引けるカードがありません。");
         setTurn(M, nextActive(M, pi, M.dir));
         return true;
       }
-      msg(p.pid, "You drew " + cardText(got[0]) + ".", CFG.colors.dim);
-      addLog(M, p.name + " drew a card.");
+      msg(p.pid, cardText(got[0]) + " を引きました。", CFG.colors.dim);
+      addLog(M, p.name + " が1枚引きました。");
       if (unoCanPlay(M, got[0])) {
         M.d.drawn = got[0].id;
         var pp = PL[p.pid];
@@ -1458,13 +1535,13 @@ var UNO = {
       return true;
     }
     if (a.type === "pass") {
-      if (M.phase !== "drawn") return "Draw a card first (X).";
-      addLog(M, p.name + " passed.");
+      if (M.phase !== "drawn") return "先に X で1枚引いてください。";
+      addLog(M, p.name + " はパス。");
       M.d.drawn = -1;
       setTurn(M, nextActive(M, pi, M.dir));
       return true;
     }
-    return "Play (Z) or Draw (X).";
+    return "Z で出す / X で引く";
   },
   tick: function (M, t) {
     for (var k in M.d.due) {
@@ -1476,8 +1553,8 @@ var UNO = {
       var pen = CFG.games.uno.unoPenalty || 0;
       if (pen > 0) {
         unoDraw(M, pi, pen);
-        addLog(M, p.name + " forgot to call UNO! +" + pen + " cards.", true, CFG.colors.warn);
-      } else addLog(M, p.name + " has 1 card left!", true, CFG.colors.gold);
+        addLog(M, p.name + " は UNO 宣言忘れ！ " + pen + " 枚追加。", true, CFG.colors.warn);
+      } else addLog(M, p.name + " は残り1枚！", true, CFG.colors.gold);
     }
   },
   timeout: function (M, pi) {
@@ -1522,19 +1599,19 @@ var UNO = {
   },
   info: function (M) {
     var C = CFG.colors;
-    var out = [S("Top: ", C.dim)].concat(cardToks(unoTop(M), "hud", "15px"));
-    out.push(S("   Color: ", C.dim));
+    var out = [S("場札: ", C.dim)].concat(cardToks(unoTop(M), "hud", "15px"));
+    out.push(S("   色: ", C.dim));
     out.push(S(UNO_COLOR_NAME[M.d.color].toUpperCase(), C.uno[M.d.color], true));
-    out.push(S("\nDirection: " + (M.dir > 0 ? ">> clockwise" : "<< counter") + "   Deck: " + M.d.draw.length + "\n", C.dim));
+    out.push(S("\n向き: " + (M.dir > 0 ? ">> 時計回り" : "<< 反時計回り") + "   山札: " + M.d.draw.length + "\n", C.dim));
     return out;
   },
   center: function (M) {
     var top = unoTop(M);
     return {
       color: CFG.colors.unoRGB[M.d.color],
-      label: cardToks(top, "tag").concat(top.c === "W" ? [S(" " + UNO_COLOR_NAME[M.d.color], "#ffffff", true)] : []),
+      label: cardToks(top, "tag").concat(top.c === "W" ? [S(" → " + UNO_COLOR_NAME[M.d.color], "#ffffff", true)] : []),
       bg: top.c === "W" ? "#1c1c1c" : CFG.colors.uno[top.c],
-      deck: "Deck " + M.d.draw.length,
+      deck: "山札 " + M.d.draw.length,
     };
   },
   buttons: function (M, pi) {
@@ -1543,33 +1620,33 @@ var UNO = {
     var canUno = (M.turn === pi && p.hand.length === 2) || (p.hand.length === 1 && M.d.due[pi]);
     if (M.turn === pi && M.phase === "color") {
       return [
-        btn("c_R", "circle", "Digit1", "Red"),
-        btn("c_B", "circle", "Digit2", "Blue"),
-        btn("c_Y", "circle", "Digit3", "Yellow"),
-        btn("c_G", "circle", "Digit4", "Green"),
+        btn("c_R", "circle", "Digit1", "赤"),
+        btn("c_B", "circle", "Digit2", "青"),
+        btn("c_Y", "circle", "Digit3", "黄"),
+        btn("c_G", "circle", "Digit4", "緑"),
       ];
     }
     b = b.concat(NAV_BTNS);
     if (M.turn === pi) {
       if (M.phase === "drawn") {
-        b.push(btn("play", "check", "KeyZ", "Play the drawn card"));
-        b.push(btn("pass", "forward", "KeyX", "Pass"));
+        b.push(btn("play", "check", "KeyZ", "引いたカードを出す"));
+        b.push(btn("pass", "forward", "KeyX", "パス"));
       } else {
-        b.push(btn("play", "check", "KeyZ", "Play card"));
-        b.push(btn("draw", "layer-group", "KeyX", "Draw a card"));
+        b.push(btn("play", "check", "KeyZ", "カードを出す"));
+        b.push(btn("draw", "layer-group", "KeyX", "山札から引く"));
       }
     }
-    if (canUno) b.push(btn("uno", "bullhorn", "KeyV", "Call UNO!"));
+    if (canUno) b.push(btn("uno", "bullhorn", "KeyV", "UNO 宣言！"));
     return b;
   },
   hint: function (M, pi) {
-    if (M.turn !== pi) return "Wait for your turn";
-    if (M.phase === "color") return "Choose a color: 1 Red  2 Blue  3 Yellow  4 Green";
-    if (M.phase === "drawn") return "Z play the drawn card  X pass";
-    return "Arrows choose  Z play  X draw";
+    if (M.turn !== pi) return "自分の番を待ってください";
+    if (M.phase === "color") return "色を選択: 1 赤  2 青  3 黄  4 緑";
+    if (M.phase === "drawn") return "Z 引いたカードを出す / X パス";
+    return "矢印で選んで Z 出す / X 引く";
   },
   title: function (M, place) {
-    return place === 1 ? "Winner" : "#" + place;
+    return place === 1 ? "優勝" : place + "位";
   },
 };
 
@@ -1588,7 +1665,7 @@ function dbtNext(M, fromPi) {
   M.d.turns++;
   var lim = CFG.games.doubt.maxTurns || 0;
   if (lim && M.d.turns >= lim) {
-    addLog(M, "Turn limit reached - fewest cards wins.", true, CFG.colors.gold);
+    addLog(M, "ターン上限に達しました。手札の少ない順に決着。", true, CFG.colors.gold);
     return endMatch(M, true);
   }
   M.d.rank = (M.d.rank % 13) + 1;
@@ -1604,8 +1681,8 @@ function dbtResolve(M, qi) {
   });
   var n = M.d.pile.length;
   var taker = lie ? pl : q;
-  addLog(M, q.name + " says DOUBT! Cards: " + cardsText(L.cards), true, CFG.colors.accent);
-  addLog(M, (lie ? "LIE! " : "TRUE! ") + taker.name + " takes the pile (" + n + ").", true, lie ? CFG.colors.good : CFG.colors.warn);
+  addLog(M, q.name + " がダウト！ 中身: " + cardsText(L.cards), true, CFG.colors.accent);
+  addLog(M, (lie ? "嘘でした！ " : "本当でした！ ") + taker.name + " が場の " + n + " 枚を引き取ります。", true, lie ? CFG.colors.good : CFG.colors.warn);
   taker.hand = taker.hand.concat(M.d.pile);
   dbtSort(taker.hand);
   M.d.pile = [];
@@ -1659,8 +1736,8 @@ function dbtChoose(M, pi, bluffy) {
 }
 var DOUBT = {
   key: "doubt",
-  name: "Doubt",
-  howto: "Play 1-4 cards face down as the called number. Lying is allowed. Press C to call DOUBT!",
+  name: "ダウト",
+  howto: "指定の数字として1〜4枚を裏向きで出す。嘘もOK。怪しいと思ったら C でダウト！",
   ui: "multi",
   setup: function (M) {
     var deck = shuffle(trumpDeck(0));
@@ -1674,21 +1751,21 @@ var DOUBT = {
   act: function (M, pi, a) {
     var p = M.players[pi];
     if (a.type === "doubt") {
-      if (M.phase !== "doubt" || !M.d.last) return "Nothing to doubt right now.";
-      if (M.d.last.pi === pi) return "You can't doubt yourself.";
+      if (M.phase !== "doubt" || !M.d.last) return "今はダウトできません。";
+      if (M.d.last.pi === pi) return "自分にはダウトできません。";
       dbtResolve(M, pi);
       return true;
     }
-    if (M.turn !== pi) return "Not your turn.";
-    if (M.phase !== "turn") return "Wait for the doubt window to close.";
-    if (a.type !== "play") return "Select 1-" + CFG.games.doubt.maxCards + " cards and press Z.";
+    if (M.turn !== pi) return "あなたの番ではありません。";
+    if (M.phase !== "turn") return "ダウト受付が終わるまで待ってください。";
+    if (a.type !== "play") return "1〜" + CFG.games.doubt.maxCards + " 枚選んで Z を押してください。";
     var cards = findCards(p.hand, a.ids || []);
-    if (!cards || !cards.length) return "Select cards first (Up arrow or right-click a card).";
-    if (cards.length > (CFG.games.doubt.maxCards || 4)) return "Play at most " + CFG.games.doubt.maxCards + " cards.";
+    if (!cards || !cards.length) return "先にカードを選んでください（上矢印 またはカードを右クリック）。";
+    if (cards.length > (CFG.games.doubt.maxCards || 4)) return "出せるのは最大 " + CFG.games.doubt.maxCards + " 枚です。";
     removeCards(p.hand, cards);
     M.d.pile = M.d.pile.concat(cards);
     M.d.last = { pi: pi, cards: cards, rank: M.d.rank };
-    addLog(M, p.name + " played " + cards.length + " x " + RANK_TXT[M.d.rank] + ".", true, CFG.colors.text);
+    addLog(M, p.name + ": 「" + RANK_TXT[M.d.rank] + "」を " + cards.length + " 枚", true, CFG.colors.text);
     // ダウトできる人間がいなければ受付時間を短縮（CPU だけの待ち時間を減らす）
     var humanCanDoubt = M.players.some(function (q, qi) {
       return qi !== pi && !q.out && q.pid && !q.auto;
@@ -1741,33 +1818,33 @@ var DOUBT = {
   },
   info: function (M) {
     var C = CFG.colors;
-    var out = [S("Call: ", C.dim), S(RANK_TXT[M.d.rank], C.gold, true, "16px"), S("   Pile: " + M.d.pile.length + "\n", C.dim)];
+    var out = [S("次の数字: ", C.dim), S(RANK_TXT[M.d.rank], C.gold, true, "16px"), S("   場: " + M.d.pile.length + " 枚\n", C.dim)];
     if (M.phase === "doubt" && M.d.last) {
       var L = M.d.last;
       var secs = Math.max(0, Math.ceil((M.d.end - now()) / 1000));
-      out.push(S(M.players[L.pi].name + " claims " + L.cards.length + " x " + RANK_TXT[L.rank] + "  - Doubt? " + secs + "s\n", C.accent, true));
+      out.push(S(M.players[L.pi].name + " が「" + RANK_TXT[L.rank] + "」を " + L.cards.length + " 枚  ダウト？ 残り" + secs + "秒\n", C.accent, true));
     }
     return out;
   },
   center: function (M) {
-    var lbl = [S("Pile " + M.d.pile.length, "#ffffff", true)];
-    if (M.phase === "doubt" && M.d.last) lbl.push(S("  claim " + M.d.last.cards.length + "x" + RANK_TXT[M.d.last.rank], "#ffd24a", true));
-    else lbl.push(S("  next " + RANK_TXT[M.d.rank], "#ffd24a", true));
+    var lbl = [S("場 " + M.d.pile.length + "枚", "#ffffff", true)];
+    if (M.phase === "doubt" && M.d.last) lbl.push(S("  宣言 " + RANK_TXT[M.d.last.rank] + "x" + M.d.last.cards.length, "#ffd24a", true));
+    else lbl.push(S("  次 " + RANK_TXT[M.d.rank], "#ffd24a", true));
     return { color: CFG.render.backTrump, label: lbl, bg: "#1d2b5c" };
   },
   buttons: function (M, pi) {
     var b = [];
-    if (M.phase === "doubt" && M.d.last && M.d.last.pi !== pi) b.push(btn("doubt", "hand", "KeyC", "DOUBT!"));
+    if (M.phase === "doubt" && M.d.last && M.d.last.pi !== pi) b.push(btn("doubt", "hand", "KeyC", "ダウト！"));
     b = b.concat(NAV_BTNS, [SEL_BTN]);
-    if (M.turn === pi && M.phase === "turn") b.push(btn("play", "check", "KeyZ", "Play as " + RANK_TXT[M.d.rank]));
+    if (M.turn === pi && M.phase === "turn") b.push(btn("play", "check", "KeyZ", "「" + RANK_TXT[M.d.rank] + "」として出す"));
     return b;
   },
   hint: function (M, pi) {
-    if (M.phase === "doubt") return M.d.last && M.d.last.pi !== pi ? "Think it is a lie? Press C to DOUBT!" : "Waiting for doubts...";
-    return M.turn === pi ? "Select 1-4 cards  Z play as " + RANK_TXT[M.d.rank] : "Wait for your turn";
+    if (M.phase === "doubt") return M.d.last && M.d.last.pi !== pi ? "嘘だと思ったら C でダウト！" : "ダウト待ち...";
+    return M.turn === pi ? "1〜4枚選んで Z で「" + RANK_TXT[M.d.rank] + "」として出す" : "自分の番を待ってください";
   },
   title: function (M, place) {
-    return place === 1 ? "Winner" : "#" + place;
+    return place === 1 ? "優勝" : place + "位";
   },
 };
 
@@ -1853,7 +1930,7 @@ function renderSeats(T) {
       seat.mKey = "";
       if (!seat.marker) continue;
       setAll(seat.marker, "interactable", true);
-      setAll(seat.marker, "interactionPrompt", "Sit here");
+      setAll(seat.marker, "interactionPrompt", "ここに座る");
     }
     var pl = null,
       pi = -1;
@@ -1865,13 +1942,13 @@ function renderSeats(T) {
     var isTurn = M && !M.over && pi >= 0 && M.turn === pi;
     var block = !name ? R.seatBlocks.empty : pl && pl.out ? R.seatBlocks.out : isTurn ? R.seatBlocks.turn : (pl && pl.bot) || (!pl && seat.bot) ? R.seatBlocks.bot : R.seatBlocks.human;
     var txt;
-    if (!name) txt = [S("Seat " + (si + 1) + " - open", "#555555", true)];
+    if (!name) txt = [S((si + 1) + "番席 - 空き", "#555555", true)];
     else {
       txt = [S(si + 1 + " ", "#777777", true), S(name, "#111111", true)];
       if (pl) {
-        if (pl.out) txt.push(S("  #" + pl.place, "#2e7d32", true));
+        if (pl.out) txt.push(S("  " + pl.place + "位", "#2e7d32", true));
         else txt.push(S("  [" + pl.hand.length + "]", "#1d2b5c", true));
-      } else if (T.state === "vote" && T.votes[seat.pid]) txt.push(S("  voted", "#2e7d32", true));
+      } else if (T.state === "vote" && T.votes[seat.pid]) txt.push(S("  投票済", "#2e7d32", true));
       if (isTurn) txt.unshift(S("> ", "#c62828", true));
     }
     var key = JSON.stringify(txt) + block;
@@ -1948,7 +2025,7 @@ function renderHands(T, M) {
     while (slots.length > shown) killMesh(slots.pop().id);
     var pr = p.pid ? PL[p.pid] : null;
     var who = M.H.interactor ? M.H.interactor(M, pi) : p.pid && !p.out ? p.pid : null;
-    var prompt = M.H.interactor ? M.H.interactPrompt : M.H.ui === "single" ? "Choose card" : "Select card";
+    var prompt = M.H.interactor ? M.H.interactPrompt : M.H.ui === "single" ? "カードを選ぶ" : "カードを選択";
     var dir = seat.dir,
       tan = [-dir[1], dir[0]];
     var alongX = Math.abs(tan[0]) >= Math.abs(tan[1]);
@@ -2000,7 +2077,7 @@ function renderHands(T, M) {
 }
 
 function renderTable(T) {
-  if (!CFG.render.meshes) return;
+  if (!CFG.render.meshes || !T.ready) return;
   renderSeats(T);
   var M = T.match;
   if (!M) {
@@ -2023,7 +2100,7 @@ function secsLeft(ms) {
 }
 function handHud(p, pl, M) {
   var C = CFG.colors;
-  var out = [S("Your hand (" + pl.hand.length + "):\n", C.accent, true)];
+  var out = [S("あなたの手札（" + pl.hand.length + "枚）:\n", C.accent, true)];
   var cur = clamp(p.cursor, 0, Math.max(0, pl.hand.length - 1));
   for (var k = 0; k < pl.hand.length; k++) {
     var c = pl.hand[k];
@@ -2044,28 +2121,29 @@ function buildHud(T, p) {
   var M = T.match;
   var out = [S(T.name, C.accent, true, "16px")];
   if (T.state === "idle") {
-    out.push(S("  |  open\n", C.dim));
-    out.push(S("Right-click a seat block or press Z to sit.\n", C.text));
+    out.push(S("  |  空き\n", C.dim));
+    out.push(S("席のブロックを右クリック、または Z キーで着席\n", C.text));
     return out;
   }
   if (T.state === "vote") {
-    out.push(S("  |  VOTE  " + secsLeft(T.voteEnd) + "s\n", C.gold, true));
+    out.push(S("  |  投票中  残り" + secsLeft(T.voteEnd) + "秒\n", C.gold, true));
     var cnt = {};
     for (var v in T.votes) cnt[T.votes[v]] = (cnt[T.votes[v]] || 0) + 1;
     enabledGames().forEach(function (k, i) {
       var mine = T.votes[p.pid] === k;
-      out.push(S((mine ? "> " : "  ") + (i + 1) + "  " + GAME_HANDLERS[k].name + "   " + (cnt[k] || 0) + "\n", mine ? C.good : C.text, mine));
+      out.push(S((mine ? "> " : "  ") + GAME_HANDLERS[k].name + "   " + (cnt[k] || 0) + "票\n", mine ? C.good : C.text, mine));
     });
-    out.push(S("Players: " + seatedHumans(T).map(function (id) { return prec(id).name; }).join(", ") + "\n", C.dim));
+    out.push(S("B キーを押すたびに投票先が切り替わります\n", C.accent));
+    out.push(S("参加者: " + seatedHumans(T).map(function (id) { return prec(id).name; }).join(", ") + "\n", C.dim));
     return out;
   }
   if (!M) return out;
-  out.push(S("  |  " + M.H.name + (T.state === "result" ? "  |  RESULTS" : "") + "\n", C.gold, true));
+  out.push(S("  |  " + M.H.name + (T.state === "result" ? "  |  結果" : "") + "\n", C.gold, true));
   if (T.state === "result" && T.results) {
     T.results.forEach(function (l) {
       out.push(S(l + "\n", C.text));
     });
-    out.push(S("Next vote soon...\n", C.dim));
+    out.push(S("まもなく次の投票...\n", C.dim));
     return out;
   }
   var vpi = playerIndex(M, p.pid);
@@ -2073,8 +2151,8 @@ function buildHud(T, p) {
     var turn = i === M.turn && !M.over;
     var line = (turn ? "> " : "  ") + pl.name + "  ";
     out.push(S(line, turn ? C.gold : i === vpi ? C.accent : C.text, turn));
-    out.push(S(pl.out ? "#" + pl.place : pl.hand.length + " cards", pl.out ? C.good : C.dim));
-    if (pl.auto) out.push(S(" (AFK)", C.warn));
+    out.push(S(pl.out ? pl.place + "位" : pl.hand.length + "枚", pl.out ? C.good : C.dim));
+    if (pl.auto) out.push(S("（放置）", C.warn));
     out.push(S("\n"));
   });
   out = out.concat(M.H.info(M, vpi));
@@ -2086,35 +2164,32 @@ function buildHud(T, p) {
 }
 function midText(T, p) {
   var M = T.match;
-  if (T.state === "vote") return p.t === T.i ? (T.votes[p.pid] ? "Voted. Waiting " + secsLeft(T.voteEnd) + "s" : "Vote: press 1-4   " + secsLeft(T.voteEnd) + "s") : "";
+  if (T.state === "vote") return p.t === T.i ? (T.votes[p.pid] ? "投票中: " + GAME_HANDLERS[T.votes[p.pid]].name + "（B で切替）  残り" + secsLeft(T.voteEnd) + "秒" : "B キーで投票（押すたびに切替）  残り" + secsLeft(T.voteEnd) + "秒") : "";
   if (!M || T.state !== "play") return "";
   var vpi = playerIndex(M, p.pid);
   var cur = M.turn >= 0 ? M.players[M.turn] : null;
-  if (M.key === "doubt" && M.phase === "doubt") return (vpi >= 0 ? M.H.hint(M, vpi) + "  " : "Doubt window  ") + secsLeft(M.d.end) + "s";
-  if (vpi >= 0 && vpi === M.turn) return "YOUR TURN  " + secsLeft(M.deadline) + "s  -  " + M.H.hint(M, vpi);
+  if (M.key === "doubt" && M.phase === "doubt") return (vpi >= 0 ? M.H.hint(M, vpi) + "  " : "ダウト受付中  ") + "残り" + secsLeft(M.d.end) + "秒";
+  if (vpi >= 0 && vpi === M.turn) return "あなたの番  残り" + secsLeft(M.deadline) + "秒  -  " + M.H.hint(M, vpi);
   if (!cur) return "";
-  var who = cur.name + "'s turn" + (cur.bot || cur.auto ? "" : "  " + secsLeft(M.deadline) + "s");
-  if (vpi < 0) return "Watching " + T.name + " (" + M.H.name + ")  -  " + who;
+  var who = cur.name + " の番" + (cur.bot || cur.auto ? "" : "  残り" + secsLeft(M.deadline) + "秒");
+  if (vpi < 0) return T.name + "（" + M.H.name + "）を観戦中  -  " + who;
   return who;
 }
 function buttonsFor(p) {
   if (p.t < 0) {
     if (p.watch >= 0) {
       var W = TABLES[p.watch];
-      if ((W.state === "idle" || W.state === "vote") && nearestFreeSeat(W, null) >= 0) return [btn("sit", "chair", "KeyZ", "Sit at " + W.name)];
+      if ((W.state === "idle" || W.state === "vote") && nearestFreeSeat(W, null) >= 0) return [btn("sit", "chair", "KeyZ", W.name + " に座る")];
     }
     return [];
   }
   var T = TABLES[p.t],
     M = T.match;
-  var leave = btn("leave", "door-open", "KeyX", "Leave seat");
+  var leave = btn("leave", "door-open", "KeyX", "離席");
   if (T.state === "vote") {
-    var icons = { daifugo: "crown", oldmaid: "ghost", uno: "palette", doubt: "question" };
-    return enabledGames()
-      .map(function (k, i) {
-        return btn("v_" + k, icons[k] || "star", "Digit" + (i + 1), "Vote " + GAME_HANDLERS[k].name);
-      })
-      .concat([leave]);
+    var cur = T.votes[p.pid];
+    var nextK = nextVoteKey(cur);
+    return [btn("vote", "check-to-slot", "KeyB", cur ? "投票を切替（次: " + GAME_HANDLERS[nextK].name + "）" : "投票する（" + GAME_HANDLERS[nextK].name + "）"), leave];
   }
   if (!M || T.state !== "play") return [leave];
   var pi = playerIndex(M, p.pid);
@@ -2135,7 +2210,7 @@ function updateUi(p) {
     var mt = midText(T, p);
     if (mt !== p.midKey) {
       p.midKey = mt;
-      setOpt(p.pid, "middleTextLower", mt ? [S(mt, mt.indexOf("YOUR TURN") === 0 ? CFG.colors.gold : CFG.colors.text, true)] : "");
+      setOpt(p.pid, "middleTextLower", mt ? [S(mt, mt.indexOf("あなたの番") === 0 ? CFG.colors.gold : CFG.colors.text, true)] : "");
     }
   }
   var b = buttonsFor(p);
@@ -2161,7 +2236,7 @@ function scanPlayers() {
       p.watch = p.t;
       var T = TABLES[p.t];
       if ((T.state === "idle" || T.state === "vote") && hdist(pos, T.seats[p.s].pos) > CFG.ranges.autoLeave) {
-        msg(pid, "You walked away from " + T.name + " and left your seat.", CFG.colors.dim);
+        msg(pid, T.name + " から離れたため離席しました。", CFG.colors.dim);
         leaveSeat(pid, true);
       }
       continue;
@@ -2228,6 +2303,7 @@ function onButton(pid, id) {
     return;
   }
   if (id === "leave") return leaveSeat(pid, false);
+  if (id === "vote") return cycleVote(pid);
   if (id.indexOf("v_") === 0) return castVote(pid, id.slice(2));
   if (id === "left") return moveCursor(p, -1);
   if (id === "right") return moveCursor(p, 1);
@@ -2249,7 +2325,7 @@ function onAlt(pid, x, y, z, block, eId) {
   if (info) {
     var T = TABLES[info.t];
     if (info.type === "seat") {
-      if (p.t === T.i && p.s === info.s) return msg(pid, "You are in seat " + (info.s + 1) + ". Press X to leave.", CFG.colors.dim);
+      if (p.t === T.i && p.s === info.s) return msg(pid, "あなたは " + (info.s + 1) + " 番席にいます。X キーで離席できます。", CFG.colors.dim);
       return sit(pid, T.i, info.s);
     }
     if (info.type === "card") {
@@ -2295,10 +2371,10 @@ function onAlt(pid, x, y, z, block, eId) {
 }
 
 var HELP = [
-  "CARD LOUNGE - commands (or use the on-screen buttons):",
-  "!sit [table#]  !leave  !vote 1-4  !tables  !stats",
-  "!play 1 3 5 (hand numbers)  !pass  !draw  !doubt  !uno  !color r|b|y|g  !pick N",
-  "Arrows move, Up selects, Z plays, X pass/draw, C doubt, V uno. Right-click your cards too.",
+  "カードラウンジ - コマンド一覧（画面のボタンでも操作できます）:",
+  "!sit [卓番号] 着席  !leave 離席  !vote 1-4 投票  !tables 卓一覧  !stats 戦績",
+  "!play 1 3 5（手札の番号）  !pass  !draw  !doubt  !uno  !color r|b|y|g  !pick 番号",
+  "B 投票 / 矢印 移動 / 上 選択 / Z 出す / X パス・引く / C ダウト / V UNO。自分のカードを右クリックでも選べます。",
 ];
 function handleCommand(pid, text) {
   var parts = String(text).trim().replace(/^[!\/]/, "").split(/\s+/);
@@ -2319,7 +2395,7 @@ function handleCommand(pid, text) {
       else {
         var pos = posOf(pid);
         var ti = pos ? nearestTable(pos, CFG.ranges.sit) : -1;
-        if (ti < 0) msg(pid, "Walk closer to a table, or type !sit <table number>.", CFG.colors.warn);
+        if (ti < 0) msg(pid, "テーブルに近づくか、!sit 卓番号 と入力してください。", CFG.colors.warn);
         else sit(pid, ti);
       }
       return true;
@@ -2333,7 +2409,7 @@ function handleCommand(pid, text) {
       return true;
     case "tables":
       TABLES.forEach(function (T) {
-        msg(pid, T.i + 1 + ". " + T.name + " - " + T.state + (T.match ? " (" + T.match.H.name + ")" : "") + "  seated " + seatedHumans(T).length + "/" + T.seats.length, CFG.colors.text);
+        msg(pid, T.i + 1 + ". " + T.name + " - " + ({ idle: "空き", vote: "投票中", play: "試合中", result: "結果" }[T.state] || T.state) + (T.match ? "（" + T.match.H.name + "）" : "") + "  着席 " + seatedHumans(T).length + "/" + T.seats.length, CFG.colors.text);
       });
       return true;
     case "stats":
@@ -2343,7 +2419,7 @@ function handleCommand(pid, text) {
     case "p":
       h = curHand(p);
       if (!h) {
-        msg(pid, "You are not in a match.", CFG.colors.warn);
+        msg(pid, "試合に参加していません。", CFG.colors.warn);
         return true;
       }
       if (h.M.H.ui === "pick") {
@@ -2360,7 +2436,7 @@ function handleCommand(pid, text) {
         } else if ("rbyg".indexOf(ch) >= 0) color = ch.toUpperCase();
       });
       if (!ids.length && args.length) {
-        msg(pid, "Use the numbers shown next to your cards.", CFG.colors.warn);
+        msg(pid, "カードの横に表示されている番号で指定してください。", CFG.colors.warn);
         return true;
       }
       if (!ids.length) {
@@ -2423,7 +2499,7 @@ tick = function (ms) {
       if (T.errs > 20) {
         T.errs = 0;
         safe("abort" + i, function () {
-          abortMatch(T, "Table error - match reset.");
+          abortMatch(T, "テーブルでエラーが発生したため試合をリセットしました。");
         });
       }
     }
@@ -2450,7 +2526,7 @@ tick = function (ms) {
 onPlayerJoin = function (pid) {
   safe("join", function () {
     prec(pid);
-    msg(pid, "Welcome to the CARD LOUNGE! Walk to a table and press Z (or right-click a seat block) to sit. Type !help for commands.", CFG.colors.accent);
+    msg(pid, "カードラウンジへようこそ！ テーブルに近づいて Z キー（または席のブロックを右クリック）で着席。コマンドは !help で確認できます。", CFG.colors.accent);
   });
 };
 

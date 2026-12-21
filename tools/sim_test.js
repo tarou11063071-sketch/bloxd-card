@@ -14,6 +14,8 @@ function makeCtx() {
   const msgs = [];
   const players = new Map(); // pid -> {name, pos}
   const errors = [];
+  const blocks = new Map();
+  const GROUND = Number(process.env.GROUND || 5);
   const api = {
     attemptCreateMeshEntity(type, o, name) {
       if (meshes.size >= 400) return null;
@@ -37,13 +39,17 @@ function makeCtx() {
     setTargetedPlayerSettingForEveryone(id) { if (!meshes.has(id)) errors.push("setAll missing " + id); },
     setOtherEntitySetting(pid, id) { if (!meshes.has(id)) errors.push("setFor missing " + id); },
     getPlayerDbValue() { return null; },
+    getBlock(x, y, z) { const k = x + "," + y + "," + z; return blocks.has(k) ? blocks.get(k) : (y < GROUND ? "Grass Block" : "Air"); },
+    getBlockSolidity(x, y, z) { return api.getBlock(x, y, z) !== "Air"; },
+    setBlock(x, y, z, n) { blocks.set(x + "," + y + "," + z, n); },
+    isBlockInLoadedChunk() { return true; },
     setPlayerDbValue() {},
   };
   const ctx = { api, console: { log: (m) => logs.push(String(m)) }, Date: { now: () => T } };
   vm.createContext(ctx);
   vm.runInContext(code, ctx);
   return {
-    ctx, api, meshes, opts, logs, msgs, players, errors,
+    blocks, ctx, api, meshes, opts, logs, msgs, players, errors,
     adv(ms) { const steps = Math.round(ms / 50); for (let i = 0; i < steps; i++) { T += 50; ctx.tick(50); } },
     join(pid, name, pos) { players.set(pid, { name, pos }); ctx.onPlayerJoin(pid); },
     leave(pid) { ctx.onPlayerLeave(pid); players.delete(pid); },
@@ -73,7 +79,7 @@ function runGame(key, humans, iter) {
   }
   S.adv(3500);
   for (const pid of pids) S.ctx.onPlayerPressedButton(pid, "v_" + key);
-  S.adv(200);
+  S.adv(4500);
   const T = S.ctx.TABLES[0];
   if (T.state !== "play" || T.match.key !== key) throw new Error("did not start " + key + " state=" + T.state);
   const M = T.match;
