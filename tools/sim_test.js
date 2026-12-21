@@ -44,12 +44,21 @@ function makeCtx() {
     setBlock(x, y, z, n) { blocks.set(x + "," + y + "," + z, n); },
     isBlockInLoadedChunk() { return true; },
     setPlayerDbValue() {},
+    openShop(pid, toggle, cat) { shop.open = [pid, cat]; },
+    configureShopCategoryForPlayer(pid, cat, cfg) { if (!cfg.customTitle) errors.push("cat title"); },
+    createShopItemForPlayer(pid, cat, key, item) {
+      if (!item.image) errors.push("shop image");
+      if (/\p{Extended_Pictographic}/u.test(JSON.stringify(item))) errors.push("emoji in shop");
+      shop.items[pid + "|" + cat + "|" + key] = item;
+    },
+    sendOverShopInfo() {},
   };
+  const shop = { open: null, items: {} };
   const ctx = { api, console: { log: (m) => logs.push(String(m)) }, Date: { now: () => T } };
   vm.createContext(ctx);
   vm.runInContext(code, ctx);
   return {
-    blocks, ctx, api, meshes, opts, logs, msgs, players, errors,
+    blocks, shop, ctx, api, meshes, opts, logs, msgs, players, errors,
     adv(ms) { const steps = Math.round(ms / 50); for (let i = 0; i < steps; i++) { T += 50; ctx.tick(50); } },
     join(pid, name, pos) { players.set(pid, { name, pos }); ctx.onPlayerJoin(pid); },
     leave(pid) { ctx.onPlayerLeave(pid); players.delete(pid); },
@@ -78,7 +87,19 @@ function runGame(key, humans, iter) {
     S.ctx.onPlayerChat(pid, "!sit 1");
   }
   S.adv(3500);
-  for (const pid of pids) S.ctx.onPlayerPressedButton(pid, "v_" + key);
+  for (const pid of pids) {
+    if (iter % 2) {
+      // B キー -> メニュー -> 「投票する」
+      const b = (S.opts[pid].customButtons || []).find((x) => x.keycode === "KeyB");
+      if (!b || b.id !== "menu") throw new Error("no B menu button");
+      S.ctx.onPlayerPressedButton(pid, "menu");
+      if (!S.shop.open || S.shop.open[1] !== "vote") throw new Error("menu not opened on vote tab");
+      const it = S.shop.items[pid + "|vote|g_" + key];
+      if (!it || !it.canBuy) throw new Error("vote item not buyable");
+      S.ctx.onPlayerBoughtShopItem(pid, "vote", "g_" + key, it);
+      if (!S.shop.items[pid + "|vote|g_" + key].isSelected) throw new Error("vote not reflected in menu");
+    } else S.ctx.onPlayerPressedButton(pid, "v_" + key);
+  }
   S.adv(4500);
   const T = S.ctx.TABLES[0];
   if (T.state !== "play" || T.match.key !== key) throw new Error("did not start " + key + " state=" + T.state);

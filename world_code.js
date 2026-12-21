@@ -46,6 +46,21 @@ var CFG = {
     autoGround: true,
     felt: "Green Wool", // 卓面
     rim: "Maple Wood Planks", // 縁
+    rimAccent: "Block of Gold", // 縁の飾り（8か所）。"" で無効
+    carpet: "Red Carpet", // 卓のまわりに敷くじゅうたん（空気の所だけ）。"" で無効
+    carpetWidth: 2, // じゅうたんの幅（ブロック）
+  },
+
+  // B キーで開くメニュー（Bloxd のショップ画面を使う）
+  menu: {
+    enabled: true,
+    images: { daifugo: "Block of Gold", oldmaid: "Book", uno: "Red Concrete", doubt: "Moonstone" },
+    blurb: {
+      daifugo: ["強いカードを出して手札を早く無くす", "8切り / 革命あり / 3〜6人"],
+      oldmaid: ["となりの人からカードを引いてペアを捨てる", "最後にジョーカーを持っていたら負け / 2〜6人"],
+      uno: ["同じ色か同じ数字を出していく", "残り1枚で UNO 宣言 / 2〜6人"],
+      doubt: ["数字を宣言して裏向きで出す（うそもOK）", "うそだと思ったらダウト / 2〜6人"],
+    },
   },
 
   timing: {
@@ -432,7 +447,7 @@ initTables();
 /* ---- テーブルの設置（地面検出＋ブロック配置） ---- */
 function isTableBlock(name) {
   var B = CFG.tableBuild;
-  return name === B.felt || name === B.rim;
+  return name === B.felt || name === B.rim || name === B.rimAccent;
 }
 function buildTable(T) {
   var B = CFG.tableBuild;
@@ -462,7 +477,21 @@ function buildTable(T) {
     for (var bz = Math.floor(T.c[2] - r) - 1; bz <= Math.ceil(T.c[2] + r); bz++) {
       var d = hdist([bx + 0.5, 0, bz + 0.5], T.c);
       if (d > r) continue;
-      api.setBlock(bx, top, bz, d > r - 0.9 ? B.rim : B.felt);
+      var rimB = B.rim;
+      if (d > r - 0.9 && B.rimAccent) {
+        var ang = Math.atan2(bz + 0.5 - T.c[2], bx + 0.5 - T.c[0]) / (Math.PI / 4);
+        if (Math.abs(ang - Math.round(ang)) < 0.12) rimB = B.rimAccent;
+      }
+      api.setBlock(bx, top, bz, d > r - 0.9 ? rimB : B.felt);
+    }
+  }
+  // 卓のまわりのじゅうたん（地面の上の空気ブロックだけを置き換える）
+  var cw = B.carpet ? B.carpetWidth || 0 : 0;
+  for (var ex = Math.floor(T.c[0] - r - cw) - 1; cw && ex <= Math.ceil(T.c[0] + r + cw); ex++) {
+    for (var ez = Math.floor(T.c[2] - r - cw) - 1; ez <= Math.ceil(T.c[2] + r + cw); ez++) {
+      var de = hdist([ex + 0.5, 0, ez + 0.5], T.c);
+      if (de <= r || de > r + cw) continue;
+      if (api.getBlock(ex, top, ez) === "Air" && api.getBlockSolidity(ex, top - 1, ez)) api.setBlock(ex, top, ez, B.carpet);
     }
   }
   T.ready = true;
@@ -621,7 +650,7 @@ function startVote(T) {
       return i + 1 + " " + GAME_HANDLERS[k].name;
     })
     .join("   ");
-  tableMsg(T, "Bキーで投票（押すたびにゲームが切り替わります）: " + list, CFG.colors.accent);
+  tableMsg(T, (CFG.menu.enabled ? "B キーでメニューを開いて投票: " : "Bキーで投票（押すたびにゲームが切り替わります）: ") + list, CFG.colors.accent);
   markDirty(T);
 }
 function enabledGames() {
@@ -661,6 +690,126 @@ function castVote(pid, key) {
   tableMsg(T, p.name + " → " + GAME_HANDLERS[key].name + " に投票", CFG.colors.dim);
   markDirty(T);
 }
+/* ----- B キーのメニュー（Bloxd のショップ画面） -----
+ *   カテゴリ: vote（ゲーム投票） / stats（成績） / help（遊び方）
+ *   項目はプレイヤーごと（createShopItemForPlayer）。変化した時だけ作り直す。 */
+var MENU_CATS = [
+  ["vote", "ゲーム投票", 30],
+  ["stats", "あなたの成績", 20],
+  ["help", "遊び方", 10],
+];
+function shopCall(fn, args) {
+  if (typeof api[fn] !== "function") return false;
+  try {
+    api[fn].apply(api, args);
+    return true;
+  } catch (e) {
+    logErr("shop:" + fn, e);
+    return false;
+  }
+}
+function T2(str, color, size, bold) {
+  return S(str, color, bold, size);
+}
+function voteBar(T) {
+  var total = CFG.timing.voteSec * 1000;
+  return { type: "ProgressBar", progress: clamp((T.voteEnd - now()) / total, 0, 1), colours: [CFG.colors.gold, CFG.colors.warn], backgroundColour: "rgba(255,255,255,0.15)" };
+}
+function menuItems(pid) {
+  var C = CFG.colors,
+    MN = CFG.menu,
+    p = prec(pid);
+  var T = p.t >= 0 ? TABLES[p.t] : null;
+  var voting = T && T.state === "vote";
+  var cnt = {},
+    nv = 0;
+  if (voting) for (var v in T.votes) (cnt[T.votes[v]] = (cnt[T.votes[v]] || 0) + 1), nv++;
+  var items = [];
+  enabledGames().forEach(function (k, i) {
+    var H = GAME_HANDLERS[k],
+      mine = voting && T.votes[pid] === k,
+      bl = MN.blurb[k] || ["", ""];
+    var desc = [T2(bl[0] + "\n", C.text, "13px"), T2(bl[1] + "\n", C.dim, "12px")];
+    if (voting) desc.push(T2("現在 " + (cnt[k] || 0) + " 票 / " + seatedHumans(T).length + " 人", mine ? C.good : C.gold, "13px", true));
+    else desc.push(T2(T ? "投票の時間ではありません" : "着席すると投票できます", C.warn, "12px"));
+    items.push([
+      "vote",
+      "g_" + k,
+      {
+        image: MN.images[k] || "Book",
+        customTitle: [T2(i + 1 + ". " + H.name, mine ? C.good : C.gold, "16px", true)],
+        description: desc,
+        buyButtonText: mine ? [T2("投票中", C.good, null, true)] : voting ? "投票する" : "受付外",
+        canBuy: !!voting && !mine,
+        isSelected: mine,
+        amount: voting ? cnt[k] || 0 : 0,
+        onBoughtMessage: H.name + " に投票しました",
+        sortPriority: 100 - i,
+      },
+    ]);
+  });
+  var g = dbGet(pid, "games"),
+    w = dbGet(pid, "wins");
+  items.push([
+    "stats",
+    "total",
+    {
+      image: "Gold Coin",
+      customTitle: [T2("コイン " + dbGet(pid, "coins"), C.gold, "16px", true)],
+      description: [T2("試合数 " + g + "   勝利数 " + w + "\n", C.text, "13px"), T2("勝率 " + (g ? Math.round((w / g) * 100) : 0) + "%", C.accent, "13px", true)],
+      buyButtonText: "記録",
+      canBuy: false,
+      sortPriority: 100,
+    },
+  ]);
+  enabledGames().forEach(function (k, i) {
+    var pl = dbGet(pid, "plays_" + k),
+      wn = dbGet(pid, "wins_" + k);
+    items.push(["stats", "s_" + k, { image: MN.images[k] || "Book", customTitle: [T2(GAME_HANDLERS[k].name, C.text, "15px", true)], description: [T2(wn + " 勝 / " + pl + " 試合", pl ? C.good : C.dim, "13px")], buyButtonText: "記録", canBuy: false, sortPriority: 90 - i }]);
+  });
+  [
+    ["着席 / 離席", "Z キーで近くの席に座る。X キーで離席。", "Maple Wood Planks"],
+    ["投票", "B キーでこのメニューを開き、遊びたいゲームの「投票する」を押す。" + CFG.timing.voteSec + "秒で締め切り。", "Book"],
+    ["カードを出す", "左右キーで選ぶ。上キーで複数選択。右クリックでも選べる。", "Red Concrete"],
+    ["時間切れ", "持ち時間を過ぎると自動で行動します。3回続くと放置あつかい。", "Moonstone"],
+  ].forEach(function (h, i) {
+    items.push(["help", "h" + i, { image: h[2], customTitle: [T2(h[0], C.accent, "15px", true)], description: [T2(h[1], C.text, "13px")], buyButtonText: "OK", canBuy: false, sortPriority: 50 - i }]);
+  });
+  return items;
+}
+function refreshMenu(pid, force) {
+  if (!CFG.menu.enabled) return;
+  var p = prec(pid);
+  var items = menuItems(pid);
+  var key = JSON.stringify(items);
+  if (!force && key === p.menuKey) return;
+  p.menuKey = key;
+  if (!p.menuCats) {
+    p.menuCats = true;
+    MENU_CATS.forEach(function (c) {
+      shopCall("configureShopCategoryForPlayer", [pid, c[0], { customTitle: c[1], sortPriority: c[2] }]);
+    });
+  }
+  items.forEach(function (it) {
+    shopCall("createShopItemForPlayer", [pid, it[0], it[1], it[2]]);
+  });
+}
+function openMenu(pid) {
+  var p = prec(pid);
+  if (!CFG.menu.enabled || typeof api.openShop !== "function") return cycleVote(pid); // ショップが使えない時は従来の切替投票
+  refreshMenu(pid, true);
+  var T = p.t >= 0 ? TABLES[p.t] : null;
+  shopCall("openShop", [pid, true, T && T.state === "vote" ? "vote" : "stats"]);
+  sound(pid, "uiClick", 0.4, 1);
+}
+function onShopBuy(pid, cat, item) {
+  if (cat !== "vote" || String(item).indexOf("g_") !== 0) return;
+  castVote(pid, String(item).slice(2));
+  var p = prec(pid);
+  if (p.t >= 0 && TABLES[p.t].votes[pid]) shopCall("sendOverShopInfo", [pid, [T2(GAME_HANDLERS[TABLES[p.t].votes[pid]].name + " に投票しました", CFG.colors.good, "16px", true)]]);
+  refreshMenu(pid);
+}
+
 function resolveVote(T) {
   var counts = {},
     best = 0,
@@ -2487,7 +2636,7 @@ function handHud(p, pl, M) {
 function buildHud(T, p) {
   var C = CFG.colors;
   var M = T.match;
-  var out = [S(T.name, C.accent, true, "16px")];
+  var out = [S("■ ", C.gold, true, "16px"), S(T.name, C.accent, true, "16px")];
   if (T.state === "idle") {
     out.push(S("  |  空き\n", C.dim));
     out.push(S("席のブロックを右クリック、または Z キーで着席\n", C.text));
@@ -2495,13 +2644,15 @@ function buildHud(T, p) {
   }
   if (T.state === "vote") {
     out.push(S("  |  投票中  残り" + secsLeft(T.voteEnd) + "秒\n", C.gold, true));
+    out.push(voteBar(T));
+    out.push(S("\n"));
     var cnt = {};
     for (var v in T.votes) cnt[T.votes[v]] = (cnt[T.votes[v]] || 0) + 1;
     enabledGames().forEach(function (k, i) {
       var mine = T.votes[p.pid] === k;
       out.push(S((mine ? "> " : "  ") + GAME_HANDLERS[k].name + "   " + (cnt[k] || 0) + "票\n", mine ? C.good : C.text, mine));
     });
-    out.push(S("B キーを押すたびに投票先が切り替わります\n", C.accent));
+    out.push(S(CFG.menu.enabled ? "B キーで投票メニューを開く\n" : "B キーを押すたびに投票先が切り替わります\n", C.accent));
     out.push(S("参加者: " + seatedHumans(T).map(function (id) { return prec(id).name; }).join(", ") + "\n", C.dim));
     return out;
   }
@@ -2523,16 +2674,20 @@ function buildHud(T, p) {
     if (pl.auto) out.push(S("（放置）", C.warn));
     out.push(S("\n"));
   });
+  out.push(S("──────────────\n", "rgba(255,255,255,0.3)"));
   out = out.concat(M.H.info(M, vpi));
   M.log.forEach(function (l) {
     out.push(S(l + "\n", C.dim, false, "12px"));
   });
-  if (vpi >= 0 && !M.players[vpi].out) out = out.concat(handHud(p, M.players[vpi], M));
+  if (vpi >= 0 && !M.players[vpi].out) {
+    out.push(S("──────────────\n", "rgba(255,255,255,0.3)"));
+    out = out.concat(handHud(p, M.players[vpi], M));
+  }
   return out;
 }
 function midText(T, p) {
   var M = T.match;
-  if (T.state === "vote") return p.t === T.i ? (T.votes[p.pid] ? "投票中: " + GAME_HANDLERS[T.votes[p.pid]].name + "（B で切替）  残り" + secsLeft(T.voteEnd) + "秒" : "B キーで投票（押すたびに切替）  残り" + secsLeft(T.voteEnd) + "秒") : "";
+  if (T.state === "vote") return p.t === T.i ? (T.votes[p.pid] ? "投票中: " + GAME_HANDLERS[T.votes[p.pid]].name + "（B で変更）  残り" + secsLeft(T.voteEnd) + "秒" : "B キーで投票メニュー  残り" + secsLeft(T.voteEnd) + "秒") : "";
   if (!M || T.state !== "play") return "";
   var vpi = playerIndex(M, p.pid);
   var cur = M.turn >= 0 ? M.players[M.turn] : null;
@@ -2557,6 +2712,7 @@ function buttonsFor(p) {
   if (T.state === "vote") {
     var cur = T.votes[p.pid];
     var nextK = nextVoteKey(cur);
+    if (CFG.menu.enabled) return [btn("menu", "check-to-slot", "KeyB", cur ? "投票メニュー（" + GAME_HANDLERS[cur].name + " に投票中）" : "投票メニューを開く"), leave];
     return [btn("vote", "check-to-slot", "KeyB", cur ? "投票を切替（次: " + GAME_HANDLERS[nextK].name + "）" : "投票する（" + GAME_HANDLERS[nextK].name + "）"), leave];
   }
   if (!M || T.state !== "play") return [leave];
@@ -2574,6 +2730,7 @@ function updateUi(p) {
     if (hk !== p.hudKey) {
       p.hudKey = hk;
       setOpt(p.pid, "RightInfoText", buildHud(T, p));
+      if (p.menuKey) refreshMenu(p.pid);
     }
     var mt = midText(T, p);
     if (mt !== p.midKey) {
@@ -2672,6 +2829,7 @@ function onButton(pid, id) {
   }
   if (id === "leave") return leaveSeat(pid, false);
   if (id === "vote") return cycleVote(pid);
+  if (id === "menu") return openMenu(pid);
   if (id.indexOf("v_") === 0) return castVote(pid, id.slice(2));
   if (id === "left") return moveCursor(p, -1);
   if (id === "right") return moveCursor(p, 1);
@@ -2913,6 +3071,12 @@ onPlayerLeave = function (pid) {
 onPlayerPressedButton = function (pid, buttonId) {
   safe("button", function () {
     onButton(pid, buttonId);
+  });
+};
+
+onPlayerBoughtShopItem = function (pid, categoryKey, itemKey) {
+  safe("shop", function () {
+    onShopBuy(pid, categoryKey, itemKey);
   });
 };
 
