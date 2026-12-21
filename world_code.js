@@ -101,6 +101,7 @@ var CFG = {
   bots: {
     enabled: true,
     fillTo: 3, // 人間がこの人数未満なら CPU で埋める（各ゲームの minPlayers が下限）
+    ruleAware: true, // 大富豪の CPU がローカルルールの効果を考えて打つ
     thinkMs: [700, 1600], // CPU の思考時間（ランダム）
     names: ["CPU太郎", "CPU花子", "CPU次郎", "CPU桜", "CPU健太", "CPU美咲"],
   },
@@ -1681,6 +1682,20 @@ function dfgMoves(M, pi) {
           run.push(cs[k2]);
           if (run.length >= 3) out.push(run.slice());
         }
+        // ジョーカーで1か所の穴を埋めた階段（例: 4 _ 6 + ジョーカー）
+        if (jokers.length) {
+          var jr = [cs[i]],
+            used = false;
+          for (var k3 = i + 1; k3 < cs.length; k3++) {
+            var gap = dfgStr(cs[k3]) - dfgStr(jr[jr.length - 1]);
+            if (gap === 1) jr.push(cs[k3]);
+            else if (gap === 2 && !used) {
+              used = true;
+              jr.push(jokers[0], cs[k3]);
+            } else break;
+            if (used && jr.length >= 3) out.push(jr.slice());
+          }
+        }
       }
     });
   }
@@ -1777,8 +1792,8 @@ function dfgBotMove(M, pi) {
     if (g.sevenPass && !combo.seq && combo.r === 7 && left > 0) sc += 5 * Math.min(cards.length, left);
     if (g.tenDiscard && !combo.seq && combo.r === 10 && left > 0) sc += 5 * Math.min(cards.length, left);
     if (combo.seq) sc += 6;
-    // 反則上がりの準備: 最後に禁止カードだけが残るのは避ける
-    if (g.foulFinish && rest.length && rest.length <= 2 && dfgFoul(M, rest)) sc -= 30;
+    if (CFG.bots.ruleAware) sc += dfgRuleBonus(M, pi, cards, combo, rest, restGroups, f, danger);
+    else if (g.foulFinish && rest.length && rest.length <= 2 && dfgFoul(M, rest)) sc -= 30;
     // 返しやすい場では最小限の強さで返す
     if (f) sc -= Math.max(0, avg - dfgIdx(M, f.cards.filter(function (c) { return !isJoker(c); })[0] || f.cards[0])) * 0.4;
     if (sc > bestScore) {
@@ -1793,6 +1808,87 @@ function dfgBotMove(M, pi) {
     if (bestScore < passScore) return null;
   }
   return best;
+}
+/* ローカルルールごとの損得（CPU 用）。cards を出したときの追加点 */
+function dfgRuleBonus(M, pi, cards, combo, rest, restGroups, f, danger) {
+  var g = M.opt,
+    sc = 0,
+    n = M.players.length;
+  var rk = combo.seq ? 0 : combo.r || 0;
+  var leftN = rest.length;
+  var un = dfgUnseen(M, pi);
+  var weakCount = function (hand, rev) {
+    // rev=true のとき、強さが逆になった後の弱いカード数
+    var w = 0;
+    hand.forEach(function (c) {
+      if (isJoker(c)) return;
+      var i = dfgIdx(M, c);
+      if (rev) i = 12 - i;
+      if (i <= 4) w++;
+    });
+    return w;
+  };
+  // 次の番の人・その次の人
+  var nextP = nextActive(M, pi, M.dir);
+  var nextN = nextP >= 0 && nextP !== pi ? M.players[nextP].hand.length : 99;
+  // 11バック: J を出すと場が流れるまで逆転。自分の残りが逆転後に強くなるなら得
+  if (g.jBack && rk === 11 && leftN) {
+    var before = weakCount(rest, false),
+      after = weakCount(rest, true);
+    sc += (before - after) * 3;
+  }
+  // スペ3返し: ジョーカー単体を3♠で返すと親が取れる。それ以外で3♠を使うのは、相手にジョーカーが残っている間はもったいない
+  var hasS3 = cards.some(function (c) {
+    return c.s === "S" && c.r === 3;
+  });
+  if (g.spade3 && hasS3) {
+    if (f && f.str === 99 && f.n === 1) sc += 30 + (restGroups <= 2 ? 30 : 0);
+    else if (un.jk > 0 && leftN > 2) sc -= 10;
+  }
+  // ジョーカー単体は、相手に3♠が残っているとスペ3返しされる
+  if (g.spade3 && combo.str === 99 && combo.n === 1 && un[3] > 0 && !rest.some(function (c) { return c.s === "S" && c.r === 3; })) sc -= 6;
+  // 砂嵐: 3 の3枚で3枚出しの場に勝って親を取る
+  if (g.sandstorm && rk === 3 && combo.n === 3 && !cards.some(isJoker)) {
+    if (f && f.n === 3 && !f.seq) sc += 30;
+    else if (!f) sc -= 8; // 親のときに使うのはもったいない（最弱の3枚になる）
+  }
+  // 5飛ばし: 次の人が上がりそうなら飛ばせると得
+  if (g.fiveSkip && rk === 5 && leftN) sc += nextN <= 2 ? 15 : 3 * cards.length;
+  // 9リバース: 向きを変えると、上がりそうな人に回らないなら得
+  if (g.nineReverse && rk === 9 && leftN) {
+    var prevP = nextActive(M, pi, -M.dir);
+    var prevN = prevP >= 0 && prevP !== pi ? M.players[prevP].hand.length : 99;
+    if (nextN <= 2 && prevN > nextN) sc += 15;
+    else if (prevN <= 2 && nextN > prevN) sc -= 15;
+  }
+  // 7渡し / 10捨て: 弱いカード（自動で弱い順に選ばれる）を手放せる
+  if ((g.sevenPass && rk === 7) || (g.tenDiscard && rk === 10)) {
+    var gone = dfgWeakest(M, rest, cards.length);
+    // 本当に弱いカード（3〜5 くらい）を手放せるときだけ得。そうでなければ 7 / 10 は返し札として残す
+    gone.forEach(function (c) {
+      sc += Math.max(0, 4 - dfgIdx(M, c)) * 1.5 - 1;
+    });
+    // 7渡し: 上がりそうな次の人にカードを押し付けて止める
+    if (rk === 7 && g.sevenPass && nextN <= 2) sc += 12;
+  }
+  // 縛り: 同じマークを続けて縛ると、自分がそのマークを多く持っていれば得
+  if (g.shibari && f && !M.d.lock && !combo.seq) {
+    var su = dfgSuits(cards);
+    if (su && su.length === cards.length && su === dfgSuits(f.cards)) {
+      var follow = rest.filter(function (c) {
+        return su.indexOf(c.s) >= 0 && (dfgRev(M) ? dfgStr(c) < combo.str : dfgStr(c) > combo.str);
+      }).length;
+      sc += 4 + follow * 2;
+    }
+  }
+  // 反則上がり: 最後に残すと上がれないカードは、親のうちに処理しておく
+  if (g.foulFinish) {
+    var bad = rest.filter(function (c) {
+      return dfgFoul(M, [c]);
+    }).length;
+    if (leftN && bad === leftN) sc -= 25 + bad * 5; // 残りが禁止カードだけになる
+  }
+  return sc;
 }
 // 手札から弱い順に n 枚
 function dfgWeakest(M, hand, n) {
