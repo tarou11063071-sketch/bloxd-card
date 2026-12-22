@@ -463,6 +463,64 @@ for (const g of ["othello", "shogi"].filter(want)) {
   console.log("board " + g, "OK x" + n);
 }
 
+// CPU の思考: 旧来の 1 手読み（G.cpu）に勝つ、詰みを見つけたら必ず勝ち切る、戦法を使い分ける、1 tick の量と時間を守る
+function runBrain() {
+  const S = makeCtx(); S.adv(4000);
+  const X = S.ctx.BG._test, out = [];
+  const full = (G, T, st) => { const b = G.think(T, st, G.turn(st)); while (!b.done) b.run(() => false); return b.move(); };
+  // side0 / side1 = 手を返す関数。返り値は { winner, plies, st }
+  const play = (G, fs, each) => {
+    const st = G.init(); let r = null, n = 0;
+    while (!r) {
+      const s = G.turn(st), mv = fs[s](st);
+      if (mv === null || mv === undefined) throw new Error(G.id + " cpu returned no move");
+      if (G.id === "shogi" && !X.legal(st, s, mv)) throw new Error("illegal shogi move " + JSON.stringify(mv));
+      if (G.id === "othello" && G.apply(JSON.parse(JSON.stringify(st)), mv).err) throw new Error("illegal othello move " + mv);
+      G.apply(st, mv); n++; if (each) each(st, s, n); r = G.result(st);
+    }
+    return { winner: r.winner, plies: n, st: st, text: r.text };
+  };
+  X.cfg.think.othelloNodes = 3000; X.cfg.think.shogiNodes = 4000;
+  [["othello", 6], ["shogi", 4]].forEach(([id, games]) => {
+    const G = X.games[id]; let win = 0;
+    for (let g = 0; g < games; g++) { const T = {}, me = g % 2, fs = []; fs[me] = (st) => full(G, T, st); fs[1 - me] = (st) => G.cpu(st, 1 - me); if (play(G, fs).winner === me) win++; }
+    if (win < games - 1) throw new Error(id + " cpu too weak: " + win + "/" + games);
+    out.push(id + " " + win + "/" + games + " wins");
+  });
+  // CPU 同士: 「詰みを発見」と言ったら 8 手以内に勝つ
+  const G = X.games.shogi; let mates = 0;
+  for (let g = 0; g < 3; g++) {
+    const T = {}; let found = null;
+    const r = play(G, [(st) => full(G, T, st), (st) => full(G, T, st)], (st, s, n) => { if (!found && T.plans[s].mode === "詰みを発見") found = [s, n]; });
+    if (found) { mates++; if (r.winner !== found[0] || r.plies - found[1] > 8) throw new Error("mate not finished: " + r.text + " " + (r.plies - found[1])); }
+  }
+  if (!mates) throw new Error("no mate found in self play");
+  // 頭金の 1 手詰め
+  const st1 = G.init(); st1.b = st1.b.map(() => null); st1.b[8] = { s: 1, k: "K" }; st1.b[26] = { s: 0, k: "P" }; st1.b[76] = { s: 0, k: "K" }; st1.hand[0].G = 1;
+  const m1 = full(G, {}, st1); if (m1.drop !== "G" || m1.to !== 17) throw new Error("missed mate in 1: " + JSON.stringify(m1));
+  // 戦法: いろいろ選ぶ。相手が振り飛車なら、それ用の戦法に変える
+  const names = {}; X.cfg.think.shogiNodes = 50;
+  for (let i = 0; i < 40; i++) { const T = {}; full(G, T, G.init()); names[X.plans[T.plans[0].k].name] = 1; }
+  if (Object.keys(names).length < 5) throw new Error("few plans " + Object.keys(names));
+  for (let i = 0; i < 20; i++) { const T = {}, st = G.init(); full(G, T, st); st.b[13] = st.b[10]; st.b[10] = null; full(G, T, st); if (X.plans[T.plans[0].k].vs.indexOf("f") < 0) throw new Error("plan not switched"); }
+  // 卓の上で: 1 tick の局面数の上限、時間の上限、途中で止められたときの立て直し
+  X.cfg.think.shogiNodes = 1e7; X.cfg.think.maxMs = 2000;
+  const T = X.TABLES[0]; S.join("p0", "Human0", [T.ox + 4.5, T.oy + 1, T.oz - 2.5]); S.ctx.onPlayerChat("p0", "!bgsit 1"); S.ctx.onPlayerPressedButton("p0", "bg_pick_shogi_cpu"); S.adv(500);
+  if (T.phase !== "play") { S.ctx.onPlayerPressedButton("p0", S.opts.p0.customButtons.find((b) => b.keycode === "Digit2").id); S.adv(500); }
+  if (T.phase !== "play") throw new Error("brain: not started");
+  T.seats[0] = { cpu: true, name: "CPU" };
+  const until = (n) => { const p0 = T.st.ply; let k = 0; while (T.st.ply === p0 && k++ < n) S.adv(50); if (T.st.ply === p0) throw new Error("cpu did not move in " + n + " ticks"); return k; };
+  until(60); const k1 = until(60);
+  let most = 0; for (let i = 0; i < 30; i++) { const a = T.brain && T.brain.b && T.brain.b.nodes, w = T.turnNo; S.adv(50); if (a && w === T.turnNo && T.brain && T.brain.b) most = Math.max(most, T.brain.b.nodes - a); }
+  if (most > X.cfg.think.nodesPerTick) throw new Error("too many nodes in a tick: " + most);
+  until(60); S.adv(400); T.brain.busy = true; until(60); until(60); // 途中で止められても指し続ける
+  S.api.isNearInterrupt = () => true; until(60); until(60);
+  if (JSON.stringify(S.opts.p0.RightInfoText).indexOf("戦法") < 0) { S.adv(1200); if (JSON.stringify(S.opts.p0.RightInfoText).indexOf("戦法") < 0) throw new Error("plan not shown"); }
+  if (S.errors.length || S.logs.length) throw new Error("brain errors: " + S.errors.concat(S.logs).slice(0, 3).join("\n"));
+  console.log("brain OK: " + out.join(", ") + ", mates " + mates + "/3, plans " + Object.keys(names).length + ", ticks per move " + k1 + ", max nodes per tick " + most);
+}
+if (want("brain")) runBrain();
+
 // モノポリー: 盤の上の 3D ボタン・土地・サイコロ・山札を、メッシュか視線でクリックして遊ぶ
 function monoTools(S, M, pid) {
   const cam = () => S.opts[pid].gameCamera.position;

@@ -4737,6 +4737,9 @@ var CFG = {
   maxTimeouts: 2,
   waitCpuMs: 15000,
   cpuDelayMs: 1500,      // CPU が指すまでの間（短いと相手の番だったことが分からない）
+  // CPU の強さ（先読み）。nodes = 1 手で読む局面の数の上限（大きいほど強く、考える時間が長い）
+  //   msPerTick / nodesPerTick = 1 tick（0.05 秒）に使う量の上限（全部の卓の合計）。重いときは下げる。maxMs まで考えたら、そこまでの一番良い手を指す
+  think: { othelloNodes: 12000, shogiNodes: 16000, msPerTick: 8, nodesPerTick: 1500, maxMs: 6000 },
   turnGuardMs: 350,      // 相手が指した直後は、この間クリックを受け付けない（相手の番に押したクリックが次の手にならないように）
   confirmMs: 4000,       // 対局中の投了・退席は、この時間内にもう一度押すと決まる
   promoteAskMs: 12000,
@@ -5307,6 +5310,637 @@ var SHOGI = {
 var BOARD_GAMES = { othello: OTHELLO, shogi: SHOGI };
 
 // ---------------------------------------------------------------------
+// 4.5 CPU の思考（オセロ・将棋共通の先読み + それぞれの局面の評価）
+//   反復深化（1 手読み、2 手読み…と深くする）のアルファベータ探索。1 回の処理で終わらせず、毎 tick 少しずつ進めて途中から再開する。
+//   強さは CFG.think で変えられる（nodes を増やすほど深く読む）
+// ---------------------------------------------------------------------
+var AI_INF = 1e6, AI_MATE = 1e5;
+// g: ゲームごとの部品 { check, eval, leaf, gen, make, unmake, none, key, nullOn, nullOff }
+// o: { root: 最初の手の一覧, bonus: { 手: 点 }, nodes: 読む局面の数, depth: 深さの上限, sel: 読む手を絞る, win: [下限, 上限], step: 深さの増え方 }
+function aiSearch(g, o) {
+  var F = [], p = 0, R = 0, i, tt = g.tt, HS = g.hist, KL = g.kill, bonus = o.bonus || {};
+  for (i = 0; i < 80; i++) F.push({ d: 0, a: 0, b: 0, a0: 0, best: 0, bm: 0, mv: [], sc: [], i: 0, st: 0, chk: false, cnt: 0, m: 0, q: false, r: 0, full: true, e: 0, nul: false, k1: 0, k2: 0 });
+  var S = { nodes: 0, depth: 0, best: o.root[0] || 0, score: 0, done: !o.root.length, list: o.root.map(function (m) { return [m, 0]; }), step: step, stop: stop };
+  g.gen_ = (g.gen_ || 0) + 1;
+  function iter(d) {
+    var f = F[0]; p = 0;
+    f.d = d; f.a = f.a0 = o.win ? o.win[0] : -AI_INF; f.b = o.win ? o.win[1] : AI_INF; f.best = -AI_INF; f.bm = 0; f.cnt = 0; f.i = 0; f.st = 1; f.chk = g.check(); f.nul = false; f.e = 0;
+    f.mv.length = f.sc.length = 0;
+    for (var k = 0; k < S.list.length; k++) { f.mv.push(S.list[k][0]); f.sc.push(1e7 - k); S.list[k][1] = -AI_INF; }
+  }
+  function push(d, a, b, nul) { var f = F[++p]; f.d = d; f.a = f.a0 = a; f.b = b; f.st = 0; f.nul = nul; }
+  function ret(v) { // この局面の点が決まった: 記録して 1 つ上に戻る
+    var f = F[p];
+    R = v;
+    if (p === 0) {
+      S.depth = f.d; S.score = v;
+      if (f.bm) S.best = f.bm;
+      S.list.sort(function (x, y) { return (y[0] === S.best) - (x[0] === S.best) || y[1] - x[1]; });
+      if (Math.abs(v) > AI_MATE - 300 || f.d >= (o.depth || 30) || S.nodes > o.nodes * 0.55 || S.list.length === 1 && !o.win) S.done = true;
+      else iter(f.d + (o.step || 1));
+      return;
+    }
+    if (f.k1 !== undefined && f.d > 0) {
+      var h = f.k1 & tt.mask;
+      if (tt.g[h] !== g.gen_ || tt.d[h] <= f.d) { tt.k[h] = f.k1; tt.k2[h] = f.k2; tt.d[h] = f.d; tt.v[h] = v; tt.m[h] = f.bm; tt.f[h] = v >= f.b ? 1 : v > f.a0 ? 0 : 2; tt.g[h] = g.gen_; }
+    }
+    p--;
+  }
+  // 途中でやめる: 盤を考え始める前の形に戻す
+  function stop() {
+    for (; p >= 0; p--) { if (F[p].st === 3) g.unmake(F[p].m); else if (F[p].st === 2) g.nullOff(); F[p].st = 1; }
+    p = 0;
+    S.done = true;
+  }
+  function begin(f) { f.mv.length = f.sc.length = 0; f.i = 0; f.cnt = 0; f.best = -AI_INF; f.bm = 0; f.st = 1; g.gen(f, p); }
+  function step() {
+    var f = F[p], m, v, k, j, h, bn;
+    if (f.st === 0) {
+      S.nodes++;
+      f.chk = g.check();
+      if (f.chk && o.ext !== 0 && p < F[0].d * 2 + 2) f.d++; // 王手には 1 手深く読む
+      g.key(f);
+      h = f.k1 & tt.mask; f.ttm = 0;
+      if (tt.k[h] === f.k1 && tt.k2[h] === f.k2) {
+        f.ttm = tt.m[h];
+        if (tt.g[h] === g.gen_ && tt.d[h] >= f.d && f.d > 0) { v = tt.v[h]; k = tt.f[h]; if (k === 0 || (k === 1 && v >= f.b) || (k === 2 && v <= f.a)) { R = v; p--; return; } }
+      }
+      if (f.d <= 0 || p > 60) { f.d = 0; R = g.leaf(f.a, f.b, p); p--; return; }
+      if (o.sel && !f.chk) {
+        f.e = g.eval();
+        if (f.d >= 2 && !f.nul && f.e >= f.b && f.b < AI_MATE - 300) { f.st = 2; g.nullOn(); push(f.d - 3, -f.b, -f.b + 1, true); return; }
+      }
+      begin(f); return;
+    }
+    if (f.st === 2) { g.nullOff(); if (-R >= f.b) { f.bm = 0; ret(f.b); return; } begin(f); return; }
+    if (f.st === 1) {
+      if (f.i >= f.mv.length) { ret(f.cnt ? f.best : g.none(p)); return; }
+      for (k = f.i, j = k + 1; j < f.mv.length; j++) if (f.sc[j] > f.sc[k]) k = j;
+      m = f.mv[k]; v = f.sc[k]; f.mv[k] = f.mv[f.i]; f.sc[k] = f.sc[f.i]; f.mv[f.i] = m; f.sc[f.i] = v; f.i++;
+      f.q = v < 85e4;
+      // 残りは静かな手だけ: 浅い所では、見込みのある手だけ読む
+      if (o.sel && p && f.q && !f.chk && f.cnt && f.best > -AI_MATE + 300 && (f.cnt >= (f.d <= 1 ? 6 : f.d === 2 ? 12 : f.d === 3 ? 24 : 60) || (f.d <= 2 && f.e + 130 * f.d <= f.a))) { ret(f.best); return; }
+      if (!g.make(m)) return;
+      f.m = m; f.cnt++; f.st = 3;
+      f.r = o.sel && f.q && !f.chk && f.d >= 2 && f.cnt > 3 ? (f.cnt > 24 && f.d > 3 ? 3 : f.cnt > 9 && f.d > 2 ? 2 : 1) : 0;
+      if (!p && o.sel && f.d >= 3 && f.cnt > 10 && !f.chk) f.r = 1;
+      f.full = f.cnt === 1;
+      bn = p ? 0 : bonus[m] || 0;
+      if (f.full) push(f.d - 1, -(f.b - bn), -(f.a - bn), false); else push(f.d - 1 - f.r, -(f.a - bn) - 1, -(f.a - bn), false);
+      return;
+    }
+    // f.st === 3: 1 手先の点が戻ってきた
+    m = f.m; bn = p ? 0 : bonus[m] || 0; v = -R + bn;
+    if (v > f.a && f.r > 0) { f.r = 0; push(f.d - 1, -(f.a - bn) - 1, -(f.a - bn), false); return; }
+    if (v > f.a && v < f.b && !f.full) { f.full = true; push(f.d - 1, -(f.b - bn), -(f.a - bn), false); return; }
+    g.unmake(m); f.st = 1;
+    if (!p) for (k = 0; k < S.list.length; k++) if (S.list[k][0] === m) S.list[k][1] = v;
+    if (v > f.best) { f.best = v; f.bm = m; if (!p) { S.best = m; S.live = v; } }
+    if (v > f.a) f.a = v;
+    if (v >= f.b) {
+      if (f.q || f.sc[f.i - 1] < 9e5) { if (KL[p * 2] !== m) { KL[p * 2 + 1] = KL[p * 2]; KL[p * 2] = m; } k = g.hi(m); HS[k] = Math.min(4e5, (HS[k] || 0) + f.d * f.d * 40); }
+      ret(f.best);
+    }
+  }
+  if (!S.done) iter(o.start || 1);
+  return S;
+}
+function aiTable(bits) { var n = 1 << bits; return { mask: n - 1, k: new Int32Array(n), k2: new Int32Array(n), d: new Int8Array(n), v: new Int32Array(n), m: new Int32Array(n), f: new Int8Array(n), g: new Int32Array(n) }; }
+function aiRand() { return (Math.random() * 4294967296) | 0; }
+
+// ---- オセロ ----
+//   考えること: 角、角の隣の危ないマス、置ける場所の多さ、相手に囲まれた石の少なさ、取り返されない石。終盤は最後まで読み切る
+var OT_D = [-11, -10, -9, -1, 1, 9, 10, 11], OT_SQ = [], OT_W = [], OT_Z = null;
+(function () {
+  var W = [[90, -30, 12, 8], [-30, -60, -4, -3], [12, -4, 4, 2], [8, -3, 2, 1]];
+  for (var i = 0; i < 100; i++) OT_W.push(0);
+  for (var r = 0; r < 8; r++) for (var c = 0; c < 8; c++) { OT_SQ.push((r + 1) * 10 + c + 1); OT_W[(r + 1) * 10 + c + 1] = W[r > 3 ? 7 - r : r][c > 3 ? 7 - c : c]; }
+})();
+function otEngine() {
+  var b = new Int8Array(100), me = 1, k1 = 0, k2 = 0, empt = 0, fl = [], ST = [], i;
+  if (!OT_Z) { OT_Z = []; for (i = 0; i < 602; i++) OT_Z.push(aiRand()); }
+  function flips(q, s, act) {
+    var o = 3 - s, n = 0;
+    for (var d = 0; d < 8; d++) {
+      var D = OT_D[d], x = q + D;
+      if (b[x] !== o) continue;
+      do x += D; while (b[x] === o);
+      if (b[x] !== s) continue;
+      if (!act) return 1;
+      for (x -= D; x !== q; x -= D) { b[x] = s; fl.push(x); k1 ^= OT_Z[x] ^ OT_Z[100 + x]; k2 ^= OT_Z[200 + x] ^ OT_Z[300 + x]; n++; }
+    }
+    return n;
+  }
+  function moves(s) { var n = 0; for (var j = 0; j < 64; j++) if (b[OT_SQ[j]] === 0 && flips(OT_SQ[j], s, false)) n++; return n; }
+  function final() { var n = 0; for (var j = 0; j < 64; j++) { var v = b[OT_SQ[j]]; if (v) n += v === me ? 1 : -1; } return n === 0 ? 0 : n > 0 ? 50000 + n * 100 : -50000 + n * 100; }
+  var EDGE = [[11, 1, 10], [18, -1, 10], [81, 1, -10], [88, -1, -10]];
+  function value() {
+    var op = 3 - me, s = 0, mm = 0, om = 0, fm = 0, fo = 0, j, d, x, y, v, e, k, a, o, D;
+    for (j = 0; j < 64; j++) {
+      x = OT_SQ[j]; v = b[x];
+      if (v) { s += v === me ? OT_W[x] : -OT_W[x]; continue; }
+      // 空きマスを 1 回見るだけで、両方の「置けるか」と「囲んでいる石」を数える
+      a = o = 0;
+      for (d = 0; d < 8; d++) {
+        D = OT_D[d]; v = b[y = x + D];
+        if (v !== 1 && v !== 2) continue;
+        if (v === me) { fm++; if (o) continue; } else { fo++; if (a) continue; }
+        do y += D; while (b[y] === v);
+        if (b[y] === 3 - v) { if (v === me) o = 1; else a = 1; }
+      }
+      mm += a; om += o;
+    }
+    if (!mm && !om) return final();
+    for (j = 0; j < 4; j++) {
+      e = EDGE[j]; v = b[e[0]];
+      if (!v) continue;
+      k = v === me ? 1 : -1;
+      s += k * 150;
+      // 角を取ったあとは、隣のマスはもう危なくない。角から続く自分の石は取り返されない
+      if (b[e[0] + e[1]] === v) s += 30 * k; else if (b[e[0] + e[1]]) s -= 30 * k;
+      if (b[e[0] + e[2]] === v) s += 30 * k; else if (b[e[0] + e[2]]) s -= 30 * k;
+      if (b[e[0] + e[1] + e[2]] === v) s += 60 * k; else if (b[e[0] + e[1] + e[2]]) s -= 60 * k;
+      for (x = e[0] + e[1], d = 0; d < 6 && b[x] === v; d++, x += e[1]) s += 22 * k;
+      for (x = e[0] + e[2], d = 0; d < 6 && b[x] === v; d++, x += e[2]) s += 22 * k;
+    }
+    s += Math.round((mm - om) * 100 / (mm + om + 2) * (empt > 20 ? 1.6 : 1.2)) - (fm - fo) * 3;
+    if (!mm) s -= 60; if (!om) s += 60;
+    return s;
+  }
+  var g = {
+    tt: aiTable(14), hist: [], kill: [],
+    load: function (st) {
+      b.fill(3); k1 = k2 = 0; empt = 0; fl.length = ST.length = 0; g.hist = []; g.kill = [];
+      for (var j = 0; j < 64; j++) { var x = OT_SQ[j], v = st.b[j]; b[x] = v; if (!v) empt++; else { k1 ^= OT_Z[(v - 1) * 100 + x]; k2 ^= OT_Z[200 + (v - 1) * 100 + x]; } }
+      me = st.turn + 1;
+    },
+    check: function () { return false; },
+    key: function (f) { f.k1 = me === 1 ? k1 : k1 ^ OT_Z[600]; f.k2 = k2 ^ me; },
+    hi: function (m) { return me * 128 + m; },
+    eval: value, leaf: value,
+    none: final,
+    gen: function (f, p) {
+      for (var j = 0; j < 64; j++) {
+        var x = OT_SQ[j];
+        if (b[x] !== 0 || !flips(x, me, false)) continue;
+        f.mv.push(x);
+        f.sc.push(x === f.ttm ? 1e7 : OT_W[x] === 90 ? 95e4 : (x === g.kill[p * 2] || x === g.kill[p * 2 + 1] ? 5e5 : 0) + OT_W[x] * 1000 + (g.hist[me * 128 + x] || 0));
+      }
+      if (!f.mv.length && moves(3 - me)) { f.mv.push(99); f.sc.push(0); }
+    },
+    make: function (m) {
+      ST.push(fl.length, k1, k2);
+      if (m !== 99) { flips(m, me, true); b[m] = me; empt--; k1 ^= OT_Z[(me - 1) * 100 + m]; k2 ^= OT_Z[200 + (me - 1) * 100 + m]; }
+      me = 3 - me;
+      return true;
+    },
+    unmake: function (m) {
+      me = 3 - me; k2 = ST.pop(); k1 = ST.pop();
+      var n = ST.pop();
+      while (fl.length > n) b[fl.pop()] = 3 - me;
+      if (m !== 99) { b[m] = 0; empt++; }
+    },
+    empties: function () { return empt; },
+  };
+  return g;
+}
+// 考え始める。返り値の run(stop) を done になるまで何度も呼び、move() で手を受け取る
+function otThink(T, st, side) {
+  var g = T.brainO = T.brainO || otEngine(), f = { mv: [], sc: [], ttm: 0 }, bonus = {};
+  g.load(st); g.gen(f, 0);
+  // 序盤は少しだけばらつかせて、毎回同じ展開にならないようにする
+  f.mv.forEach(function (m) { bonus[m] = g.empties() > 50 ? Math.round(Math.random() * 16) : 0; });
+  var order = f.mv.map(function (m, i) { return [m, f.sc[i]]; }).sort(function (a, b) { return b[1] - a[1]; }).map(function (a) { return a[0]; });
+  var S = aiSearch(g, { root: order, bonus: bonus, nodes: CFG.think.othelloNodes, depth: g.empties() });
+  return {
+    info: S,
+    get done() { return S.done; },
+    run: function (stop) { while (!S.done && S.nodes < CFG.think.othelloNodes && !stop(S)) S.step(); if (S.nodes >= CFG.think.othelloNodes) S.stop(); },
+    move: function () { S.stop(); return S.best && S.best !== 99 ? ((S.best / 10 | 0) - 1) * 8 + S.best % 10 - 1 : null; },
+  };
+}
+
+// ---- 将棋 ----
+//   駒の番号: 歩1 香2 桂3 銀4 金5 角6 飛7 玉8、成り駒は +8。先手は正、後手は負の数で盤に入れる
+//   手の番号: 元のマス（打つときは 81 + 駒の番号） + 行き先 x 128 + 成り x 16384
+var SK = { P: 1, L: 2, N: 3, S: 4, G: 5, B: 6, R: 7, K: 8 }, SKN = " PLNSGBRK";
+var SGV = [0, 100, 280, 320, 480, 540, 800, 980, 0, 430, 440, 470, 520, 0, 1120, 1300], SGH = [0, 118, 310, 350, 530, 600, 880, 1080];
+var SGX = null; // 動きの表（最初に使うときに作る）
+function sgTables() {
+  var X = { step: [], ray: [], zone: [], kn: [[], []], ad: [[], []], z: [], z2: [], zh: [], zh2: [], ln: [] }, t, s, q, r, c, i, l, d;
+  var dirs = ORTH.concat(DIAG), inB = function (a, b) { return a >= 0 && a < 9 && b >= 0 && b < 9; };
+  for (i = 0; i < 31 * 81; i++) { X.z.push(aiRand()); X.z2.push(aiRand()); }
+  for (i = 0; i < 2 * 8 * 20; i++) { X.zh.push(aiRand()); X.zh2.push(aiRand()); }
+  for (t = -15; t <= 15; t++) {
+    var a = Math.abs(t), k = SKN[a > 8 ? a - 8 : a], pr = a > 8, f = t > 0 ? -1 : 1;
+    var gold = pr && a <= 12, st = gold ? GOLD : pr && k === "R" ? DIAG : pr && k === "B" ? ORTH : SG_STEP[k] || [], sl = gold ? [] : SG_SLIDE[k] || [];
+    for (q = 0; q < 81; q++) {
+      r = (q / 9) | 0; c = q % 9;
+      X.step.push(st.map(function (d) { return inB(r + f * d[0], c + d[1]) ? (r + f * d[0]) * 9 + c + d[1] : -1; }).filter(function (x) { return x >= 0; }));
+      X.ray.push(sl.map(function (d) { l = []; for (i = 1; inB(r + f * d[0] * i, c + d[1] * i); i++) l.push((r + f * d[0] * i) * 9 + c + d[1] * i); return l; }).filter(function (x) { return x.length; }));
+    }
+  }
+  // 王の周り（2 マス以内）と、マスごとの 8 方向の線。ad[手番][方向] = その方向のとなり / 遠くから当たる駒のビット
+  for (q = 0; q < 81; q++) {
+    r = (q / 9) | 0; c = q % 9; l = [];
+    for (i = -2; i <= 2; i++) for (d = -2; d <= 2; d++) if ((i || d) && inB(r + i, c + d)) l.push([(r + i) * 9 + c + d, Math.max(Math.abs(i), Math.abs(d))]);
+    X.zone.push(l);
+    X.ln.push(dirs.map(function (v) { l = []; for (i = 1; inB(r + v[0] * i, c + v[1] * i); i++) l.push((r + v[0] * i) * 9 + c + v[1] * i); return l; }));
+    for (s = 0; s < 2; s++) X.kn[s].push([-1, 1].map(function (v) { var rr = r + (s === 0 ? 2 : -2); return inB(rr, c + v) ? rr * 9 + c + v : -1; }).filter(function (x) { return x >= 0; }));
+  }
+  for (s = 0; s < 2; s++) for (i = 0; i < 8; i++) { // 攻める側 s の駒が、攻められるマスから見て方向 dirs[i] にいるとき
+    var near = 0, far = 0;
+    for (t = 1; t <= 15; t++) {
+      if (t === 13) continue;
+      a = (s === 0 ? t : -t) + 15;
+      q = 40 + dirs[i][0] * 9 + dirs[i][1]; // 真ん中のマスのとなりに置いて調べる
+      if (X.step[a * 81 + q].indexOf(40) >= 0) near |= 1 << t;
+      if (X.ray[a * 81 + q].some(function (l) { return l[0] === 40; })) { near |= 1 << t; far |= 1 << t; }
+    }
+    X.ad[s].push([near, far]);
+  }
+  return X;
+}
+// 王の近くにいる駒の重み [となり, 2 マス先]: 攻め / 守り
+var SGA = [0, [14, 8], [10, 8], [16, 22], [36, 22], [40, 24], [26, 18], [34, 22], [0, 0], [40, 22], [36, 20], [38, 20], [38, 22], 0, [52, 36], [62, 42]];
+var SGD = [0, [9, 5], [7, 3], [7, 3], [26, 13], [32, 17], [8, 5], [2, 1], [0, 0], [26, 12], [24, 11], [24, 11], [26, 13], 0, [34, 20], [18, 12]];
+var SGHD = [0, 5, 10, 13, 22, 28, 22, 32]; // 持ち駒の攻めの力
+function sgEngine() {
+  var X = SGX = SGX || sgTables(), b = new Int8Array(81), h = [[0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0]], K = [-1, -1], me = 0, ev = 0, k1 = 0, k2 = 0, ST = [], PS = new Int32Array(31 * 81), wt = [1, 1], mate = -1, lastM = 0, chkS = -1, chkN = 0, btw = [];
+  // マス q に side の駒が当たっているか
+  function att(q, side) {
+    var L = X.ln[q], A = X.ad[side], sg = side === 0 ? 1 : -1, i, j, l, v;
+    for (i = 0; i < 8; i++) {
+      l = L[i];
+      for (j = 0; j < l.length; j++) {
+        v = b[l[j]];
+        if (!v) continue;
+        v *= sg;
+        if (v > 0 && A[i][j ? 1 : 0] >> v & 1) return true;
+        break;
+      }
+    }
+    l = X.kn[side][q];
+    for (i = 0; i < l.length; i++) if (b[l[i]] === 3 * sg) return true;
+    return false;
+  }
+  // 王手をかけている駒: chkN = 数, chkS = マス, btw = 間のマス
+  function checkers(q, side) {
+    var L = X.ln[q], A = X.ad[side], sg = side === 0 ? 1 : -1, i, j, l, v;
+    chkN = 0; btw.length = 0;
+    for (i = 0; i < 8; i++) {
+      l = L[i];
+      for (j = 0; j < l.length; j++) {
+        v = b[l[j]] * sg;
+        if (!v) continue;
+        if (v > 0 && A[i][j ? 1 : 0] >> v & 1) { chkN++; chkS = l[j]; btw.length = 0; for (v = 0; v < j; v++) btw.push(l[v]); }
+        break;
+      }
+    }
+    l = X.kn[side][q];
+    for (i = 0; i < l.length; i++) if (b[l[i]] === 3 * sg) { chkN++; chkS = l[i]; btw.length = 0; }
+  }
+  // 王の危なさ: 敵の駒が近いほど大きく、守りの金銀が近いほど小さい
+  function danger(s) {
+    var Z = X.zone[K[s]], sg = s === 0 ? 1 : -1, u = 0, d = 0, n = 0, i, v, H = h[1 - s];
+    for (i = 0; i < Z.length; i++) {
+      v = b[Z[i][0]] * sg;
+      if (v > 0) d += SGD[v][Z[i][1] - 1]; else if (v < 0) { u += SGA[-v][Z[i][1] - 1]; n++; }
+    }
+    for (i = 1; i < 8; i++) if (H[i]) u += SGHD[i] * (H[i] > 2 ? 2.5 : H[i]);
+    // 飛車・角・香が遠くから王の近くを見ている
+    return u * u * (n > 1 ? 4.4 : n ? 3.4 : 1.6) / (80 + 2 * d) - d * 0.8;
+  }
+  function value() { var v = ev + danger(1) * wt[1] - danger(0) * wt[0]; return Math.round(me === 0 ? v : -v) + 12; }
+  function hv(s, t, d) { // 持ち駒を増やす / 減らす
+    var z = (s * 8 + t) * 20;
+    k1 ^= X.zh[z + h[s][t]]; k2 ^= X.zh2[z + h[s][t]];
+    h[s][t] += d;
+    k1 ^= X.zh[z + h[s][t]]; k2 ^= X.zh2[z + h[s][t]];
+    ev += (s === 0 ? d : -d) * SGH[t];
+  }
+  function put(q, v) { // マス q の中身を v にする
+    var o = b[q], z;
+    if (o) { z = (o + 15) * 81 + q; ev -= PS[z]; k1 ^= X.z[z]; k2 ^= X.z2[z]; }
+    b[q] = v;
+    if (v) { z = (v + 15) * 81 + q; ev += PS[z]; k1 ^= X.z[z]; k2 ^= X.z2[z]; if (v === 8) K[0] = q; else if (v === -8) K[1] = q; }
+  }
+  function make(m) {
+    var fr = m & 127, to = m >> 7 & 127, sg = me === 0 ? 1 : -1, c = b[to], v;
+    ST.push(c, ev, k1, k2, lastM);
+    if (fr >= 81) { hv(me, fr - 81, -1); put(to, (fr - 81) * sg); }
+    else {
+      v = b[fr];
+      if (c) hv(me, (c = Math.abs(c)) > 8 ? c - 8 : c, 1);
+      put(fr, 0); put(to, m >> 14 ? v + 8 * sg : v);
+    }
+    lastM = m; me = 1 - me;
+    if (c !== 8 && !att(K[1 - me], me)) return true;
+    unmake(m); return false;
+  }
+  function unmake(m) {
+    var fr = m & 127, to = m >> 7 & 127, sg, v = b[to], c;
+    me = 1 - me; sg = me === 0 ? 1 : -1;
+    lastM = ST.pop(); var a2 = ST.pop(), a1 = ST.pop(), e = ST.pop(); c = ST.pop();
+    b[to] = c;
+    if (fr >= 81) h[me][fr - 81]++;
+    else {
+      if (m >> 14) v -= 8 * sg;
+      b[fr] = v;
+      if (v === 8) K[0] = fr; else if (v === -8) K[1] = fr;
+      if (c) { c = Math.abs(c); h[me][c > 8 ? c - 8 : c]--; }
+    }
+    ev = e; k1 = a1; k2 = a2;
+  }
+  // この手は王手になるか（開き王手は数えない）
+  function gives(m) {
+    var fr = m & 127, to = m >> 7 & 127, sg = me === 0 ? 1 : -1, t = fr >= 81 ? (fr - 81) * sg : b[fr] + (m >> 14 ? 8 * sg : 0), k = K[1 - me], z = (t + 15) * 81 + to, l, i, j;
+    if (X.step[z].indexOf(k) >= 0) return true;
+    l = X.ray[z];
+    for (i = 0; i < l.length; i++) for (j = 0; j < l[i].length; j++) { if (l[i][j] === k) return true; if (b[l[i][j]] && l[i][j] !== fr) break; }
+    return false;
+  }
+  var OUT = null, OSC = null, TTM = 0, PLY = 0, CAPS = false;
+  function add(fr, to, pr) {
+    var m = fr | to << 7 | (pr ? 16384 : 0), c = b[to], s, v;
+    if (mate === me && !gives(m)) return;
+    if (m === TTM) s = 1e7;
+    else if (c) {
+      c = Math.abs(c); v = Math.abs(b[fr]);
+      s = 9e5 + SGV[c] * 10 - (SGV[v] >> 1) + (pr ? 900 : 0) + (c === 8 ? 5e6 : 0);
+      if (!CAPS && SGV[v] > SGV[c] + 60 && v !== 8 && att(to, 1 - me)) s = 3e5 + SGV[c]; // 損な取り方は後回し
+    } else if (pr) s = 86e4;
+    else {
+      s = (g.hist[g.hi(m)] || 0) + (m === g.kill[PLY * 2] ? 84e4 : m === g.kill[PLY * 2 + 1] ? 83e4 : 0);
+      if (fr < 81) { v = (b[fr] + 15) * 81; s += (me === 0 ? 1 : -1) * (PS[v + to] - PS[v + fr]) * 300 + 3000; }
+      if (mate < 0 && gives(m)) s += 6e4;
+    }
+    OUT.push(m); OSC.push(s);
+  }
+  function piece(fr, to) { // 動ける手を足す（成り・不成）
+    var v = Math.abs(b[fr]), rf = (fr / 9) | 0, rt = (to / 9) | 0, z = v < 8 && v !== 5 && (me === 0 ? rf < 3 || rt < 3 : rf > 5 || rt > 5), d = me === 0 ? rt : 8 - rt;
+    if (z) add(fr, to, true);
+    if (!z || (v === 4 || (v === 3 && d > 1) || (v === 2 && d === 2))) add(fr, to, false); // 歩・角・飛は成る方が必ず得
+  }
+  function dropsTo(q) {
+    var H = h[me], d = me === 0 ? (q / 9) | 0 : 8 - ((q / 9) | 0), c, i;
+    for (var t = 7; t > 0; t--) {
+      if (!H[t] || (t < 3 && d < 1) || (t === 3 && d < 2)) continue;
+      if (t === 1) { for (c = q % 9, i = 0; i < 9 && b[i * 9 + c] !== (me === 0 ? 1 : -1); i++); if (i < 9) continue; }
+      add(81 + t, q, false);
+    }
+  }
+  function gen(f, p) {
+    var sg = me === 0 ? 1 : -1, q, i, j, l, v, only = null;
+    OUT = f.mv; OSC = f.sc; TTM = f.ttm || 0; PLY = p; CAPS = false;
+    if (f.chk) { checkers(K[me], 1 - me); only = {}; if (chkN === 1) { only[chkS] = 1; for (i = 0; i < btw.length; i++) only[btw[i]] = 1; } }
+    var bw = only && chkN === 1 ? btw.slice() : null;
+    for (q = 0; q < 81; q++) {
+      v = b[q];
+      if (v * sg <= 0) continue;
+      var kg = v === 8 || v === -8;
+      l = X.step[(v + 15) * 81 + q];
+      for (i = 0; i < l.length; i++) if (b[l[i]] * sg <= 0 && (!only || kg || only[l[i]])) piece(q, l[i]);
+      l = X.ray[(v + 15) * 81 + q];
+      for (i = 0; i < l.length; i++) for (j = 0; j < l[i].length; j++) {
+        var to = l[i][j], c = b[to] * sg;
+        if (c > 0) break;
+        if (!only || only[to]) piece(q, to);
+        if (c < 0) break;
+      }
+    }
+    if (bw) for (i = 0; i < bw.length; i++) dropsTo(bw[i]);
+    else if (!only) for (q = 0; q < 81; q++) if (!b[q]) dropsTo(q);
+  }
+  // 静かになるまで、駒の取り合いだけを読む
+  function quiet(a, be, dep) {
+    var v = value(), sg = me === 0 ? 1 : -1, L, C, q, i, j, k, l, m, s;
+    if (v >= be || dep > 6) return v;
+    if (v > a) a = v;
+    var best = v, e0 = v;
+    L = QM[dep]; C = QS[dep]; L.length = C.length = 0;
+    OUT = L; OSC = C; TTM = 0; CAPS = true;
+    for (q = 0; q < 81; q++) {
+      v = b[q];
+      if (v * sg <= 0) continue;
+      l = X.step[(v + 15) * 81 + q];
+      for (i = 0; i < l.length; i++) if (b[l[i]] * sg < 0) { piece(q, l[i]); if (L.length && C[C.length - 1] > 4e6) return AI_MATE; }
+      if (v === sg && !b[q - 9 * sg] && (sg > 0 ? q < 36 : q > 44)) add(q, q - 9 * sg, true); // と金作り
+      l = X.ray[(v + 15) * 81 + q];
+      for (i = 0; i < l.length; i++) for (j = 0; j < l[i].length; j++) if ((k = b[l[i][j]] * sg)) { if (k < 0) { piece(q, l[i][j]); if (C[C.length - 1] > 4e6) return AI_MATE; } break; }
+    }
+    for (i = 0; i < L.length; i++) {
+      for (k = i, j = i + 1; j < L.length; j++) if (C[j] > C[k]) k = j;
+      m = L[k]; s = C[k]; L[k] = L[i]; C[k] = C[i]; L[i] = m; C[i] = s;
+      var c = Math.abs(b[m >> 7 & 127]), w = Math.abs(b[m & 127]), gain = c ? SGV[c] + SGH[c > 8 ? c - 8 : c] : 0;
+      if (m >> 14) gain += SGV[w + 8] - SGV[w];
+      if (e0 + gain + 80 <= a) continue; // 取っても足りない
+      if (c && SGV[w] > SGV[c] + 40 && w !== 8 && att(m >> 7 & 127, 1 - me)) continue; // 損な取り方
+      if (!make(m)) continue;
+      v = -quiet(-be, -a, dep + 1);
+      unmake(m);
+      if (v > best) best = v;
+      if (v > a) a = v;
+      if (v >= be) break;
+    }
+    return best;
+  }
+  var QM = [], QS = []; for (var z = 0; z < 10; z++) { QM.push([]); QS.push([]); }
+  var g = {
+    tt: aiTable(15), hist: [], kill: [], danger: danger, moves: gen, gives: gives,
+    // st: 対局の状態。ps(駒の番号, マス, 手番) = 置き場所の点
+    load: function (st, ps, w) {
+      var i, v, s, k;
+      for (i = 0; i < 81; i++) b[i] = 0;
+      for (s = 0; s < 2; s++) for (i = 0; i < 8; i++) h[s][i] = 0;
+      for (v = 1; v < 16; v++) if (v !== 13) for (i = 0; i < 81; i++) { PS[(v + 15) * 81 + i] = SGV[v] + ps(v, i, 0); PS[(15 - v) * 81 + i] = -SGV[v] - ps(v, 80 - i, 1); }
+      ev = k1 = k2 = 0; ST.length = 0; g.hist = []; g.kill = []; mate = -1; me = st.turn; wt = w || [1, 1]; lastM = 0;
+      for (i = 0; i < 81; i++) if ((v = st.b[i])) put(i, (SK[v.k] + (v.p ? 8 : 0)) * (v.s === 0 ? 1 : -1));
+      for (s = 0; s < 2; s++) for (k in st.hand[s]) for (i = 0; i < st.hand[s][k]; i++) hv(s, SK[k], 1);
+    },
+    check: function () { return att(K[me], 1 - me); },
+    key: function (f) { f.k1 = (me ? k1 ^ 0x5bd1e995 : k1) ^ (mate >= 0 ? 0x2545f491 : 0); f.k2 = k2; },
+    hash: function () { return k1 + ":" + k2; },
+    hi: function (m) { var fr = m & 127; return ((fr >= 81 ? fr - 81 : Math.abs(b[fr])) * 2 + me) * 81 + (m >> 7 & 127); },
+    eval: value,
+    leaf: function (a, be) { return mate >= 0 ? 0 : quiet(a, be, 0); },
+    none: function (p) { return mate === me ? 0 : (lastM & 127) === 82 ? AI_MATE - p : -AI_MATE + p; }, // 歩を打って詰ませるのは反則
+    gen: gen, make: make, unmake: unmake,
+    nullOn: function () { me = 1 - me; }, nullOff: function () { me = 1 - me; },
+    mate: function (s) { mate = s; },
+    legal: function () { var f = { mv: [], sc: [], chk: att(K[me], 1 - me), ttm: 0 }; gen(f, 70); var o = f.mv.map(function (m, i) { return [m, f.sc[i]]; }).filter(function (x) { if (!make(x[0])) return false; unmake(x[0]); return true; }); o.sort(function (x, y) { return y[1] - x[1]; }); return o.map(function (x) { return x[0]; }); },
+    toMove: function (m) { var fr = m & 127, to = m >> 7 & 127; return fr >= 81 ? { drop: SKN[fr - 81], to: to } : { from: fr, to: to, promo: !!(m >> 14) }; },
+    side: function () { return me; },
+  };
+  return g;
+}
+
+// 戦法: 先手から見た駒組みの順番（元のマス - 行き先。数字は 筋・段）。後手なら 180 度回して使う
+//   vs: 相手が 居飛車（i）/ 振り飛車（f）のときに使う   w: [守り, 攻め] の重み
+var SG_PLANS = [
+  { name: "棒銀", vs: "if", w: [0.95, 1.2], s: "27-26 26-25 77-76 69-78 39-38 38-27 27-26 59-69 17-16 49-58 26-15 25-24" },
+  { name: "矢倉", vs: "i", w: [1.1, 1], s: "77-76 79-68 67-66 68-77 57-56 39-48 69-78 49-58 59-69 58-67 88-79 79-68 69-79 79-88 27-26 26-25 37-36 48-37 17-16 29-17 37-46" },
+  { name: "四間飛車（美濃囲い）", vs: "i", w: [1, 1.05], s: "77-76 67-66 28-68 79-78 59-48 48-38 38-28 39-38 69-58 78-67 88-77 17-16 47-46 58-47 37-36 29-37 67-56 66-65" },
+  { name: "ゴキゲン中飛車", vs: "i", w: [1, 1.15], s: "57-56 77-76 28-58 59-48 48-38 38-28 39-38 79-68 68-57 56-55 57-56 69-78 88-77 17-16" },
+  { name: "三間飛車（石田流）", vs: "i", w: [1, 1.15], s: "77-76 67-66 28-78 59-48 48-38 38-28 39-38 79-68 68-67 69-58 76-75 78-76 88-77 17-16 47-46" },
+  { name: "振り飛車穴熊", vs: "i", w: [1.2, 1.05], s: "77-76 67-66 28-68 59-48 48-38 38-28 19-18 28-19 39-28 49-39 79-78 78-67 88-77 69-58 58-48 48-38 66-65" },
+  { name: "右四間飛車", vs: "if", w: [0.95, 1.2], s: "77-76 47-46 39-48 48-47 47-56 28-48 59-68 68-78 49-58 37-36 29-37 97-96 46-45" },
+  { name: "早繰り銀", vs: "f", w: [1, 1.15], s: "27-26 77-76 59-68 68-78 39-48 57-56 49-58 26-25 37-36 48-37 37-46 36-35" },
+  { name: "居飛車穴熊", vs: "f", w: [1.2, 1.05], s: "27-26 77-76 59-68 68-78 39-48 57-56 49-58 88-77 78-88 99-98 88-99 79-88 69-79 67-66 58-67 26-25" },
+];
+function sgPlan(i) { // 手順を、駒の番号とマスに直す
+  var P = SG_PLANS[i];
+  if (P.step) return P;
+  var b = SHOGI.init().b, cnt = {};
+  P.goal = {};
+  P.step = P.s.split(" ").map(function (t) {
+    var q = function (a) { return (Number(a[1]) - 1) * 9 + 9 - Number(a[0]); }, f = q(t), to = q(t.slice(3)), p = b[f], v = SK[p.k];
+    b[to] = p; b[f] = null;
+    var k = v + ":" + f, n = (cnt[k] || 0) + 1; cnt[v + ":" + to] = n; // 同じ駒は、手順の先へ進むほど点を高く
+    P.goal[v * 81 + to] = Math.min(48, (v === 1 ? 6 : 15) * n);
+    return [v, f, to];
+  });
+  return P;
+}
+var SG_KC = [16, 14, 2, -14, -24, -14, 2, 14, 16], SG_KR = [-150, -150, -150, -150, -140, -110, -45, 2, 0];
+// 置き場所の点（先手から見たマス）
+function sgPlace(v, i) {
+  var r = (i / 9) | 0, c = i % 9, mid = 4 - Math.abs(4 - c);
+  if (v === 1) return [0, 0, 26, 18, 12, 5, 0][r] || 0;
+  if (v === 2) return r < 8 && r > 3 ? 3 : 0;
+  if (v === 3) return r === 6 ? 8 : r < 6 ? -4 : 0;
+  if (v === 4) return [4, 8, 14, 18, 20, 18, 12, 6, 0][r] + mid * 2;
+  if (v === 5) return [4, 6, 6, 0, -6, -4, 5, 9, 0][r] + mid;
+  if (v === 6) return r > 6 ? 0 : 8;
+  if (v === 7) return r < 3 ? 40 : r === 7 ? 6 : 0;
+  if (v === 8) return SG_KR[r] + SG_KC[c];
+  if (v < 13) return r > 4 ? -70 : r > 3 ? -30 : 0;
+  return v === 14 ? mid * 2 : r < 4 ? 20 : 0;
+}
+function sgThink(T, st, side) {
+  var g = T.brainS = T.brainS || sgEngine(), think = CFG.think, i, s, v, P = null, cap = 0, R = null, C = null, best = 0, done = false, total = 0;
+  T.plans = T.plans || [null, null];
+  // 局面の進み具合: 1 = 駒組み、0 = 終盤
+  for (s = 0; s < 2; s++) for (v in st.hand[s]) cap += st.hand[s][v];
+  for (i = 0; i < 81; i++) if (st.b[i] && st.b[i].p) cap++;
+  var open = Math.max(0, Math.min(1, 1.15 - cap * 0.08 - Math.max(0, st.ply - 34) * 0.012));
+  // 戦法を選ぶ。相手の飛車が左へ動いたら（振り飛車）、それに合う戦法に切り替える
+  var swing = false, now_ = T.plans[side];
+  for (i = 0; i < 81; i++) if (st.b[i] && st.b[i].k === "R" && !st.b[i].p && st.b[i].s !== side) { var oc = side === 0 ? 8 - i % 9 : i % 9; swing = oc <= 4; }
+  var fits = function (k) { return SG_PLANS[k].vs.indexOf(swing ? "f" : "i") >= 0; };
+  if (!now_ || (st.ply < 14 && swing && !fits(now_.k))) {
+    var L = SG_PLANS.map(function (x, k) { return k; }).filter(fits), old = now_ ? now_.k : T.lastPlan;
+    if (L.length > 1) L = L.filter(function (k) { return k !== old; });
+    now_ = T.plans[side] = { k: randPick(L), mode: "駒組み" };
+    T.lastPlan = now_.k;
+  }
+  P = sgPlan(now_.k);
+  var ps = function (v, i, s) { return sgPlace(v, i) + (s === side ? Math.round((P.goal[v * 81 + i] || 0) * open) : 0); };
+  g.load(st, ps);
+  // 今は攻めるか、守るか: 両方の王の危なさを比べて、評価の重みを変える
+  var my = g.danger(side), op = g.danger(1 - side), wd = P.w[0], wa = P.w[1];
+  if (op > 170 && op > my - 40) { now_.mode = "寄せ"; wa *= 1.3; wd *= 0.95; }
+  else if (my > 60 && my > op + 50) { now_.mode = "受け"; wd *= 1.35; wa *= 0.9; }
+  else if (open > 0.5) now_.mode = "駒組み";
+  else { now_.mode = "攻め"; wa *= 1.15; }
+  g.load(st, ps, side === 0 ? [wd, wa] : [wa, wd]);
+  var root = g.legal().filter(function (m) { return (m & 127) !== 82 || !g.gives(m) || sgLegal(st, side, g.toMove(m)); }), bonus = {}, left = [46, 30, 18];
+  root.forEach(function (m) { bonus[m] = Math.round(Math.random() * 8 * open); });
+  // 駒組みの次の手に点を足す（損をする手なら、先読みの点が下がるので選ばれない）
+  if (open > 0) for (i = 0; i < P.step.length && left.length; i++) {
+    var q = P.step[i], fr = side === 0 ? q[1] : 80 - q[1], to = side === 0 ? q[2] : 80 - q[2], pc = st.b[fr];
+    if (!pc || pc.s !== side || pc.p || SK[pc.k] !== q[0] || (st.b[to] && st.b[to].s === side) || root.indexOf(fr | to << 7) < 0) continue;
+    bonus[fr | to << 7] += Math.round(left.shift() * open);
+  }
+  // 同じ局面の繰り返しは避ける
+  T.seen = T.seen || {};
+  root.forEach(function (m) { if (g.make(m)) { bonus[m] -= Math.min(4, T.seen[g.hash()] || 0) * 60; g.unmake(m); } });
+  if (root.length < 2) { best = root[0] || 0; done = true; }
+  // 1) 詰みを探す（王手だけを読む） 2) 本読み 3) 指す手のあと、自分が詰まされないか確かめる
+  var N = think.shogiNodes, cand = null, ci = 0;
+  function mateRoot() { return g.legal().filter(function (m) { return g.gives(m); }); }
+  function startMate() { g.mate(side); C = aiSearch(g, { root: mateRoot(), nodes: N * 0.35, depth: 8, start: 2, step: 2, win: [0, 1], ext: 0 }); C.cap = N * 0.2; }
+  function startMain() { g.mate(-1); C = R = aiSearch(g, { root: root, bonus: bonus, nodes: N, sel: true }); C.cap = N; }
+  function startSafe() { // 候補 ci を指したあとの、相手からの詰み
+    var m = cand[ci];
+    g.mate(-1); g.make(m); g.mate(1 - side);
+    var rt = mateRoot();
+    C = aiSearch(g, { root: rt, nodes: N * 0.12, depth: 6, start: 2, step: 2, win: [0, 1], ext: 0 }); C.cap = N * 0.07;
+  }
+  var stage = 0;
+  function next() {
+    if (stage === 0) { stage = 1; startMate(); return; }
+    if (stage === 1) {
+      if (C.score > AI_MATE - 300 && C.depth) { best = C.best; now_.mode = "詰みを発見"; done = true; return; }
+      stage = 2; startMain(); return;
+    }
+    if (stage === 2) {
+      best = R.best;
+      cand = [best].concat(R.list.filter(function (x) { return x[0] !== best && x[1] > -AI_MATE + 300 && x[1] > R.score - 900; }).sort(function (a, b) { return b[1] - a[1]; }).map(function (x) { return x[0]; })).slice(0, 6);
+      if (R.score > AI_MATE - 300 || R.score < -AI_MATE + 300 || (my < 0 && open > 0.6)) { done = true; return; }
+      stage = 3; ci = 0; startSafe(); return;
+    }
+    var bad = C.score > AI_MATE - 300 && C.depth;
+    g.mate(-1); g.unmake(cand[ci]);
+    if (!bad) { best = cand[ci]; done = true; return; }
+    if (++ci >= cand.length) { done = true; return; }
+    startSafe();
+  }
+  return {
+    get done() { return done; }, get info() { return R; }, get nodes() { return total + (C ? C.nodes : 0); },
+    run: function (stop) {
+      if (!C && !done) next();
+      while (!done && !stop(this)) {
+        if (C.done || C.nodes >= C.cap) { C.stop(); total += C.nodes; C.nodes = 0; next(); }
+        else C.step();
+      }
+    },
+    // 時間切れのときも、そこまでの一番良い手を返す
+    move: function () {
+      if (!done && C) { C.stop(); g.mate(-1); if (stage === 3) g.unmake(cand[ci]); }
+      var m = best || (R && R.best) || root[0], h;
+      done = true;
+      if (!m) return null;
+      if (g.make(m)) { h = g.hash(); T.seen[h] = (T.seen[h] || 0) + 1; g.unmake(m); } // 自分が作った局面を覚えておき、同じ局面の繰り返しを避ける
+      return g.toMove(m);
+    },
+  };
+}
+OTHELLO.think = otThink;
+SHOGI.think = sgThink;
+SHOGI.prep = function (T) { if (T.brainS) return false; T.brainS = sgEngine(); return true; };
+
+// 1 tick に使う量を全部の卓で分け合いながら、CPU の考えを少しずつ進める。手が決まったら { mv } を返す
+var BUDGET = { nodes: 0, end: 0, n: 0 };
+function outOfTime() {
+  if (--BUDGET.nodes < 0) return true;
+  if (++BUDGET.n % 8) return false;
+  if (Date.now() >= BUDGET.end) return true;
+  try { return !!api.isNearInterrupt(); } catch (e) { return false; }
+}
+function newBudget() { BUDGET.nodes = CFG.think.nodesPerTick; BUDGET.end = Date.now() + CFG.think.msPerTick; BUDGET.n = 0; }
+function cpuThink(T, G, s) {
+  var k = T.brain, t = now();
+  if (!k || k.st !== T.st || k.s !== s || k.turn !== T.turnNo) k = T.brain = { st: T.st, s: s, turn: T.turnNo, t0: t, b: null, busy: false, bad: !G.think };
+  if (k.busy) { k.bad = true; T.brainO = T.brainS = null; } // 前の tick が途中で止められた: 盤が壊れているので作り直す
+  if (k.bad) return t < T.cpuAt ? null : { mv: G.cpu(T.st, s) }; // 先読みが使えないときは 1 手だけ見て指す
+  try {
+    k.busy = true;
+    if (G.prep && G.prep(T)) { k.busy = false; return null; } // 最初の 1 回だけ: 準備と考え始めを別の tick に分ける
+    if (!k.b) k.b = G.think(T, T.st, s); else if (!k.b.done && BUDGET.nodes > 0) k.b.run(outOfTime);
+    k.busy = false;
+    if (t < T.cpuAt || (!k.b.done && t - k.t0 < CFG.think.maxMs)) return null;
+    var mv = k.b.move();
+    T.brain = null;
+    return { mv: mv };
+  } catch (e) {
+    k.busy = false; k.bad = true; T.brainO = T.brainS = null;
+    try { api.log("cpu think error: " + e + " " + (e && e.stack)); } catch (e2) {}
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------
 // 5. 卓（テーブル）管理
 // ---------------------------------------------------------------------
 var TABLES = [];
@@ -5749,14 +6383,14 @@ function startGame(T) {
   for (var s = 0; s < 2; s++) if (!T.seats[s]) T.seats[s] = { cpu: true, name: "CPU" };
   clearSlots(T);
   T.st = G.init(); T.phase = "play"; T.sel = null; T.hints = {}; T.last = null; T.pending = null;
-  T.timeouts = [0, 0]; T.away = [0, 0];
+  T.timeouts = [0, 0]; T.away = [0, 0]; T.brain = null; T.plans = [null, null]; T.seen = {}; T.turnNo = 0;
   paintBase(T);
   sayT(T, G.name + " 開始  " + G.sideNames[0] + ": " + seatName(T, 0) + " / " + G.sideNames[1] + ": " + seatName(T, 1), "#a5d6a7");
   beginTurn(T);
 }
 function beginTurn(T) {
   var G = gameOf(T), s = G.turn(T.st), seat = T.seats[s];
-  T.turnEnd = now() + CFG.turnTimeMs;
+  T.turnEnd = now() + CFG.turnTimeMs; T.turnNo++;
   T.openAt = now() + CFG.turnGuardMs;
   G.onTurn(T, !seat.cpu);
   if (seat.cpu) T.cpuAt = now() + CFG.cpuDelayMs;
@@ -5897,6 +6531,7 @@ function buildInfo(T, pid) {
   else line = s >= 0 ? "遊びたい対戦を選んでください" : "席が空いています";
   out.push({ str: line + (s >= 0 ? "  [あなた: " + sideLabel(T, s) + "]" : "  [観戦]") + "\n", style: { color: "#80cbc4" } });
   if (G && T.st) out = out.concat(G.text(T, s));
+  if (G === SHOGI && T.st) for (var ps = 0; ps < 2; ps++) if (T.plans[ps] && T.st.ply > 5 && T.seats[ps] && T.seats[ps].cpu) out.push({ str: "CPU（" + G.sideNames[ps] + "）の戦法: " + SG_PLANS[T.plans[ps].k].name + " / " + T.plans[ps].mode + "\n", style: { color: "#ffcc80" } });
   out.push({ str: (s < 0 ? "Z: 座る" : T.phase === "play" ? "マスをクリックして操作\n赤いボタン: 投了   X: 席を立つ" : "盤の上のボタンをクリック\nX: 席を立つ") + "\n!bg: ヘルプ", style: { color: "#9e9e9e", fontSize: "11px" } });
   return out;
 }
@@ -5941,8 +6576,8 @@ function tableTick(T) {
   if (T.pending) { if (t >= T.pending.until) resolvePending(T, 0); return; }
   var s = G.turn(T.st), seat = T.seats[s];
   if (seat.cpu) {
-    if (t < T.cpuAt) return;
-    var mv = G.cpu(T.st, s);
+    var th = cpuThink(T, G, s), mv = th && th.mv;
+    if (!th) return;
     if (mv === null || mv === undefined) { finishGame(T, 1 - s, G.sideNames[s] + "に指せる手がありません"); return; }
     commit(T, mv);
     return;
@@ -6040,14 +6675,15 @@ function afterStand() {
   }
 }
 
-var tickAcc = 0;
+var tickAcc = 0, TURN0 = 0;
 var onSitHook = null, onHudRelease = null, layoutHook = null, cardSeatHook = null, anchorHook = null, hudBusyHook = null, rankHook = null;
 function tick(ms) {
   if (!READY) { initTables(); if (!READY) return; }
   afterStand();
   tickAcc += ms;
-  for (var i = 0; i < TABLES.length; i++) {
-    var T = TABLES[i];
+  newBudget();
+  for (var i = 0, n0 = ++TURN0; i < TABLES.length; i++) {
+    var T = TABLES[(i + n0) % TABLES.length]; // CPU の考える量を取り合うので、先に見る卓を順番に替える
     if (!T.built) { if (tickAcc >= 1000) buildTable(T); continue; }
     try { tableTick(T); } catch (e) { try { api.log("board table " + T.id + " error: " + e); } catch (e2) {} }
   }
@@ -6108,7 +6744,7 @@ return {
   tableCount: function () { return CFG.boardTables.length; },
   owns: function (id) { return !!MESH_HIT[id]; },
   cameraHeight: function () { return CFG.camera.enabled ? CFG.camera.height : 0; },
-  _test: { TABLES: TABLES, games: BOARD_GAMES, blocks: function () { return B; } }, // tools/sim_test.js 用
+  _test: { TABLES: TABLES, games: BOARD_GAMES, plans: SG_PLANS, cfg: CFG, legal: sgLegal, blocks: function () { return B; } }, // tools/sim_test.js 用
 };
 })();
 
