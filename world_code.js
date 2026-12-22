@@ -114,7 +114,8 @@ var CFG = {
       enabled: true, minPlayers: 3, jokers: 2, eightCut: true, revolution: true, jBack: false, shibari: false, spade3: false, fiveSkip: false,
       kaidan: false, sevenPass: false, tenDiscard: false, nineReverse: false, sandstorm: false, foulFinish: false,
     },
-    oldmaid: { enabled: true, minPlayers: 2 },
+    // tempo: 演出の速さ（1 = ゆっくり / 2 = ふつう / 3 = はやい）
+    oldmaid: { enabled: true, minPlayers: 2, tempo: 2, cpuOnly: 0.55, thinkMs: [1700, 3000] }, // cpuOnly: 人が関わらない番を短くする倍率 / thinkMs: CPU が引く前に迷う時間
     // drawUntil: 出せるまで引く / stack: +2・+4 を重ねて回せる
     uno: { enabled: true, minPlayers: 2, handSize: 7, unoPenalty: 2, playUntilOne: false, drawUntil: false, stack: false },
     doubt: { enabled: true, minPlayers: 2, maxCards: 4, maxTurns: 150 }, // maxTurns 到達で手札の少ない順に決着
@@ -980,6 +981,7 @@ var RULE_OPTS = [
   ["uno", "stack", "UNO: +2 / +4 の重ね", null, "+2 には +2、+4 には +4 を重ねて次の人に回せる。重ねられない人は合計の枚数を引く。"],
   ["uno", "unoPenalty", "UNO: UNO 宣言忘れの罰（枚）", [0, 2, 4], "残り1枚で UNO と言わなかったときに引く枚数。0 なら罰なし。"],
   ["uno", "playUntilOne", "UNO: 最後まで順位を決める", null, "ON なら1人上がっても続けて全員の順位を決める。OFF なら1人上がったら終わり。"],
+  ["oldmaid", "tempo", "ババ抜き: 演出の速さ（1 ゆっくり / 2 ふつう / 3 はやい）", [1, 2, 3], "カードを引くときやめくるときの演出の長さを変える。"],
 ];
 function tableOpt(T) {
   if (!T.opt) {
@@ -2427,7 +2429,7 @@ var DAIFUGO = {
 };
 
 /* ---------- (2) ババ抜き Old Maid ---------- */
-function omDiscardPairs(hand) {
+function omDiscardPairs(hand, out) { // out: 捨てたカードを入れる配列（なくてもよい）
   var byRank = {},
     removed = 0;
   hand.forEach(function (c) {
@@ -2438,6 +2440,7 @@ function omDiscardPairs(hand) {
     var list = byRank[r];
     var pairs = Math.floor(list.length / 2) * 2;
     removeCards(hand, list.slice(0, pairs));
+    if (out) out.push.apply(out, list.slice(0, pairs));
     removed += pairs;
   }
   return removed;
@@ -2447,64 +2450,350 @@ function omTarget(M) {
   var t = nextActive(M, M.turn, 1);
   return t === M.turn ? -1 : t;
 }
+/* 演出は「何ミリ秒後に何をする」の並び（cues）で進める。その間は M.hold = true で、誰も操作できない。
+ *   手札が実際に動くのは最後の 1 回だけなので、途中で人が抜けてもカードの枚数はずれない。
+ *   M.d: sc = 進行中の演出 / hov = 引く人が指しているカード / push = つき出されたカード / grab = 演出で列から抜けているカード / top = 最後に捨てたカード */
+var OM_BEAT = "lowDrum1";
+function omSpeed(M, human) { return [1.35, 1, 0.6][clamp(M.opt.tempo || 2, 1, 3) - 1] * (human ? 1 : CFG.games.oldmaid.cpuOnly); }
+function omCue(M, cues) {
+  M.hold = true;
+  M.seq++;
+  M.d.hov = null;
+  M.d.sc = { t0: now(), i: 0, cues: cues.slice().sort(function (a, b) { return a[0] - b[0]; }) };
+  markDirty(M.T);
+}
+function omTense(M) {
+  var ti = omTarget(M);
+  return ti >= 0 && activeCount(M) === 2 && M.players[ti].hand.length <= 3;
+}
+// 画面の中央に大きく出す文字
+function big(pid, text, color, ms, size) {
+  if (!pid || !PL[pid]) return;
+  PL[pid].bigUntil = now() + ms;
+  setOpt(pid, "middleTextUpper", [S(text, color, true, size || "38px")]);
+}
+function shake(pid, power, ms) { if (pid) try { api.shakePlayerCamera(pid, power, ms); } catch (e) {} }
+function burst(pos, preset) {
+  try { api.playParticleEffect({ presetId: preset, pos1: [pos[0] - 0.3, pos[1], pos[2] - 0.3], pos2: [pos[0] + 0.3, pos[1] + 0.3, pos[2] + 0.3] }); } catch (e) {}
+}
+function puff(pos, texture, n, col) {
+  try {
+    api.playParticleEffect({
+      dir1: [-1, 1, -1], dir2: [1, 2.5, 1], pos1: [pos[0] - 0.4, pos[1], pos[2] - 0.4], pos2: [pos[0] + 0.4, pos[1] + 0.2, pos[2] + 0.4], texture: texture,
+      minLifeTime: 0.6, maxLifeTime: 1.4, minEmitPower: 0.6, maxEmitPower: 1.2, minSize: 0.18, maxSize: 0.34, manualEmitCount: n, gravity: [0, -1, 0],
+      colorGradients: [{ timeFraction: 0, minColor: col.concat(1), maxColor: [255, 255, 255, 1] }], velocityGradients: [{ timeFraction: 0, factor: 1, factor2: 1 }], blendMode: 1,
+    });
+  } catch (e) {}
+}
+function omEach(M, fn) { M.players.forEach(function (p, i) { if (p.pid) fn(p.pid, i, p); }); }
+function omSeatPos(M, pi) {
+  var T = M.T, s = T.seats[M.players[pi].si];
+  return [T.c[0] + s.dir[0] * CFG.render.stackDist, T.c[1] + 0.3, T.c[2] + s.dir[1] * CFG.render.stackDist];
+}
+// CPU のひとこと（裏向きの束の札に出る）。本当の反応のことも、はったりのこともある
+function omSay(M, pi, list) {
+  if (!M.players[pi].bot) return;
+  M.d.say = { pi: pi, text: pickOne(list), until: now() + 1800 };
+  markDirty(M.T);
+}
+function omTurn(M, pi) {
+  var d = M.d;
+  d.sc = d.hov = d.push = d.grab = d.grab2 = null;
+  stageClear(M.T);
+  setTurn(M, pi);
+  if (M.over || M.turn < 0) return;
+  var ti = omTarget(M), p = M.players[M.turn], tg = M.players[ti], tm = CFG.games.oldmaid.thinkMs;
+  if (p.pid && PL[p.pid]) PL[p.pid].pickCur = 0;
+  M.botAt = now() + rnd(tm[0], tm[1]) * omSpeed(M, !!(tg && tg.pid)) * (omTense(M) ? 1.5 : 1);
+  d.hovAt = now() + 350;
+  d.pushAt = tg && tg.bot && p.pid && !p.auto && tg.hand.length > 1 && Math.random() < 0.5 ? now() + rnd(700, 2200) : 0;
+  if (tg && tg.pid) sound(tg.pid, "uiClick", 0.4, 0.7);
+}
+// 引く人の指が card の上にある: 引かれる人には、そのカードが持ち上がって見える
+function omHover(M, ti, card) {
+  if (!card || M.d.hov === card.id) return;
+  var tg = M.players[ti];
+  M.d.hov = card.id;
+  sound(M.players[M.turn].pid, "uiClick", 0.2, 1.8);
+  if (tg.pid) isJoker(card) ? sound(tg.pid, OM_BEAT, 0.7, 1.2) : sound(tg.pid, "uiClick", 0.25, 1.5);
+  if (!M.d.say && Math.random() < (isJoker(card) ? 0.4 : 0.1)) omSay(M, ti, ["……！", "えっ", "そ、それは…", "ふーん…"]);
+  markDirty(M.T);
+}
+// 引く人（人間）がカードの上にカーソルを置いた・矢印で動かした
+function omPoint(T, p, k) {
+  var M = T.match, ti = M && M.key === "oldmaid" && !M.over && !M.d.sc && M.turn === playerIndex(M, p.pid) ? omTarget(M) : -1;
+  if (ti < 0) return;
+  var card = M.players[ti].hand[k];
+  if (!card || (p.pickCur === k && M.d.hov === card.id)) return;
+  p.pickCur = k;
+  p.ver++;
+  omHover(M, ti, card);
+}
+function omPush(M, pi, k) {
+  var ti = omTarget(M), pl = M.players[pi], dr = M.players[M.turn];
+  if (M.d.sc) return null;
+  if (pi !== ti) return "カードをつき出せるのは、引かれる番のときだけです。";
+  var card = pl.hand[clamp(k | 0, 0, pl.hand.length - 1)];
+  if (!card || (M.d.push !== card.id && now() - (M.d.pushT || 0) < 250)) return null;
+  M.d.pushT = now();
+  M.d.push = M.d.push === card.id ? null : card.id;
+  sound(pl.pid, "rpgBookFlip1", 0.5, 1.3);
+  if (M.d.push) {
+    sound(dr.pid, "rpgBookFlip1", 0.6, 1.1);
+    omSay(M, pi, ["これ、おすすめ", "どうぞどうぞ", "いいカードだよ", "引いてみる？"]);
+  }
+  markDirty(M.T);
+  return true;
+}
+function omMix(M, pi) {
+  var pl = M.players[pi];
+  if (M.d.sc || now() - (pl.mixAt || 0) < 1200) return null;
+  pl.mixAt = now();
+  if (pi === omTarget(M)) M.d.hov = M.d.push = null;
+  shuffle(pl.hand);
+  M.players.forEach(function (q) { sound(q.pid, "rpgBookFlip2", q === pl ? 0.6 : 0.3, 1.2); });
+  addLog(M, pl.name + " が手札をまぜた");
+  return true;
+}
+
+// 1 枚引く: 抜く → 中央へ → 間 → めくる → ペア / ババ / はずれ → 手札へ
+function omDraw(M, pi, ti, idx) {
+  var T = M.T, d = M.d, p = M.players[pi], tg = M.players[ti], card = tg.hand[idx], joker = isJoker(card), pair = null, C = CFG.colors;
+  for (var i = 0; i < p.hand.length; i++) if (!joker && !isJoker(p.hand[i]) && p.hand[i].r === card.r) pair = p.hand[i];
+  var sp = omSpeed(M, !!(p.pid || tg.pid)), tense = omTense(M), n = tg.hand.length, pk = p.hand.indexOf(pair), pn = p.hand.length;
+  var know = [p.pid, tg.pid].filter(Boolean);
+  var t1 = 600 * sp, t2 = t1 + (tense ? 1500 : 320) * sp, t3 = t2 + 130, t4 = t3 + (pair ? 1250 : 1150) * sp, t5 = t4 + 300 * sp;
+  // 見る人ごとの、抜く前の場所と、引いた人の手元
+  var src = function (v) { return v.pid && v.pid === p.pid ? fanPos(T, T.seats[p.si], idx, n, true).pos : v.pid && v.pid === tg.pid ? fanPos(T, T.seats[tg.si], idx, n).pos : omSeatPos(M, ti); };
+  var home = function (v, k) { return v.d + "" === snapDir(T.seats[p.si].dir) + "" && (v.pid === p.pid || !v.pid) ? fanPos(T, T.seats[p.si], k, Math.max(pn, 1)).pos : omSeatPos(M, pi); };
+  var cap = function (a, b, c) { if (d.sc) { d.sc.cap = [a, b, c]; markDirty(T); } };
+  var cues = [
+    [0, function () {
+      d.grab = card.id;
+      cap("この 1 枚を引く……", p.name + " が " + cardText(card) + " を抜いた！", p.name + " が " + tg.name + " から 1 枚引く……");
+      omEach(M, function (q) { sound(q, "rpgBookFlip1", know.indexOf(q) >= 0 ? 0.7 : 0.3, 1); });
+      stageSet(T, "a", stageViews(T, M, know), function (v) { return { card: card, face: !!v.pid && v.pid === tg.pid, from: src(v), to: stagePos(T, v.d, 0), ms: t1, arc: 0.35 }; });
+    }],
+    [t1, function () { stageSet(T, "a", stageViews(T, M, know), function (v) { return { card: card, big: true, face: !!v.pid && v.pid === tg.pid, from: stagePos(T, v.d, 0), shake: tense ? 0.03 : 0 }; }); }],
+    [t2, function () { if (p.pid || pair) flip(0.55); }],
+    [t2 + 65, function () { if (p.pid || pair) flip(0.14); }],
+    [t3, function () {
+      // めくる。引いた人と引かれた人だけに見える（ペアなら全員に見せる）
+      omEach(M, function (q) { sound(q, "rpgBookFlip3", know.indexOf(q) >= 0 ? 0.7 : 0.25, 1.4); });
+      if (pair) {
+        d.grab2 = pair.id;
+        stageSet(T, "a", stageViews(T, M, []), function (v) { return { card: card, big: true, face: true, from: stagePos(T, v.d, 0), to: stagePos(T, v.d, -0.52), ms: 260 * sp }; });
+        stageSet(T, "b", stageViews(T, M, []), function (v) { return { card: pair, big: true, face: true, from: home(v, pk), to: stagePos(T, v.d, 0.52), ms: 260 * sp, arc: 0.2 }; });
+        cap(null, null, null);
+        return;
+      }
+      stageSet(T, "a", stageViews(T, M, know), function (v) { return { card: card, big: true, face: !!v.pid, from: stagePos(T, v.d, 0), shake: joker && v.pid ? 0.05 : 0 }; });
+      if (joker) {
+        cap("ババを引いてしまった……ほかの人には黙っておこう", p.name + " にババを引かせた！", p.name + " が引いた……ペアなし");
+        big(p.pid, "ババ！！", C.joker, 2000, "56px");
+        shake(p.pid, 0.6, 600);
+        sound(p.pid, "horrorAccent1", 0.8, 1);
+        big(tg.pid, "ババが出ていった！", C.good, 1800);
+        sound(tg.pid, "exp_levelup", 0.6, 1.2);
+        if (Math.random() < 0.5) omSay(M, pi, ["……！", "うそ…", "やられた…"]);
+      } else {
+        cap(cardText(card) + " …ペアなし。手札に加えた", p.name + " はペアにならなかった", p.name + " が引いた……ペアなし");
+        big(p.pid, "ペアなし", C.dim, 1000, "28px");
+        if (Math.random() < 0.25) omSay(M, pi, ["……！", "うーん…", "はずれ…"]);
+      }
+    }],
+  ];
+  function flip(k) { stageSet(T, "a", stageViews(T, M, know), function (v) { return v.pid === p.pid && p.pid || pair && v.pid !== tg.pid ? { card: card, big: true, w: k, from: stagePos(T, v.d, 0) } : null; }); } // 回せないので、細くしてめくれたように見せる
+  if (tense) [0, 480, 960].forEach(function (x) { cues.push([t1 + x * sp, function () { omEach(M, function (q) { sound(q, OM_BEAT, 0.8, 1 + x / 2400); }); if (!x) big(p.pid, "……", C.gold, 1300); }]); });
+  if (pair) {
+    cues.push([t3 + 280 * sp, function () {
+      cap("ペア！ " + cardText(card) + " と " + cardText(pair) + " を捨てた", p.name + " のペアがそろった", p.name + " ペア！ " + cardText(card) + " " + cardText(pair));
+      omEach(M, function (q) { sound(q, "exp_collect", q === p.pid ? 0.8 : 0.4, 1.1); });
+      big(p.pid, "ペア！", C.gold, 1000, "46px");
+      if (p.pid) sound(p.pid, "successfulBowHit", 0.6, 1.2);
+      puff([T.c[0], T.c[1] + 0.6, T.c[2]], "glint", 14, [255, 214, 90]);
+    }]);
+    cues.push([t4, function () { stageMove(T, "a", function (v) { return stagePos(T, v.d, -0.25, true); }, 280 * sp); stageMove(T, "b", function (v) { return stagePos(T, v.d, -0.25, true); }, 280 * sp); }]);
+  } else cues.push([t4, function () {
+    stageSet(T, "a", stageViews(T, M, know), function (v) { return { card: card, face: !!v.pid, from: stagePos(T, v.d, 0), to: home(v, pn >> 1), ms: 300 * sp, arc: 0.1 }; });
+  }]);
+  cues.push([t5, function () { omSettle(M, pi, ti, card, pair); }]);
+  omCue(M, cues);
+}
+// 手札を実際に動かす。上がり・一騎打ち・決着の演出があれば続ける
+function omSettle(M, pi, ti, card, pair) {
+  var p = M.players[pi], tg = M.players[ti], C = CFG.colors, outs = [], cues = [], at = 0;
+  stageClear(M.T);
+  M.d.grab = M.d.grab2 = null;
+  if (tg.hand.indexOf(card) >= 0) { // 念のため: まだ相手の手札にあるときだけ動かす
+    removeCards(tg.hand, [card]);
+    if (pair) {
+      removeCards(p.hand, [pair]);
+      M.d.discarded += 2;
+      M.d.top = card;
+    } else p.hand.push(card);
+  }
+  shuffle(p.hand);
+  shuffle(tg.hand);
+  msg(p.pid, cardText(card) + " を引きました" + (pair ? "。ペアを捨てました。" : "。"), pair ? C.good : C.text);
+  msg(tg.pid, p.name + " があなたの " + cardText(card) + " を引きました。", C.dim);
+  addLog(M, p.name + " が " + tg.name + " から引きました" + (pair ? "（ペア！）" : ""));
+  [ti, pi].forEach(function (i) { if (!M.players[i].hand.length && !M.players[i].out) { finishPlayer(M, i); outs.push(i); } });
+  outs.forEach(function (i) {
+    var q = M.players[i];
+    cues.push([at, function () {
+      M.d.sc.cap = [q.name + " が " + q.place + " 位で上がり！"];
+      omEach(M, function (x) { big(x, x === q.pid ? q.place + " 位で上がり！" : q.name + " が上がり！", x === q.pid ? C.gold : C.accent, 1400, x === q.pid ? "46px" : "32px"); sound(x, "crowdCheer", x === q.pid ? 0.8 : 0.35, 1); });
+      burst(omSeatPos(M, i), "yellowFirecrackerSmall");
+      markDirty(M.T);
+    }]);
+    at += 1500 * omSpeed(M, true);
+  });
+  if (activeCount(M) <= 1) return omFinale(M, cues, at);
+  if (activeCount(M) === 2 && !M.d.duel && M.players.length > 2) {
+    M.d.duel = true;
+    cues.push([at, function () {
+      var two = M.players.filter(function (q) { return !q.out; });
+      M.d.sc.cap = [two[0].name + " と " + two[1].name + "、どちらかがババを持っている……"];
+      omEach(M, function (x, i, q) { big(x, "最後の一騎打ち！", q.out ? C.accent : "#ff5252", 1900, "46px"); sound(x, "ominousBellHit", 0.7, 1); if (!q.out) shake(x, 0.25, 400); });
+      markDirty(M.T);
+    }]);
+    at += 2000 * omSpeed(M, true);
+  }
+  var next = function () { omTurn(M, nextActive(M, pi, 1)); };
+  if (!cues.length) return next();
+  cues.push([at, next]);
+  omCue(M, cues);
+}
+// 決着: 残った 1 枚を中央でめくって、全員に見せる
+function omFinale(M, cues, at) {
+  var T = M.T, C = CFG.colors, li = -1, sp = omSpeed(M, true);
+  M.players.forEach(function (q, i) { if (!q.out) li = i; });
+  if (li < 0) return endMatch(M, false);
+  var L = M.players[li], card = L.hand.filter(isJoker)[0] || L.hand[0], show = function (o) { stageSet(T, "a", stageViews(T, M, []), function (v) { return { card: card, big: true, face: o.face, w: o.w, from: o.from ? omSeatPos(M, li) : stagePos(T, v.d, 0), to: stagePos(T, v.d, 0), ms: o.from ? 700 * sp : 0, arc: 0.3, shake: o.shake }; }); };
+  M.turn = li;
+  cues.push([at, function () {
+    M.d.grab = card.id;
+    M.d.sc.cap = ["最後に残った 1 枚は……"];
+    show({ from: true });
+    omEach(M, function (x) { sound(x, "suspenseRiser", 0.6, 1.2); });
+    markDirty(T);
+  }]);
+  cues.push([at + 750 * sp, function () { show({ shake: 0.04 }); }]);
+  [900, 1350].forEach(function (x) { cues.push([at + x * sp, function () { omEach(M, function (q) { sound(q, OM_BEAT, 0.8, 1); }); }]); });
+  var t = at + 1900 * sp;
+  cues.push([t, function () { show({ w: 0.55 }); }], [t + 65, function () { show({ w: 0.14 }); }]);
+  cues.push([t + 130, function () {
+    show({ face: true });
+    M.d.sc.cap = ["ババを持っていたのは " + L.name + "！"];
+    omEach(M, function (x) {
+      var me = x === L.pid;
+      big(x, me ? "ババはあなた……負け！" : L.name + " がババ！", me ? "#ff5252" : C.gold, 2600, "46px");
+      sound(x, me ? "horrorFright" : "laugh1", me ? 0.8 : 0.5, 1);
+      if (me) shake(x, 0.8, 800);
+    });
+    puff(omSeatPos(M, li), "scary_face", 10, [190, 90, 255]);
+    addLog(M, L.name + " がジョーカーを持ったまま負け！", true, C.warn);
+    markDirty(T);
+  }]);
+  cues.push([t + 2700 * sp, function () { M.d.sc = null; endMatch(M, false); }]);
+  omCue(M, cues);
+}
+
 var OLDMAID = {
   key: "oldmaid",
   name: "ババ抜き",
-  howto: "次の人から1枚引き、ペアは捨てる。最後にジョーカーを持っていたら負け！",
+  howto: "次の人から1枚引き、ペアは捨てる。最後にジョーカーを持っていたら負け！ 引かれる番のときは、自分のカードをクリックするとつき出して惑わせられます。",
   ui: "pick",
   setup: function (M) {
-    var deck = shuffle(trumpDeck(1));
+    var deck = shuffle(trumpDeck(1)), T = M.T, C = CFG.colors, sp, most = 0, cues;
     dealAll(M, deck);
-    var total = 0;
+    var total = 0, away = [];
     M.players.forEach(function (p) {
-      total += omDiscardPairs(p.hand);
+      p.pairs = omDiscardPairs(p.hand, away) / 2;
+      total += p.pairs * 2;
       shuffle(p.hand);
+      most = Math.max(most, p.hand.length);
     });
-    M.d = { discarded: total };
+    M.d = { discarded: total, top: null, show: 1 };
     addLog(M, "捨てたペア: " + total / 2 + " 組");
     M.players.forEach(function (p, i) {
       if (!p.hand.length) finishPlayer(M, i);
     });
     if (activeCount(M) <= 1) return endMatch(M, false);
-    var starters = [];
-    M.players.forEach(function (p, i) {
-      if (!p.out) starters.push(i);
-    });
-    setTurn(M, pickOne(starters));
+    // 配る → ペアを捨てる → ババを持っている人だけが知る → 開始
+    sp = omSpeed(M, true);
+    var t1 = Math.max(12, most) * 90 * sp, t2 = t1 + 900 * sp;
+    cues = [[0, function () {
+      M.d.sc.cap = ["カードを配っています……"];
+      omEach(M, function (x) { big(x, "ババ抜き", C.joker, 1500, "50px"); });
+      M.players.forEach(function (p, i) { for (var k = 0; k < 3; k++) omFly(M, i, false, (k * M.players.length + i) * 80 * sp, 380 * sp); });
+    }]];
+    for (var k = 1; k <= most; k++) (function (k) {
+      cues.push([k * 90 * sp, function () { M.d.show = k; if (k % 2) omEach(M, function (x) { sound(x, "rpgBookFlip1", 0.3, 1.5); }); markDirty(T); }]);
+    })(k);
+    cues.push([t1, function () {
+      M.d.show = 99;
+      M.d.top = away[away.length - 1] || null;
+      M.d.sc.cap = ["同じ数字のペアを捨てる: 全部で " + total / 2 + " 組"];
+      M.players.forEach(function (p, i) { for (var k = 0; k < Math.min(2, p.pairs); k++) omFly(M, i, true, k * 140 * sp, 420 * sp); });
+      omEach(M, function (x) { sound(x, "exp_collect", 0.5, 0.9); });
+      markDirty(T);
+    }]);
+    cues.push([t2, function () {
+      M.d.sc.cap = ["ババは、だれかの手の中に……"];
+      omEach(M, function (x, i, p) {
+        var has = p.hand.some(isJoker);
+        big(x, has ? "ババを持っている……" : "ババは持っていない", has ? C.joker : C.good, 1700, "34px");
+        sound(x, has ? "horrorAccent1" : "uiClick", has ? 0.6 : 0.4, 1);
+        if (has) shake(x, 0.3, 400);
+      });
+      markDirty(T);
+    }]);
+    cues.push([t2 + 1700 * sp, function () {
+      var starters = [];
+      M.players.forEach(function (p, i) {
+        if (!p.out) starters.push(i);
+      });
+      omTurn(M, pickOne(starters));
+    }]);
+    omCue(M, cues);
+  },
+  tick: function (M, t) {
+    var d = M.d, sc = d.sc;
+    if (d.say && t >= d.say.until) { d.say = null; markDirty(M.T); }
+    if (sc) {
+      while (d.sc === sc && !M.over && sc.i < sc.cues.length && t - sc.t0 >= sc.cues[sc.i][0]) sc.cues[sc.i++][1]();
+      return;
+    }
+    var ti = omTarget(M);
+    if (ti < 0) return;
+    var p = M.players[M.turn], tg = M.players[ti];
+    if (omTense(M) && t >= (d.beatAt || 0)) { // 一騎打ちの終盤は、鼓動が鳴り続ける
+      d.beatAt = t + 950;
+      omEach(M, function (x) { sound(x, OM_BEAT, 0.4, 0.9); });
+    }
+    if ((p.bot || p.auto) && t >= d.hovAt && M.botAt - t > 300) { // CPU は、どれを引くか迷う
+      d.hovAt = t + rnd(330, 700);
+      omHover(M, ti, pickOne(tg.hand));
+    }
+    if (d.pushAt && t >= d.pushAt) { // CPU がカードをつき出す: ババのことも、そうでないこともある
+      d.pushAt = 0;
+      var jk = tg.hand.findIndex(isJoker);
+      if (tg.bot) omPush(M, ti, jk >= 0 && Math.random() < 0.5 ? jk : rint(tg.hand.length));
+    }
   },
   act: function (M, pi, a) {
+    if (a.type === "push") return omPush(M, pi, a.index);
+    if (a.type === "mix") return omMix(M, pi);
+    if (M.d.sc) return null; // 演出中
     if (M.turn !== pi) return "あなたの番ではありません。";
-    if (a.type !== "pick") return "引くカードを選んでください（矢印＋Z、またはカードを右クリック）。";
+    if (a.type !== "pick") return "引くカードを選んでください（矢印＋Z、またはカードをクリック）。";
     var ti = omTarget(M);
     if (ti < 0) return "引ける相手がいません。";
-    var p = M.players[pi],
-      tg = M.players[ti];
-    var idx = clamp(a.index | 0, 0, tg.hand.length - 1);
-    var card = tg.hand.splice(idx, 1)[0];
-    if (!card) return "そこにカードはありません。";
-    var pair = null;
-    if (!isJoker(card)) {
-      for (var i = 0; i < p.hand.length; i++) if (!isJoker(p.hand[i]) && p.hand[i].r === card.r) pair = p.hand[i];
-    }
-    if (pair) {
-      removeCards(p.hand, [pair]);
-      M.d.discarded += 2;
-    } else p.hand.push(card);
-    shuffle(p.hand);
-    shuffle(tg.hand);
-    msg(p.pid, cardText(card) + " を引きました" + (pair ? "。ペアを捨てました。" : "。"), pair ? CFG.colors.good : CFG.colors.text);
-    msg(tg.pid, p.name + " があなたの " + cardText(card) + " を引きました。", CFG.colors.dim);
-    addLog(M, p.name + " が " + tg.name + " から引きました" + (pair ? "（ペア！）" : ""));
-    if (!tg.hand.length) finishPlayer(M, ti);
-    if (!p.hand.length) finishPlayer(M, pi);
-    if (activeCount(M) <= 1) {
-      M.players.forEach(function (q) {
-        if (!q.out) addLog(M, q.name + " がジョーカーを持ったまま負け！", true, CFG.colors.warn);
-      });
-      endMatch(M, false);
-      return true;
-    }
-    setTurn(M, nextActive(M, pi, 1));
+    var tg = M.players[ti];
+    if (!tg.hand.length) return "そこにカードはありません。";
+    omDraw(M, pi, ti, clamp(a.index | 0, 0, tg.hand.length - 1));
     return true;
   },
   timeout: function (M, pi) {
@@ -2512,43 +2801,68 @@ var OLDMAID = {
     if (ti >= 0) OLDMAID.act(M, pi, { type: "pick", index: rint(M.players[ti].hand.length) });
   },
   bot: function (M, pi) {
-    OLDMAID.timeout(M, pi);
+    var ti = omTarget(M), h = ti >= 0 ? M.players[ti].hand : [], want = M.d.push && Math.random() < 0.45 ? M.d.push : M.d.hov;
+    var k = h.findIndex(function (c) { return c.id === want; });
+    if (ti >= 0) OLDMAID.act(M, pi, { type: "pick", index: k >= 0 ? k : rint(h.length) });
   },
   interactor: function (M, pi) {
-    // ババ抜きでは「引く人」が相手の手札を右クリックで選べる
+    // ババ抜きでは「引く人」が相手の手札をクリックで選べる
     if (M.turn < 0 || M.over) return null;
     if (omTarget(M) !== pi) return null;
     var dr = M.players[M.turn];
     return dr.pid && !dr.auto ? dr.pid : null;
   },
   interactPrompt: "このカードを引く",
+  // 画面下の 1 行: 演出中の説明と、引かれる人への案内（空なら、いつもの表示）
+  aside: function (M, vpi) {
+    var sc = M.d.sc, ti = omTarget(M);
+    if (sc) {
+      if (!sc.cap) return " ";
+      var k = sc.cap.length < 3 ? 0 : vpi === M.turn ? 0 : vpi === ti ? 1 : 2;
+      return sc.cap[k] || " ";
+    }
+    if (vpi < 0 || vpi !== ti || M.turn < 0) return "";
+    var hc = null;
+    M.players[ti].hand.forEach(function (c) { if (c.id === M.d.hov) hc = c; });
+    if (hc && isJoker(hc)) return "ババに手がかかっている……！（" + M.players[M.turn].name + " が選んでいます）";
+    return M.players[M.turn].name + " があなたのカードを選んでいます。クリック / Z でつき出して惑わせよう";
+  },
   info: function (M, vpi) {
     var C = CFG.colors;
     var out = [S("捨てたペア: " + M.d.discarded / 2 + " 組\n", C.dim)];
     var ti = omTarget(M);
     if (ti >= 0 && M.turn >= 0) out.push(S(M.players[M.turn].name + " → " + M.players[ti].name + " から引く\n", C.text));
-    if (vpi >= 0 && vpi === M.turn && ti >= 0) {
+    if (vpi >= 0 && vpi === M.turn && ti >= 0 && !M.d.sc) {
       var p = PL[M.players[vpi].pid];
       var n = M.players[ti].hand.length;
       var cur = p ? clamp(p.pickCur, 0, n - 1) : 0;
-      out.push(S(M.players[ti].name + " から引くカード:\n", C.accent, true));
-      for (var i = 0; i < n; i++) {
-        out.push(S(i === cur ? ">[" + (i + 1) + "]< " : " [" + (i + 1) + "]  ", i === cur ? C.gold : C.text, i === cur));
-        if (i % 8 === 7) out.push(S("\n"));
+      if (CFG.render.meshes) out.push(S(M.players[ti].name + " の " + n + " 枚のうち " + (cur + 1) + " 枚目を選択中\n", C.gold, true));
+      else {
+        out.push(S(M.players[ti].name + " から引くカード:\n", C.accent, true));
+        for (var i = 0; i < n; i++) {
+          out.push(S(i === cur ? ">[" + (i + 1) + "]< " : " [" + (i + 1) + "]  ", i === cur ? C.gold : C.text, i === cur));
+          if (i % 8 === 7) out.push(S("\n"));
+        }
+        out.push(S("\n"));
       }
-      out.push(S("\n"));
     }
     return out;
   },
   center: function (M) {
-    return { color: CFG.render.pileWhite, label: [S("ペア " + M.d.discarded / 2 + "組", "#333333", true)], bg: CFG.colors.tagBg };
+    // 最後に捨てたカードを表向きに置く。組数は右の HUD に出す（引く相手のカードに札が重なるため）
+    return { card: M.d.top, scale: 1.1, color: CFG.render.pileWhite, label: M.d.top ? null : [S("ペア " + M.d.discarded / 2 + "組", "#333333", true)], bg: CFG.colors.tagBg };
   },
   buttons: function (M, pi) {
-    if (M.turn !== pi) return [];
-    return NAV_BTNS.concat([btn("play", "hand", "KeyZ", "選んだカードを引く")]);
+    var mix = btn("mix", "arrows-rotate", "KeyR", "手札をまぜる");
+    if (M.d.sc || M.turn < 0) return [];
+    if (M.turn === pi) return NAV_BTNS.concat([btn("play", "hand", "KeyZ", "選んだカードを引く"), mix]);
+    if (omTarget(M) === pi) return NAV_BTNS.concat([btn("play", "arrow-up", "KeyZ", "カードをつき出す / 戻す"), mix]);
+    return [mix];
   },
   hint: function (M, pi) {
-    return M.turn === pi ? "矢印で選んで Z で引く（相手のカードを右クリックでも可）" : "自分の番を待ってください";
+    var ti = omTarget(M);
+    if (M.turn === pi && M.d.push && ti >= 0) return M.players[ti].name + " が 1 枚つき出してきた！ 引く？ 引かない？";
+    return M.turn === pi ? "引きたいカードをクリック（矢印＋Z でも可）" : "自分の番を待ってください";
   },
   title: function (M, place, n) {
     if (place === n) return "負け";
@@ -3380,6 +3694,7 @@ var SUIT_PIX = {
   D: ["00100", "01110", "11111", "01110", "00100"],
   S: ["00100", "01110", "11111", "11111", "00100"],
   C: ["01110", "01110", "11111", "11111", "00100"],
+  J: ["0111110", "1111111", "1001001", "1001001", "1111111", "0101010", "0101010"], // ジョーカー（ババ）: どくろ
 };
 // UNO の記号（本家の絵柄に寄せたドット絵）
 var UNO_PIX = {
@@ -3493,7 +3808,7 @@ function faceSpec(c, suits, lite) {
   var blk = isJoker(c) ? B.joker : isRedSuit(c) ? B.red : B.black;
   // 数字は左上に大きく、マークはその下に少し離して描く
   var hgt = addText(textRows(isJoker(c) ? "JK" : RANK_TXT[c.r]), blk, yt);
-  if (suits && !isJoker(c)) L.push({ rows: SUIT_PIX[c.s], block: blk, px: R.suitPx, x: x0, y: yt - hgt - R.suitGap });
+  if (suits) L.push({ rows: SUIT_PIX[isJoker(c) ? "J" : c.s], block: blk, px: isJoker(c) ? R.suitPx * 0.8 : R.suitPx, x: x0, y: yt - hgt - R.suitGap });
   return { frame: isJoker(c) ? R.frameJoker : isRedSuit(c) ? R.frameRed : R.frameBlack, inner: R.faceWhite, layers: L };
 }
 var COST_CACHE = {};
@@ -3549,6 +3864,9 @@ function buildCard(T, card, pos, ax, opt) {
     } else if (opt.hideFor) {
       VISBASE[id] = { hf: opt.hideFor };
       setFor(opt.hideFor, id, "canSee", false);
+    } else if (opt.hs && opt.hs.length) {
+      VISBASE[id] = { hs: opt.hs };
+      opt.hs.forEach(function (q) { setFor(q, id, "canSee", false); });
     }
     g.parts.push({ id: id, off: off });
     return id;
@@ -3598,16 +3916,17 @@ function moveCard(g, pos) {
 /* ---- 引いたカードの演出: 山札 → 手札。本人には表向きのカードが、ほかの人には裏向きのカードが飛ぶ ---- */
 function deckPos(T, d) { return vadd([T.c[0], T.c[1], T.c[2]], flatAxes(d), 0.18, 0.42, 0); }
 function flyAt(a, from, to) {
-  var k = clamp((now() - a.t0) / Math.max(1, CFG.render.drawMs), 0, 1),
+  var k = clamp((now() - a.t0) / Math.max(1, a.ms || CFG.render.drawMs), 0, 1),
     e = 1 - (1 - k) * (1 - k); // 最後をゆっくり
   return [from[0] + (to[0] - from[0]) * e, from[1] + (to[1] - from[1]) * e + Math.sin(k * Math.PI) * 0.35, from[2] + (to[2] - from[2]) * e];
 }
 function animTable(T) {
   var V = T.view;
+  stageTick(T);
   for (var i = V.fly.length - 1; i >= 0; i--) {
     var f = V.fly[i],
       p = flyAt(f, f.from, f.to);
-    if (now() >= f.t0 + CFG.render.drawMs) {
+    if (now() >= f.t0 + (f.ms || CFG.render.drawMs)) {
       killMesh(f.id);
       V.fly.splice(i, 1);
     } else if (now() >= f.t0)
@@ -3656,6 +3975,72 @@ function renderFx(T, M) {
     });
   });
 }
+/* ---- ババ抜きの演出（中央で大きく見せるカード）----
+ *   view: { pid, d } = その人だけに見える 1 組 / { d, hs, c0 } = 同じ向きに座っている人たちに見える 1 組（hs の人には見せない） */
+function stageViews(T, M, know) {
+  var out = [];
+  know.forEach(function (pid) {
+    var p = PL[pid], s = p && p.t === T.i ? T.seats[p.s] : null;
+    if (s) out.push({ pid: pid, d: snapDir(s.dir) });
+  });
+  centerDirs(T, M).forEach(function (d, i) {
+    var other = M.players.some(function (q) { return q.pid && know.indexOf(q.pid) < 0 && T.seats[q.si] && snapDir(T.seats[q.si].dir) + "" === d + ""; });
+    if (other || !i) out.push({ pid: null, d: d, hs: know, c0: !i }); // 先頭の組は、席についていない人にも見せる
+  });
+  return out;
+}
+function stagePos(T, d, u, low) { return vadd([T.c[0], T.c[1], T.c[2]], flatAxes(d), low ? 0.12 : 0.55, u, 0); }
+function stageKill(T, name) {
+  T.view.stage = (T.view.stage || []).filter(function (q) {
+    if (name && q.name !== name) return true;
+    killCard(q.g);
+    return false;
+  });
+}
+function stageClear(T) { stageKill(T, null); }
+// fn(view) -> { card, face, big, w(幅の倍率), from, to, ms, arc, shake } か null（その人の分は今のまま）
+function stageSet(T, name, views, fn) {
+  if (!CFG.render.meshes) return;
+  var made = [];
+  views.forEach(function (v) {
+    var o = fn(v), vk = v.pid || "d" + v.d;
+    if (!o) return;
+    var fresh = scaledRender(o.big ? 2 : 1, function () {
+      if (o.w) CFG.render.cardW *= o.w;
+      return buildCard(T, o.card, o.from, flatAxes(v.d), { face: !!o.face, suits: views.length < 4, owner: v.pid, hs: v.hs, info: { type: "part", t: T.i, cd: v.d + "", c0: !!v.c0 } });
+    });
+    made.push({ name: name, vk: vk, v: v, g: fresh, from: o.from, to: o.to || o.from, t0: now(), ms: o.ms || 0, arc: o.arc || 0, shake: o.shake || 0 });
+  });
+  // 新しいカードを出してから古いカードを消す（一瞬消えて見えるのを防ぐ）。人ごとの組から全員の組へ替わるときは、全部入れ替える
+  var kinds = {}, whole = false;
+  made.forEach(function (q) { kinds[q.vk] = 1; });
+  whole = made.length === views.length;
+  T.view.stage = (T.view.stage || []).filter(function (q) {
+    if (q.name !== name || !(whole || kinds[q.vk])) return true;
+    killCard(q.g);
+    return false;
+  }).concat(made);
+}
+function stageMove(T, name, to, ms) {
+  (T.view.stage || []).forEach(function (q) {
+    if (q.name !== name) return;
+    q.from = q.g.pos.slice(); q.to = to(q.v); q.t0 = now(); q.ms = ms; q.arc = 0; q.shake = 0;
+  });
+}
+function stageTick(T) {
+  (T.view.stage || []).forEach(function (q) {
+    var k = q.ms ? clamp((now() - q.t0) / q.ms, 0, 1) : 1, e = 1 - (1 - k) * (1 - k), s = q.shake ? Math.sin(now() / 28) * q.shake : 0;
+    moveCard(q.g, [0, 1, 2].map(function (i) { return q.from[i] + (q.to[i] - q.from[i]) * e + (i === 1 ? Math.sin(k * Math.PI) * q.arc : s); }));
+  });
+}
+// 裏向きのカードを、中央と席のあいだで飛ばす（配る・ペアを捨てる）
+function omFly(M, pi, back, wait, ms) {
+  var R = CFG.render, T = M.T, seat = T.seats[M.players[pi].si];
+  if (!R.meshes || !R.drawMs || !seat || T.view.fly.length >= 18) return;
+  var bs = axisSize(flatAxes(snapDir(seat.dir)), R.cardW, R.cardH, 0.03), a = [T.c[0], T.c[1] + 0.15, T.c[2]], b = omSeatPos(M, pi);
+  var id = createMesh("Box", { width: bs[0], height: bs[1], depth: bs[2], diffuseColor: R.backTrump, hideDist: R.hideDist }, back ? b : a, { type: "part", t: T.i });
+  if (id) T.view.fly.push({ id: id, from: back ? b : a, to: back ? a : b, t0: now() + wait, ms: ms });
+}
 function killCard(g) {
   if (!g) return;
   for (var i = 0; i < g.parts.length; i++) killMesh(g.parts[i].id);
@@ -3682,6 +4067,7 @@ function clearTableView(T) {
   for (var k in T.view.centers) killCenter(T, k);
   T.view.fly.forEach(function (f) { killMesh(f.id); });
   T.view.fly = [];
+  stageClear(T);
 }
 
 function snapDir(d) {
@@ -3797,8 +4183,8 @@ function renderCenterFor(T, M, key, cdir) {
     C.card = null;
     C.key = ck;
     if (info.card)
-      C.card = scaledRender(R.centerScale || 1, function () {
-        return buildCard(T, info.card, vadd(base, cax, R.cardT / 2 + 0.005, info.deck ? -0.42 : -0.25, 0), cax, { face: true, suits: true, info: mi("pile") });
+      C.card = scaledRender(info.scale || R.centerScale || 1, function () {
+        return buildCard(T, info.card, vadd(base, cax, R.cardT / 2 + 0.005, info.scale ? 0 : info.deck ? -0.42 : -0.25, 0), cax, { face: true, suits: true, info: mi("pile") });
       });
   }
   // カードがないとき（ダウトの山・ババ抜きの捨て札）は箱で表示
@@ -3819,7 +4205,7 @@ function renderCenterFor(T, M, key, cdir) {
     C.labelKey = "";
   }
   if (!C.list) {
-    C.list = createMesh("Box", { width: 0.04, height: 0.02, depth: 0.04, diffuseColor: [20, 28, 34], hideDist: R.hideDist }, vadd(base, cax, 0.02, 0, R.listV), mi("part"));
+    C.list = createMesh("Box", { width: 0.04, height: 0.02, depth: 0.04, diffuseColor: [20, 28, 34], hideDist: R.hideDist }, vadd(base, cax, 0.02, 0, R.listV - (M.key === "oldmaid" ? 0.42 : 0)), mi("part")); // ババ抜きは中央に大きいカードを出すので、手前に寄せる
     C.listKey = "";
   }
   var list = countList(M),
@@ -3878,6 +4264,8 @@ function renderHands(T, M) {
   M.players.forEach(function (p, pi) {
     if (!p.out && p.hand.length) fixed += pi === omTi ? p.hand.length + 2 : 1;
   });
+  var om = M.key === "oldmaid", pushTi = om && !M.over && !M.d.sc ? omTarget(M) : -1; // pushTi: 今引かれる人（自分のカードをつき出せる）
+  if (om) fixed += (centerDirs(T, M).length < 3 ? 36 : 24) * centerDirs(T, M).length; // 中央で大きく見せるカードの分を空けておく
   var humans = M.players.filter(function (p) {
     return p.pid && !p.out && p.hand.length;
   });
@@ -3894,7 +4282,7 @@ function renderHands(T, M) {
     }
     v = seatView(T, si);
     v.owner = p.pid;
-    var n = p.out ? 0 : p.hand.length;
+    var n = p.out ? 0 : om && M.d.show ? Math.min(M.d.show, p.hand.length) : p.hand.length; // ババ抜きの配り始めは 1 枚ずつ増える
     var pr = p.pid ? PL[p.pid] : null;
 
     // --- 本人用の表向きカード（本人にだけ見える） ---
@@ -3902,7 +4290,7 @@ function renderHands(T, M) {
     if (p.pid && n) {
       var left = share - 1; // カーソル分
       // 0: 名札だけ / 1: 数字だけ（ふちなし） / 2: ふち付き / 3: ふち + マーク。全カードに数字を付け、余ったら順に上げる
-      p.hand.forEach(function (c, ci) {
+      p.hand.slice(0, n).forEach(function (c, ci) {
         var cost = cardCost(c, false, true);
         plan[c.id] = cost + (n - ci - 1) <= left ? 1 : 0;
         left -= plan[c.id] ? cost : 1;
@@ -3921,9 +4309,11 @@ function renderHands(T, M) {
     var keep = {};
     for (var k = 0; k < n && p.pid; k++) {
       var card = p.hand[k];
+      if (om && (card.id === M.d.grab || card.id === M.d.grab2)) continue; // 演出で中央へ動いているカード
       var fp = fanPos(T, seat, k, n);
       var sel = pr && pr.sel.indexOf(card.id) >= 0;
-      var pos = fp.flat ? vadd(fp.pos, fp.ax, sel ? 0.07 : 0, 0, sel ? R.liftSelected * 1.6 : 0) : [fp.pos[0], fp.pos[1] + (sel ? R.liftSelected : 0), fp.pos[2]];
+      var up = pi !== pushTi ? 0 : M.d.push === card.id ? 0.24 : M.d.hov === card.id ? 0.1 : 0; // 引く人が指しているカード・つき出したカードは持ち上がる
+      var pos = up && fp.flat ? vadd(fp.pos, fp.ax, 0.09, 0, up) : fp.flat ? vadd(fp.pos, fp.ax, sel ? 0.07 : 0, 0, sel ? R.liftSelected * 1.6 : 0) : [fp.pos[0], fp.pos[1] + (sel ? R.liftSelected : 0), fp.pos[2]];
       var mode = plan[card.id];
       var g = v.faces[card.id];
       var an = g ? g.anim : null;
@@ -3952,11 +4342,12 @@ function renderHands(T, M) {
         g.lbl = "1";
         setFor(p.pid, g.body, R.labelSetting, labelObj(tinyToks(card), tagBg(card)));
       }
-      var who = M.H.interactor ? null : p.pid;
+      var who = M.H.interactor && pi !== pushTi ? null : p.pid;
       if (g.inter !== who) {
+        if (!who) setFor(g.inter, g.body, "interactable", false);
         if (who) {
           setFor(who, g.body, "interactable", true);
-          setFor(who, g.body, "interactionPrompt", M.H.ui === "single" ? "カードを選ぶ" : "カードを選択");
+          setFor(who, g.body, "interactionPrompt", om ? "つき出す / 戻す" : M.H.ui === "single" ? "カードを選ぶ" : "カードを選択");
         }
         g.inter = who;
       }
@@ -3967,14 +4358,14 @@ function renderHands(T, M) {
     }
 
     // --- カーソル（本人にだけ見える金色の目印） ---
-    var showCur = pr && n && M.H.ui !== "pick";
+    var showCur = pr && n && (M.H.ui !== "pick" || pi === pushTi);
     if (showCur) {
       var ci = clamp(pr.cursor, 0, n - 1);
       var cfp = fanPos(T, seat, ci, n);
       // 寝かせた手札: カードのまわりに金色の枠を出す。立てた手札: 足元に目印
-      var csel = pr.sel.indexOf(p.hand[ci].id) >= 0;
+      var csel = pr.sel.indexOf(p.hand[ci].id) >= 0, cup = om && M.d.push === p.hand[ci].id ? 0.24 : om && M.d.hov === p.hand[ci].id ? 0.1 : 0;
       var cs = cfp.flat ? axisSize(cfp.ax, R.cardW + 0.12, R.cardH + 0.12, 0.016) : [0.08, 0.08, 0.08];
-      var cpos = cfp.flat ? vadd(cfp.pos, cfp.ax, -R.cardT / 2 - 0.012 + (csel ? 0.07 : 0), 0, csel ? R.liftSelected * 1.6 : 0) : vadd([cfp.pos[0], T.c[1] + 0.04, cfp.pos[2]], cfp.ax, 0.12, 0, 0);
+      var cpos = cfp.flat ? vadd(cfp.pos, cfp.ax, -R.cardT / 2 - 0.012 + (csel ? 0.07 : cup ? 0.09 : 0), 0, csel ? R.liftSelected * 1.6 : cup) : vadd([cfp.pos[0], T.c[1] + 0.04, cfp.pos[2]], cfp.ax, 0.12, 0, 0);
       if (!v.cursor) {
         v.cursor = createMesh("Box", { width: cs[0], height: cs[1], depth: cs[2], diffuseColor: [255, 170, 0], emissiveColor: [200, 110, 0], hideDist: R.hideDist }, cpos, { type: "part", t: T.i });
         if (v.cursor) {
@@ -3997,7 +4388,13 @@ function renderHands(T, M) {
     for (var b = 0; b < nb; b++) {
       var bp = R.handFlat ? fanPos(T, T.seats[PL[drawer] ? PL[drawer].s : si] || seat, b, n, true) : fanPos(T, seat, b, n); // 引く人の正面に並べる
       var bpos = bp.flat ? bp.pos : vadd(bp.pos, bp.ax, -0.01, 0, 0);
-      var bg = v.backs[b];
+      var bg = v.backs[b], bid = p.hand[b].id, base = bpos;
+      if (bid === M.d.grab) { // 抜かれたカードの場所は空けておく
+        killCard(bg);
+        v.backs[b] = null;
+        continue;
+      }
+      if (bp.flat && !M.d.sc) bpos = vadd(bpos, bp.ax, M.d.push === bid || M.d.hov === bid ? 0.1 : 0, 0, M.d.push === bid ? -0.2 : 0); // つき出されたカードは引く人の方へ、指しているカードは少し浮く
       var bk = bp.d + (R.handFlat ? drawer : ""); // 並べたカードは引く人にだけ見せる（ほかの人の手札と重なるため）
       if (bg && bg.d !== bk) {
         killCard(bg);
@@ -4008,6 +4405,7 @@ function renderHands(T, M) {
         bg.inter = null;
         bg.d = bk;
       } else moveCard(bg, bpos);
+      bg.base = base;
       if (bg.body && bg.inter !== drawer) {
         if (bg.inter) setFor(bg.inter, bg.body, "interactable", false);
         setFor(drawer, bg.body, "interactable", true);
@@ -4041,10 +4439,11 @@ function renderHands(T, M) {
       }
       // 束の上に名前と残り枚数を大きく出す
       var isT = pi === M.turn && !M.over;
-      var stk = pl2key(p, isT);
+      var say = om && M.d.say && M.d.say.pi === pi ? M.d.say.text : "";
+      var stk = pl2key(p, isT) + say;
       if (v.stack && v.stackTag !== stk) {
         v.stackTag = stk;
-        setAll(v.stack, R.labelSetting, labelObj(fitToks([S((isT ? "> " : "") + tagName(p.name) + " ", isT ? "#ffd24a" : "#ffffff", true), countTok(p)], 1.45, 20), isT ? "#5d4300" : "#141c22"));
+        setAll(v.stack, R.labelSetting, labelObj(fitToks(say ? [S("「" + say + "」", "#141c22", true)] : [S((isT ? "> " : "") + tagName(p.name) + " ", isT ? "#ffd24a" : "#ffffff", true), countTok(p)], 1.45, 20), say ? "#fff3b0" : isT ? "#5d4300" : "#141c22"));
         if (p.pid) setFor(p.pid, v.stack, R.labelSetting, null);
       }
     } else if (v.stack) {
@@ -4178,6 +4577,8 @@ function midText(T, p) {
   var vpi = playerIndex(M, p.pid);
   var cur = M.turn >= 0 ? M.players[M.turn] : null;
   if (M.key === "doubt" && M.phase === "doubt") return (vpi >= 0 ? M.H.hint(M, vpi) + "  " : "ダウト受付中  ") + "残り" + secsLeft(M.d.end) + "秒";
+  var alt = M.H.aside ? M.H.aside(M, vpi) : "";
+  if (alt) return alt;
   if (vpi >= 0 && vpi === M.turn) return "あなたの番  残り" + secsLeft(M.deadline) + "秒  -  " + M.H.hint(M, vpi);
   if (!cur) return "";
   var who = cur.name + " の番" + (cur.bot || cur.auto ? "" : "  残り" + secsLeft(M.deadline) + "秒");
@@ -4249,6 +4650,10 @@ function updateCamera(p) {
 }
 
 function updateUi(p) {
+  if (p.bigUntil && now() >= p.bigUntil) {
+    p.bigUntil = 0;
+    setOpt(p.pid, "middleTextUpper", "");
+  }
   refreshCardVis(p);
   if (!BG.isSeated(p.pid) && !MONO.isSeated(p.pid)) updateCamera(p); // ボードゲーム卓・モノポリーではそちらのカメラを使う
   var T = p.t >= 0 ? TABLES[p.t] : p.watch >= 0 && !BG.isSeated(p.pid) ? TABLES[p.watch] : null;
@@ -4335,10 +4740,11 @@ function moveCursor(p, d) {
   var h = curHand(p);
   if (!h) return;
   wakeUp(h.M, h.pi);
-  if (h.M.H.ui === "pick") {
+  if (h.M.H.ui === "pick" && h.pi !== omTarget(h.M)) {
     var ti = omTarget(h.M);
     var n = ti >= 0 ? h.M.players[ti].hand.length : 0;
-    if (n) p.pickCur = (clamp(p.pickCur, 0, n - 1) + d + n) % n;
+    if (n && h.M.turn === h.pi) omPoint(h.M.T, p, (clamp(p.pickCur, 0, n - 1) + d + n) % n);
+    p.hoverHold = p.hoverCid;
   } else {
     var m = h.pl.hand.length;
     if (m) p.cursor = (clamp(p.cursor, 0, m - 1) + d + m) % m;
@@ -4364,7 +4770,7 @@ function primaryAction(p) {
   var h = curHand(p);
   if (!h) return;
   var H = h.M.H;
-  if (H.ui === "pick") return doAction(p.pid, { type: "pick", index: p.pickCur });
+  if (H.ui === "pick") return doAction(p.pid, h.pi === omTarget(h.M) ? { type: "push", index: p.cursor } : { type: "pick", index: p.pickCur });
   pruneSel(p, h.pl.hand); // 時間切れの自動行動などで、もう手札にないカードが選ばれたままになるのを防ぐ
   var c = h.pl.hand[clamp(p.cursor, 0, h.pl.hand.length - 1)];
   if (H.ui === "single") return c ? doAction(p.pid, { type: "play", ids: [c.id] }) : null;
@@ -4392,7 +4798,7 @@ function onButton(pid, id) {
   if (id === "pass") return doAction(pid, { type: "pass" });
   if (id === "draw") return doAction(pid, { type: "draw" });
   if (id === "doubt") return doAction(pid, { type: "doubt" });
-  if (id === "uno") return doAction(pid, { type: "uno" });
+  if (id === "uno" || id === "mix") return doAction(pid, { type: id });
   if (id.indexOf("c_") === 0) return doAction(pid, { type: "color", color: id.slice(2) });
 }
 
@@ -4429,7 +4835,9 @@ function onAlt(pid, x, y, z, block, eId) {
         if (info.k < 0) return;
       }
       if (M.H.ui === "pick") {
-        if (M.H.interactor(M, oi) === pid) doAction(pid, { type: "pick", index: info.k });
+        if (info.cid != null) { // 自分のカード: 引かれる番なら、つき出す
+          if (owner.pid === pid && oi === omTarget(M)) doAction(pid, { type: "push", index: info.k });
+        } else if (M.H.interactor(M, oi) === pid) doAction(pid, { type: "pick", index: info.k });
         return;
       }
       if (owner.pid !== pid) return;
@@ -4681,22 +5089,33 @@ function aimCard(pid, b) {
   for (var si in T.view.seatv) {
     var v = T.view.seatv[si], g;
     if (!v) continue;
-    if (Number(si) === p.s && M.H.ui !== "pick") for (var c in v.faces) {
+    if (Number(si) === p.s && (M.H.ui !== "pick" || (omTarget(M) >= 0 && M.players[omTarget(M)].pid === pid && !M.d.sc))) for (var c in v.faces) {
       g = v.faces[c];
       if (g.goal) add(g.body, cardRect(g.goal, g.d, R.cardW, R.cardH), g.goal[1] + R.cardT / 2 + R.faceT, g.goal[1]);
     }
     d = snapDir(T.seats[p.s].dir);
-    (v.backs || []).forEach(function (q) { if (q.inter === pid) add(q.body, cardRect(q.pos, d, R.cardW, R.cardH), q.pos[1] + R.cardT / 2, q.pos[1]); });
+    (v.backs || []).forEach(function (q) { if (q && q.inter === pid && !M.d.sc) add(q.body, cardRect(q.base || q.pos, d, R.cardW, R.cardH), (q.base || q.pos)[1] + R.cardT / 2, (q.base || q.pos)[1]); });
   }
   d = snapDir(T.seats[p.s].dir);
   for (var k in T.view.centers) if (T.view.centers[k].deck && k.replace("*", "") === d + "") add(T.view.centers[k].deck, cardRect(deckPos(T, d), d, R.cardW, R.cardW), T.c[1] + 0.02, 0);
   return best;
 }
+// ババ抜きで引く番の人: 今選んでいるカードの枠（矢印キーで選んでいるときも出す）
+function omRing(p) {
+  var M = TABLES[p.t].match, ti = M && M.key === "oldmaid" && !M.over && !M.d.sc && M.turn >= 0 && M.players[M.turn].pid === p.pid ? omTarget(M) : -1;
+  var v = ti >= 0 ? TABLES[p.t].view.seatv[M.players[ti].si] : null, q = v && v.backs[p.pickCur];
+  return q && q.base ? { r: cardRect(q.base, snapDir(TABLES[p.t].seats[p.s].dir), CFG.render.cardW, CFG.render.cardH), y: q.base[1] + CFG.render.cardT / 2, w: 0.05 } : null;
+}
 // マウスを動かすと、金色の枠がその下のカードへ移る（矢印キーで動かしたあとは、別のカードを指すまで矢印キーを優先）
 function hoverCard(pid) {
   var p = PL[pid], h = aimCard(pid), info = h && MESH[h.id];
-  if (!info) { p.hoverHold = null; return null; }
-  if (info.cid == null) return { r: h.r, y: h.y, w: 0.05 };
+  if (!info) { p.hoverHold = null; return omRing(p); }
+  if (info.cid == null) {
+    if (info.type !== "card") return { r: h.r, y: h.y, w: 0.05 };
+    p.hoverCid = "b" + info.k; // ババ抜きで引く相手のカード
+    if (p.hoverHold !== p.hoverCid) { p.hoverHold = null; omPoint(TABLES[p.t], p, info.k); }
+    return omRing(p) || { r: h.r, y: h.y, w: 0.05 };
+  }
   var T = TABLES[p.t], pl = null;
   T.match.players.forEach(function (q) { if (q.pid === pid) pl = q; });
   if (p.hoverHold === info.cid || !pl) return null;

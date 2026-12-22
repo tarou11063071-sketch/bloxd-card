@@ -7,8 +7,13 @@ const code = fs.readFileSync(process.argv[2], "utf8");
 
 const badBlock = (n) => / Planks$/.test(n) && !/ Wood Planks$/.test(n) || /^(Coal|Gold|Iron|Diamond) Block$/.test(n);
 
+// Bloxd の資料にある名前のうち、このコードで使っているもの（打ち間違いを見つける用）
+const SOUNDS = new Set("uiClick levelup crowdCheer exp_collect exp_levelup horrorAccent1 horrorFright ominousBellHit rpgBookFlip1 rpgBookFlip2 rpgBookFlip3 successfulBowHit suspenseRiser lowDrum1 laugh1".split(" "));
+const PARTS = new Set("yellowFirecrackerSmall glint scary_face".split(" "));
+
 function makeCtx() {
   let T = 1000000;
+  const sounds = [], fx = [];
   const meshes = new Map();
   let nextId = 1;
   const opts = {};
@@ -44,7 +49,9 @@ function makeCtx() {
     getPlayerIds() { return [...players.keys()]; },
     playerIsInGame(id) { return players.has(id); },
     sendMessage(pid, m) { msgs.push([pid, m]); },
-    playSound() {},
+    playSound(pid, n, v, r) { sounds.push([pid, n]); if (!SOUNDS.has(n)) errors.push("no such sound " + n); if (!(v >= 0 && v <= 1) || !(r >= 0.5 && r <= 4)) errors.push("sound range " + n + " " + v + " " + r); },
+    shakePlayerCamera(pid, p, ms) { if (!players.has(pid) || !(p >= 0 && p <= 1) || !(ms > 0)) errors.push("bad shake"); },
+    playParticleEffect(o) { fx.push(o.presetId || o.texture); if (!PARTS.has(o.presetId || o.texture)) errors.push("no such particle " + (o.presetId || o.texture)); if (o.pos1.concat(o.pos2).some((v) => !isFinite(v))) errors.push("bad particle pos"); },
     setClientOption(pid, k, v) { (opts[pid] = opts[pid] || {})[k] = v; },
     setTargetedPlayerSettingForEveryone(id, k, v) { if (!meshes.has(id) && !players.has(id)) errors.push("setAll missing " + id); else if (meshes.has(id)) (meshes.get(id).set = meshes.get(id).set || {})[k] = v; },
     setOtherEntitySetting(pid, id, k, v) { if (!meshes.has(id)) errors.push("setFor missing " + id); if (k === "canSee") vis.set(pid + "|" + id, v); if (k === "interactable") inter.set(pid + "|" + id, v); },
@@ -76,7 +83,7 @@ function makeCtx() {
   vm.createContext(ctx);
   vm.runInContext(code, ctx);
   return {
-    facing, vis, inter, blocks, shop, pdb, ldb, ctx, api, meshes, opts, logs, msgs, players, errors,
+    sounds, fx, facing, vis, inter, blocks, shop, pdb, ldb, ctx, api, meshes, opts, logs, msgs, players, errors,
     adv(ms) { const steps = Math.round(ms / 50); for (let i = 0; i < steps; i++) { T += 50; ctx.tick(50); } },
     join(pid, name, pos) { players.set(pid, { name, pos }); ctx.onPlayerJoin(pid); },
     leave(pid) { ctx.onPlayerLeave(pid); players.delete(pid); },
@@ -103,8 +110,9 @@ function checkHands(S, T, M) {
     if (cam.playerFacing !== "cursor") throw new Error("card camera without cursor");
     const box = (id) => { const m = S.meshes.get(id); return m.type === "Box" ? [m.pos, m.o.width, m.o.depth] : [m.pos, 0.3, 0.3]; };
     const hits = (a, b) => Math.abs(a[0][0] - b[0][0]) < (a[1] + b[1]) / 2 - 1e-6 && Math.abs(a[0][2] - b[0][2]) < (a[2] + b[2]) / 2 - 1e-6;
-    const hand = Object.values(v.faces).filter((g) => g.body && !g.anim).map((g) => box(g.body));
-    if (!hand.length && !p.out && p.hand.length) throw new Error("no hand meshes");
+    const up = [M.d.push, M.d.hov].map(String); // ババ抜きで持ち上がっているカードは、後ろの段に少しかぶってよい
+    const hand = Object.entries(v.faces).filter(([id, g]) => g.body && !g.anim && up.indexOf(id) < 0).map(([, g]) => g).map((g) => box(g.body));
+    if (!hand.length && !p.out && p.hand.length > up.length) throw new Error("no hand meshes");
     if (hand.length <= 20) hand.forEach((a, i) => hand.forEach((b, j) => { if (i < j && hits(a, b)) throw new Error("hand cards overlap (" + hand.length + ")"); }));
     // 場のカード・山は 1 組だけ、自分の向きのものが見える
     const sees = (id) => S.vis.get(p.pid + "|" + id) !== false;
@@ -116,7 +124,7 @@ function checkHands(S, T, M) {
       const sv = S.vis.get(p.pid + "|" + id);
       if (sv === false || (sv === undefined && (m.set || {}).canSee === false) || !S.ctx.MESH[id] || S.ctx.MESH[id].t !== T.i) continue;
       const g = Object.values(v.faces).find((q) => q.parts.some((x) => x.id === id));
-      if (g || id === v.cursor || !m.pos || T.view.fly.some((f) => f.id === id)) continue;
+      if (g || id === v.cursor || !m.pos || T.view.fly.some((f) => f.id === id) || (T.view.stage || []).some((q) => q.g.parts.some((x) => x.id === id))) continue;
       if (hand.some((h) => hits(h, box(id)) )) throw new Error("something overlaps the hand of " + p.pid + ": " + JSON.stringify(S.ctx.MESH[id]));
     }
   }
@@ -220,7 +228,7 @@ function CFGsec(S, k) { return S.ctx.CFG.timing[k]; }
 
 const games = ["daifugo", "oldmaid", "uno", "doubt"];
 const N = Number(process.argv[3] || 100);
-// ONLY=uno,aim,othello,shogi,estate,draw,turns_board,turns_mono,turns_uno（ほかのカードも同じ形）のように、一部だけを動かせる（分けて同時に走らせる用）
+// ONLY=uno,om,brain,aim,othello,shogi,estate,draw,turns_board,turns_mono,turns_uno（ほかのカードも同じ形）のように、一部だけを動かせる（分けて同時に走らせる用）
 const ONLY = (process.env.ONLY || "").split(",").filter(Boolean), want = (k) => !ONLY.length || ONLY.indexOf(k) >= 0;
 for (const g of games.filter(want)) {
   let total = 0, maxT = 0;
@@ -346,6 +354,74 @@ function runAim(verbose) {
   console.log("mouse aim OK (" + Object.values(tot).reduce((a, b) => a + b, 0) + " clicks)");
 }
 if (N && want("aim")) runAim(!!process.env.AIM_VERBOSE);
+
+// ババ抜きの演出: ババの場所が、関係ない人に見えない / つき出し・指の位置が相手に伝わる / 演出中は誰も動けない / 途中で抜けても続く
+function runOm(iter) {
+  const S = makeCtx(); S.adv(4000);
+  const T = S.ctx.TABLES[0], isJ = S.ctx.isJoker, pids = ["p0", "p1", "p2"], txt = (v) => (Array.isArray(v) ? v.map((x) => x.str || "").join("") : String(v || ""));
+  pids.forEach((p, h) => { S.join(p, "Human" + h, [0.5, 5, 4 + h]); S.ctx.onPlayerChat(p, "!sit 1"); });
+  S.adv(3500);
+  if (iter % 3 === 2) S.ctx.onPlayerBoughtShopItem("p0", "settings", "o" + S.ctx.RULE_OPTS.findIndex((o) => o[1] === "tempo"), {}, "3");
+  pids.forEach((p) => S.ctx.onPlayerPressedButton(p, "v_oldmaid"));
+  let g = 0; while (T.state !== "play" && g++ < 400) S.adv(50);
+  const M = T.match, sees = (pid, id) => { const v = S.vis.get(pid + "|" + id); return v === undefined ? (S.meshes.get(id).set || {}).canSee !== false : v; };
+  let faces = 0, jokers = 0, pairs = 0, titles = {}, left = false, ticks = 0, two = false; // two: 2 人だけ残った番があった（2 人が同時に上がると、一騎打ちにならずに決着する）
+  const check = () => {
+    const end = M.d.sc && M.d.sc.cap && /最後に残った|持っていたのは/.test(M.d.sc.cap[0]) || M.over;
+    const st = T.view.stage || [], pub = st.some((q) => q.name === "b") || end;
+    for (const q of st) {
+      const spec = q.g.parts.length > 1; if (!spec) continue;
+      faces++;
+      if (pub) { pairs++; continue; }
+      const know = [M.players[M.turn].pid, (M.players[S.ctx.omTarget(M)] || {}).pid];
+      for (const pid of pids) if (S.players.has(pid) && know.indexOf(pid) < 0 && q.g.parts.some((x) => sees(pid, x.id))) throw new Error("drawn card leaked to " + pid);
+      if (q.g.parts.length && know[0] && !know.some((pid) => pid && sees(pid, q.g.parts[0].id))) throw new Error("drawn card shown to nobody");
+    }
+    pids.forEach((pid) => { const u = txt(S.opts[pid].middleTextUpper); if (u) titles[u.replace(/Human\d|CPU\S*/g, "*").replace(/\d/g, "N")] = 1; if (/ババ！！/.test(u)) { jokers++; if (!M.players.some((p) => p.pid === pid)) throw new Error("title to a bystander"); } });
+    if (cardTotal(M) !== DECK.oldmaid) throw new Error("card total " + cardTotal(M));
+  };
+  const step = (ms) => { for (let i = 0; i < ms; i += 50) { S.adv(50); ticks++; if (T.match === M) check(); } };
+  if (!M.d.sc) throw new Error("no opening");
+  step(400); if (!T.view.fly.length) throw new Error("no deal animation");
+  while (T.state === "play" && ticks < 20 * 60 * 15) {
+    if (M.d.sc || M.over) { // 演出中: 押しても何も変わらない
+      const b = JSON.stringify([M.turn, M.players.map((p) => p.hand.map((c) => c.id)), M.d.push]);
+      pids.forEach((p) => { if (S.players.has(p)) { S.ctx.onPlayerPressedButton(p, "play"); S.ctx.onPlayerPressedButton(p, "mix"); } });
+      if (!M.over && JSON.stringify([M.turn, M.players.map((p) => p.hand.map((c) => c.id)), M.d.push]) !== b) throw new Error("acted during a scene");
+      if (iter % 3 === 1 && !left && M.d.grab && M.players[M.turn].pid === "p2") { left = true; S.leave("p2"); } // 引いている最中に抜ける
+      step(100); continue;
+    }
+    const d = M.players[M.turn], ti = S.ctx.omTarget(M), tg = M.players[ti];
+    if (S.ctx.activeCount(M) === 2) two = true;
+    if (tg.pid && !M.d.push && Math.random() < 0.5) { // つき出す: 本人のカードと、引く人の前のカードが両方動く
+      const k = Math.floor(Math.random() * tg.hand.length), id = tg.hand[k].id, v = T.view.seatv[tg.si]; step(150);
+      if (M.d.sc || M.over || !v.faces[id] || !v.faces[id].body) continue;
+      S.ctx.onPlayerClick(tg.pid, false, null, null, null, "", v.faces[id].body); step(200);
+      if (M.d.push !== id) throw new Error("push failed"); if (M.d.sc) continue;
+      const f = v.faces[id]; if (!(f.pos[1] > v.faces[tg.hand[(k + 1) % tg.hand.length].id].pos[1] + 0.05) && tg.hand.length > 1 && M.d.hov !== tg.hand[(k + 1) % tg.hand.length].id) throw new Error("pushed card not lifted");
+      if (d.pid) { const q = v.backs[tg.hand.findIndex((c) => c.id === id)]; if (!q || Math.abs(q.pos[0] - q.base[0]) + Math.abs(q.pos[2] - q.base[2]) < 0.1) throw new Error("drawer does not see the pushed card"); }
+    }
+    if (d.pid) {
+      if (tg.hand.length > 1) { S.ctx.onPlayerPressedButton(d.pid, "right"); step(150); if (M.d.hov !== tg.hand[S.ctx.PL[d.pid].pickCur].id) throw new Error("hover not shared"); }
+      if (tg.pid && isJ(tg.hand.find((c) => c.id === M.d.hov) || {}) && !/ババに手が/.test(txt(S.opts[tg.pid].middleTextLower))) { step(250); if (!M.d.sc && !/ババに手が/.test(txt(S.opts[tg.pid].middleTextLower))) throw new Error("no warning for the joker"); }
+      const q = T.view.seatv[tg.si].backs.filter(Boolean); if (q.length !== tg.hand.length) throw new Error("backs " + q.length + " != " + tg.hand.length);
+      if (Math.random() < 0.5) S.ctx.onPlayerPressedButton(d.pid, "play"); else S.ctx.onPlayerClick(d.pid, false, null, null, null, "", q[Math.floor(Math.random() * q.length)].body);
+      if (!M.d.sc) throw new Error("draw did not start a scene");
+      const n = tg.hand.length; step(100); if (tg.hand.length !== n || !T.view.stage.length) throw new Error("no draw scene");
+    } else step(200);
+  }
+  if (T.state !== "result" || M.places.length !== M.players.length) throw new Error("old maid did not finish");
+  const loser = M.players[M.places[M.places.length - 1]]; if (!loser.hand.some(isJ)) throw new Error("loser has no joker");
+  if (S.fx.indexOf("scary_face") < 0 || S.fx.indexOf("yellowFirecrackerSmall") < 0) throw new Error("missing effects");
+  if (two !== Object.keys(titles).some((k) => /一騎打ち/.test(k)) || !Object.keys(titles).some((k) => /ペア！/.test(k))) throw new Error("missing titles " + Object.keys(titles));
+  if (!faces || !pairs) throw new Error("no cards on stage");
+  S.adv(11000);
+  if ((T.view.stage || []).length || T.view.fly.length) throw new Error("stage left over");
+  if (pids.some((p) => S.players.has(p) && txt(S.opts[p].middleTextUpper))) throw new Error("title left over");
+  if (S.errors.length || S.logs.length) throw new Error("old maid errors " + S.errors.concat(S.logs).slice(0, 3).join("\n"));
+  return (ticks / 1200).toFixed(1);
+}
+if (N && want("om")) { const t = []; for (let i = 0; i < Math.max(3, Math.floor(N / 2)); i++) t.push(runOm(i)); console.log("old maid scenes OK (minutes: " + t.join(" ") + ")"); }
 
 // UNO で引いたカードは山札から手札へ動き、ほかの人には裏向きのカードだけが見える
 if (N && want("draw")) {
