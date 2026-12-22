@@ -35,7 +35,8 @@ function makeCtx() {
       else if (!meshes.has(id)) errors.push("setPosition missing " + id);
       else meshes.get(id).pos = [x, y, z];
     },
-    getPosition(id) { return players.has(id) ? players.get(id).pos : [0, 0, 0]; },
+    getPosition(id) { return players.has(id) ? players.get(id).pos : meshes.has(id) ? meshes.get(id).pos.slice() : [0, 0, 0]; },
+    getClientOption(pid, k) { return (opts[pid] || {})[k] ?? (k === "blockReach" ? 6 : null); },
     getEntityName(id) { return players.has(id) ? players.get(id).name : ""; },
     getPlayerIds() { return [...players.keys()]; },
     playerIsInGame(id) { return players.has(id); },
@@ -43,7 +44,7 @@ function makeCtx() {
     playSound() {},
     setClientOption(pid, k, v) { (opts[pid] = opts[pid] || {})[k] = v; },
     setTargetedPlayerSettingForEveryone(id, k, v) { if (!meshes.has(id) && !players.has(id)) errors.push("setAll missing " + id); else if (meshes.has(id)) (meshes.get(id).set = meshes.get(id).set || {})[k] = v; },
-    setOtherEntitySetting(pid, id, k, v) { if (!meshes.has(id)) errors.push("setFor missing " + id); if (k === "canSee") vis.set(pid + "|" + id, v); },
+    setOtherEntitySetting(pid, id, k, v) { if (!meshes.has(id)) errors.push("setFor missing " + id); if (k === "canSee") vis.set(pid + "|" + id, v); if (k === "interactable") inter.set(pid + "|" + id, v); },
     getPlayerDbValue(pid, k) { return pdb[pid + "|" + k] ?? null; },
     getLobbyDbValue(k) { return ldb[k] ?? null; },
     setLobbyDbValue(k, v) { if (typeof v !== "string" && typeof v !== "number") errors.push("lobby db type"); ldb[k] = v; },
@@ -63,14 +64,14 @@ function makeCtx() {
     sendOverShopInfo() {},
   };
   const shop = { open: null, items: {} };
-  const vis = new Map();
+  const vis = new Map(), inter = new Map();
   const facing = {}; // pid -> { camPos, dir }
   const pdb = {}, ldb = {};
   const ctx = { api, console: { log: (m) => logs.push(String(m)) }, Date: { now: () => T } };
   vm.createContext(ctx);
   vm.runInContext(code, ctx);
   return {
-    facing, vis, blocks, shop, pdb, ldb, ctx, api, meshes, opts, logs, msgs, players, errors,
+    facing, vis, inter, blocks, shop, pdb, ldb, ctx, api, meshes, opts, logs, msgs, players, errors,
     adv(ms) { const steps = Math.round(ms / 50); for (let i = 0; i < steps; i++) { T += 50; ctx.tick(50); } },
     join(pid, name, pos) { players.set(pid, { name, pos }); ctx.onPlayerJoin(pid); },
     leave(pid) { ctx.onPlayerLeave(pid); players.delete(pid); },
@@ -214,7 +215,9 @@ function CFGsec(S, k) { return S.ctx.CFG.timing[k]; }
 
 const games = ["daifugo", "oldmaid", "uno", "doubt"];
 const N = Number(process.argv[3] || 100);
-for (const g of games) {
+// ONLY=uno,aim,othello,shogi,estate,draw のように、一部だけを動かせる（分けて同時に走らせる用）
+const ONLY = (process.env.ONLY || "").split(",").filter(Boolean), want = (k) => !ONLY.length || ONLY.indexOf(k) >= 0;
+for (const g of games.filter(want)) {
   let total = 0, maxT = 0;
   for (let i = 0; i < N; i++) {
     const humans = 1 + (i % 6);
@@ -224,8 +227,127 @@ for (const g of games) {
   console.log(g, "OK x" + N, "avg sim min", (total / N / 60000).toFixed(1), "max", (maxT / 60000).toFixed(1));
 }
 
+// マウスの狙い: 視線は体の目からカーソルの先へ飛び、途中で最初に触れた interactable のメッシュが「相手」になる。
+// それでも、カーソルの下にある物が選ばれること（盤のどこでも、どの席からでも）
+function aimAt(S, pid, P, how) {
+  const cam = S.opts[pid].gameCamera.position, e = S.players.get(pid).pos, eye = how === "camera" ? cam : [e[0], e[1] + 1.6, e[2]];
+  const d = P.map((v, i) => v - eye[i]), l = Math.hypot(...d), dir = d.map((v) => v / l);
+  S.facing[pid] = { camPos: eye, dir };
+  let best = null, bt = Math.min(20, l + 0.02);
+  if (how !== "none") for (const [id, m] of S.meshes) {
+    const v = S.vis.get(pid + "|" + id), o = m.o;
+    if (!(m.set || {}).interactable && S.inter.get(pid + "|" + id) !== true) continue;
+    if (v === false || (v === undefined && (m.set || {}).canSee === false)) continue;
+    const z = m.type === "Box" ? [o.width, o.height, o.depth] : Array.isArray(o.size) ? o.size : [o.size, o.size, o.size];
+    let t0 = 0, t1 = bt;
+    for (let k = 0; k < 3; k++) { const a = (m.pos[k] - z[k] / 2 - eye[k]) / dir[k], b = (m.pos[k] + z[k] / 2 - eye[k]) / dir[k]; t0 = Math.max(t0, Math.min(a, b)); t1 = Math.min(t1, Math.max(a, b)); }
+    if (t0 <= t1 && t0 < bt) { bt = t0; best = id; }
+  }
+  return best;
+}
+function runAim(verbose) {
+  const bad = {}, tot = {};
+  const note = (k, ok, what) => { tot[k] = (tot[k] || 0) + 1; if (!ok) (bad[k] = bad[k] || []).push(what); };
+  const HOW = ["eye", "none", "camera"];
+  const ringOn = (S, pid, P) => { const r = [...S.meshes].filter(([id, m]) => m.o.diffuseColor + "" === "255,214,0" && S.vis.get(pid + "|" + id)).map(([, m]) => m.pos); return r.length === 4 && P[0] > Math.min(...r.map((q) => q[0])) && P[0] < Math.max(...r.map((q) => q[0])) && P[2] > Math.min(...r.map((q) => q[2])) && P[2] < Math.max(...r.map((q) => q[2])); };
+  // --- モノポリー: 盤の上の全ボタンと全マス、6 席すべての位置から
+  {
+    const S = makeCtx(); S.adv(64000);
+    const M = S.ctx.MONO._test();
+    S.join("p0", "Human0", [M.ox + 6.5, M.oy + 1, M.oz - 2.5]); S.adv(600);
+    S.ctx.onPlayerPressedButton("p0", "mo_join"); S.adv(800);
+    const label = (id) => (((S.meshes.get(id) || {}).set || {}).nameTagInfo || { content: [] }).content.map((c) => c.str).join("");
+    const aftName = (k) => ({ startCash: "初期所持金", goal: "勝利目標", timeLimit: "制限時間", goBonus: "通過ボーナス", pot: "積立", players: "合計人数" })[k];
+    for (const how of HOW) for (const seat of M.seatPos) {
+      S.api.setPosition("p0", ...seat); S.adv(300);
+      const r0 = JSON.stringify(M.rules), n = M.btnM.length;
+      for (let i = 0; i < n; i++) {
+        if (!M.btnM[i] || M.phase === "play") { S.ctx.onPlayerChat("p0", "!moreset"); S.adv(500); }
+        if (!M.btnM[i]) { note("mono button/" + how, false, "button gone"); continue; }
+        const id = M.btnM[i].id, txt = label(id), z = S.meshes.get(id);
+        if (txt.indexOf("開始") >= 0) continue; // 始まると札が変わる
+        for (const [fx, fz] of [[0, 0], [0.38, 0.35], [-0.38, -0.35]]) {
+          if (!S.meshes.has(id) || M.phase === "play") { note("mono button/" + how, false, txt + " -> pressed another button"); break; }
+          const before = JSON.stringify(M.rules), P = [z.pos[0] + fx * z.o.width, z.pos[1] + z.o.height / 2, z.pos[2] + fz * z.o.depth];
+          const eid = aimAt(S, "p0", P, how); S.adv(300);
+          if (S.ctx.AIM && how === "eye") note("mono ring", ringOn(S, "p0", P), txt);
+          S.ctx.onPlayerClick("p0", false, null, null, null, "", eid); S.adv(200);
+          const now = JSON.parse(before), aft = M.rules, ch = Object.keys(now).filter((k) => now[k] !== aft[k]);
+          note("mono button/" + how, ch.length === 1 && S.meshes.has(id) && txt.indexOf(aftName(ch[0])) >= 0, txt + " -> " + ch);
+        }
+      }
+      if (how === "camera" && seat !== M.seatPos[0]) continue;
+      for (let i = 0; i < M.plates.length; i++) {
+        const q = S.meshes.get(M.plates[i]), P = [q.pos[0], q.pos[1] + 0.025, q.pos[2]], m0 = S.msgs.length;
+        const eid = aimAt(S, "p0", P, how); S.adv(300);
+        delete M.inspect.p0;
+        S.ctx.onPlayerClick("p0", false, null, null, null, "", eid);
+        const got = M.inspect.p0 ? M.inspect.p0.i : -1;
+        note("mono tile/" + how, got === i, i + "->" + got);
+      }
+      delete S.facing.p0;
+    }
+    if (S.ctx.AIM && (S.errors.length || S.logs.length)) throw new Error("aim errors " + S.errors.concat(S.logs).slice(0, 3));
+    if (S.ctx.AIM) {
+      if (S.opts.p0.blockReach !== 20) throw new Error("reach not extended");
+      S.ctx.onPlayerChat("p0", "!aim"); if (!S.msgs.some((m) => String(m[1]).indexOf("[照準]") === 0)) throw new Error("no aim report");
+      S.ctx.onPlayerChat("p0", "!mostand"); S.adv(500);
+      if (S.opts.p0.blockReach !== 6 || S.ctx.AIM.count()) throw new Error("aim not released");
+    }
+  }
+  // --- オセロ / 将棋: 開始ボタンと、将棋の自分の駒すべて（手前の駒が視線をさえぎる）
+  for (const how of HOW) {
+    for (const [txt, id] of [["オセロ CPU", "othello"], ["将棋 CPU", "shogi"]]) {
+      const S = makeCtx(); S.adv(4000);
+      const T = S.ctx.BG._test.TABLES[0];
+      S.join("p0", "Human0", [T.ox + 4.5, T.oy + 1, T.oz - 2]); S.ctx.onPlayerChat("p0", "!bgsit 1"); S.adv(1500);
+      const b = T.menu.ids.map((q) => S.meshes.get(q)).find((m) => (((m.set || {}).nameTagInfo || {}).content || []).map((c) => c.str).join("").indexOf(txt) >= 0);
+      let eid = aimAt(S, "p0", [b.pos[0] + 0.3 * b.o.width, b.pos[1] + b.o.height / 2, b.pos[2] + 0.3 * b.o.depth], how); S.adv(100);
+      S.ctx.onPlayerClick("p0", false, null, null, null, "", eid); S.adv(500);
+      note("board start/" + how, T.phase === "play" && T.gameId === id, txt);
+      if (id !== "shogi" || T.phase !== "play") continue;
+      // 駒の文字の上端（奥の空きマスの手前側）を押しても、その駒が選ばれる
+      T.sel = null; eid = aimAt(S, "p0", [T.ox + 2.5, T.oy + 1, T.oz + 3.2], how); S.adv(400);
+      S.ctx.onPlayerClick("p0", false, null, null, null, "", eid);
+      note("board piece label/" + how, JSON.stringify(T.sel) === JSON.stringify({ from: 56 }), JSON.stringify(T.sel));
+      for (let r = 6; r < 9; r++) for (let c = 0; c < 9; c++) {
+        if (!T.slots["p" + r + "," + c]) continue;
+        T.sel = null; T.turnEnd = S.api.now ? S.api.now() + 1e6 : T.turnEnd;
+        eid = aimAt(S, "p0", [T.ox + c + 0.5, T.oy + 1, T.oz + (8 - r) + 0.5], how); S.adv(400);
+        if (S.ctx.AIM && how === "eye") note("board ring", ringOn(S, "p0", [T.ox + c + 0.5, 0, T.oz + (8 - r) + 0.5]), r + "," + c);
+        S.ctx.onPlayerClick("p0", false, null, null, null, "", eid);
+        const sel = JSON.stringify(T.sel);
+        note("board piece/" + how, sel === JSON.stringify({ from: r * 9 + c }), r + "," + c + " -> " + sel);
+      }
+    }
+  }
+  // --- カード: 手札の全部をなぞる（枠が付いてくる）・クリックする
+  for (const how of HOW) {
+    const S = makeCtx(); S.adv(4000);
+    const T = S.ctx.TABLES[0];
+    for (let h = 0; h < 2; h++) { S.join("p" + h, "Human" + h, [0.5, 5, 4 + h]); S.ctx.onPlayerChat("p" + h, "!sit 1"); }
+    S.adv(3500); ["p0", "p1"].forEach((p) => S.ctx.onPlayerPressedButton(p, "v_daifugo")); S.adv(9000);
+    const M = T.match, me = M.players.find((p) => p.pid === "p1"), v = T.view.seatv[me.si], pr = S.ctx.PL.p1;
+    for (let k = 0; k < me.hand.length; k++) {
+      const g = v.faces[me.hand[k].id];
+      if (!g) break;
+      const P = [g.goal[0] + 0.1, g.goal[1] + 0.02, g.goal[2] + 0.15], eid = aimAt(S, "p1", P, how); S.adv(300);
+      if (me.hand[k] === undefined) break;
+      if (S.ctx.AIM) note("card hover/" + how, pr.cursor === k, k + "->" + pr.cursor);
+      const id = me.hand[k].id, had = pr.sel.indexOf(id) >= 0;
+      S.ctx.onPlayerClick("p1", false, null, null, null, "", eid);
+      note("card click/" + how, (pr.sel.indexOf(id) >= 0) !== had, k + "");
+    }
+    if (S.ctx.AIM && (S.errors.length || S.logs.length)) throw new Error("aim errors " + S.errors.concat(S.logs).slice(0, 3));
+  }
+  for (const k in tot) if (verbose || bad[k]) console.log("  " + k, (tot[k] - (bad[k] || []).length) + "/" + tot[k], (bad[k] || []).slice(0, 4).join(" | "));
+  if (Object.keys(bad).length) throw new Error("mouse aim is off: " + Object.keys(bad).join(", "));
+  console.log("mouse aim OK (" + Object.values(tot).reduce((a, b) => a + b, 0) + " clicks)");
+}
+if (N && want("aim")) runAim(!!process.env.AIM_VERBOSE);
+
 // UNO で引いたカードは山札から手札へ動き、ほかの人には裏向きのカードだけが見える
-if (N) {
+if (N && want("draw")) {
   const S = makeCtx();
   S.adv(4000);
   const T = S.ctx.TABLES[0];
@@ -238,9 +360,10 @@ if (N) {
   let g = 0;
   while ((M.turn !== me || M.phase !== "turn") && g++ < 900) S.adv(100);
   const n = M.players[me].hand.length;
+  const pre = T.view.fly.map((f) => f.id); // 直前に引いた別の人のカードがまだ飛んでいることがある
   S.ctx.onPlayerPressedButton("p1", "draw");
   S.adv(200);
-  const v = T.view.seatv[M.players[me].si], a = Object.values(v.faces).filter((f) => f.anim), fly = T.view.fly.map((f) => f.id);
+  const v = T.view.seatv[M.players[me].si], a = Object.values(v.faces).filter((f) => f.anim), fly = T.view.fly.map((f) => f.id).filter((id) => pre.indexOf(id) < 0);
   if (M.players[me].hand.length !== n + 1 || a.length !== 1 || !fly.length) throw new Error("no draw animation");
   if (fly.some((id) => S.vis.get("p1|" + id) !== false)) throw new Error("drawer sees the back card");
   if (a[0].parts.some((q) => S.vis.get("p0|" + q.id) === true)) throw new Error("drawn card leaked");
@@ -329,17 +452,17 @@ function runBoard(gameId, iter) {
   S.ctx.onPlayerChat("p0", "!bgstand");
   S.adv(1200);
   if (S.opts.p0.gameCamera.mode !== "default") throw new Error("camera not restored after board");
-  if (S.meshes.size !== Object.keys(S.ctx.MESH).length + BG.meshCount() + S.ctx.MONO.meshCount() || BG.meshCount() !== 12) throw new Error("board mesh leak " + S.meshes.size + " / " + BG.meshCount());
+  if (S.meshes.size !== Object.keys(S.ctx.MESH).length + BG.meshCount() + S.ctx.MONO.meshCount() + (S.ctx.AIM ? S.ctx.AIM.count() : 0) || BG.meshCount() !== 12) throw new Error("board mesh leak " + S.meshes.size + " / " + BG.meshCount());
   if (S.errors.length) throw new Error("api errors: " + S.errors.slice(0, 5).join(", "));
   if (S.logs.length) throw new Error("logs: " + S.logs.slice(0, 3).join("\n"));
 }
-for (const g of ["othello", "shogi"]) {
+for (const g of ["othello", "shogi"].filter(want)) {
   const n = Math.max(1, Math.floor(N / 5));
   for (let i = 0; i < n; i++) runBoard(g, i);
   console.log("board " + g, "OK x" + n);
 }
 
-// 不動産王: 盤の上の 3D ボタン・土地・サイコロ・山札を、メッシュか視線でクリックして遊ぶ
+// モノポリー: 盤の上の 3D ボタン・土地・サイコロ・山札を、メッシュか視線でクリックして遊ぶ
 function monoTools(S, M, pid) {
   const cam = () => S.opts[pid].gameCamera.position;
   const label = (id) => { const t = (S.meshes.get(id).set || {}).nameTagInfo; return t ? t.content.map((c) => c.str).join("") : ""; };
@@ -504,7 +627,7 @@ function runMono(iter) {
     }
   }
   const hud = JSON.stringify(S.opts.p0.RightInfoText);
-  if (M.phase === "play" && (hud.indexOf("不動産王") < 0 || hud.indexOf("手番") < 0)) throw new Error("estate hud");
+  if (M.phase === "play" && (hud.indexOf("モノポリー") < 0 || hud.indexOf("手番") < 0)) throw new Error("estate hud");
   if (Object.keys(S.shop.items).some((k) => k.indexOf("|mo_") >= 0)) throw new Error("estate still uses shop menu");
   // 半分はそのままクリックで最後まで、半分は Bot に任せる
   if (iter % 2) { me.bot = true; me.name += "(Bot)"; }
@@ -540,7 +663,7 @@ function runMono(iter) {
   if (S.logs.length) throw new Error("logs: " + S.logs.slice(0, 3).join("\n"));
   return { tested, seen, maxM };
 }
-{
+if (want("estate")) {
   const n = Math.max(1, Math.floor(N / 5)), seen = {};
   let tr = 0, mm = 0;
   for (let i = 0; i < n; i++) { const r = runMono(i); if (r.tested) tr++; mm = Math.max(mm, r.maxM); for (const k in r.seen) seen[k] = (seen[k] || 0) + r.seen[k]; }

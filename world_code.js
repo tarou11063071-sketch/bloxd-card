@@ -19,7 +19,7 @@
  *    [9] RENDER          3D メッシュ・HUD・ボタン
  *    [10] INPUT          ボタン・右クリック・チャットコマンド
  *    [10.5] BOARD GAMES  2人用ボードゲーム卓（オセロ / 将棋）
- *    [10.6] ESTATE       不動産王（2〜6人の不動産ボードゲーム）
+ *    [10.6] ESTATE       モノポリー（2〜6人の不動産ボードゲーム）
  *    [11] CALLBACKS      Bloxd のコールバック登録
  * ========================================================================= */
 
@@ -597,7 +597,7 @@ function annexLayout() {
 function roofFor(camHeight) {
   return Math.max(CFG.hall.height, Math.ceil(camHeight) + 3);
 }
-// 不動産王の別館: ホールの南の壁に接し、入口どうしがつながる。盤は部屋の中央の床に埋め込む
+// モノポリーの別館: ホールの南の壁に接し、入口どうしがつながる。盤は部屋の中央の床に埋め込む
 var MONO_ROOM = 34; // 部屋の 1 辺（盤の大きさを変えても部屋の壁の位置は変わらない）
 function monoAnnex() {
   for (var i = 0; i < TABLES.length; i++) if (!TABLES[i].ready) return null;
@@ -3832,8 +3832,6 @@ function renderCenterFor(T, M, key, cdir) {
     if (!C.deck) {
       C.deck = createMesh("Box", { width: R.cardW, height: 0.14, depth: R.cardW, diffuseColor: R.backUno, hideDist: R.hideDist }, vadd(base, cax, 0.07, 0.42, 0), mi("deck")); // 山札は場のカードの右横
       if (C.deck) {
-        setAll(C.deck, "interactable", true);
-        setAll(C.deck, "interactionPrompt", "山札から引く");
       }
       C.deckKey = "";
     }
@@ -3868,7 +3866,7 @@ function renderHands(T, M) {
     markers += t2.seats.length;
   });
   var fair = Math.floor((R.lobbyMeshCap - markers) / Math.max(1, active)) + T.seats.length;
-  var others = MESH_COUNT - (T.meshN || 0) + BG.meshCount() + MONO.meshCount(); // ボードゲーム・不動産王の分も差し引く
+  var others = MESH_COUNT - (T.meshN || 0) + BG.meshCount() + MONO.meshCount() + AIM.count(); // ボードゲーム・モノポリーの分も差し引く
   var budget = Math.min(R.maxMeshesPerTable, fair, R.lobbyMeshCap - others);
   var fixed = T.seats.length + 1 + centerDirs(T, M).length * (M.H.center(M).card ? 14 : 3);
   M.players.forEach(function (p, pi) {
@@ -4246,7 +4244,7 @@ function updateCamera(p) {
 
 function updateUi(p) {
   refreshCardVis(p);
-  if (!BG.isSeated(p.pid) && !MONO.isSeated(p.pid)) updateCamera(p); // ボードゲーム卓・不動産王ではそちらのカメラを使う
+  if (!BG.isSeated(p.pid) && !MONO.isSeated(p.pid)) updateCamera(p); // ボードゲーム卓・モノポリーではそちらのカメラを使う
   var T = p.t >= 0 ? TABLES[p.t] : p.watch >= 0 && !BG.isSeated(p.pid) ? TABLES[p.watch] : null;
   if (p.lbUntil && now() >= p.lbUntil) {
     // リーダーボードを閉じたら、元の表示（カード / ボードゲーム）に戻す
@@ -4262,7 +4260,7 @@ function updateUi(p) {
       setOpt(p.pid, "RightInfoText", compactToks(lbHud(p)));
     }
   } else if (!T) {
-    if ((p.hudKey || p.midKey) && !BG.ownsHud(p.pid) && !MONO.ownsHud(p.pid)) clearHud(p); // ボードゲーム卓・不動産王の表示中は消さない
+    if ((p.hudKey || p.midKey) && !BG.ownsHud(p.pid) && !MONO.ownsHud(p.pid)) clearHud(p); // ボードゲーム卓・モノポリーの表示中は消さない
   } else {
     var hk = T.i + ":" + T.ver + ":" + p.ver + ":" + p.t + ":" + (T.state === "vote" ? secsLeft(T.voteEnd) : "") + (T.match && T.match.phase === "doubt" ? secsLeft(T.match.d.end) : "");
     if (hk !== p.hudKey) {
@@ -4337,6 +4335,7 @@ function moveCursor(p, d) {
   } else {
     var m = h.pl.hand.length;
     if (m) p.cursor = (clamp(p.cursor, 0, m - 1) + d + m) % m;
+    p.hoverHold = p.hoverCid;
   }
   p.ver++;
   markDirty(h.M.T);
@@ -4374,7 +4373,7 @@ function onButton(pid, id) {
   if (id === "vote") return cycleVote(pid);
   if (id.indexOf("bg_") === 0) return BG.button(pid, id);
   if (id.indexOf("mo_") === 0) return MONO.button(pid, id);
-  if (id === "menu") return MONO.isSeated(pid) || BG.isSeated(pid) ? undefined : openMenu(pid); // 不動産王は盤の上の 3D ボタンで操作する
+  if (id === "menu") return MONO.isSeated(pid) || BG.isSeated(pid) ? undefined : openMenu(pid); // モノポリーは盤の上の 3D ボタンで操作する
   if (id === "rank") return openRanking(pid);
   if (id.indexOf("v_") === 0) return castVote(pid, id.slice(2));
   if (id === "left") return moveCursor(p, -1);
@@ -4455,7 +4454,7 @@ var HELP = [
   "カードラウンジ - コマンド一覧（画面のボタンでも操作できます）:",
   "!sit [卓番号] 着席  !leave 離席  !vote 1-4 投票  !tables 卓一覧  !stats 戦績",
   "!play 1 3 5（手札の番号）  !pass  !draw  !doubt  !uno  !color r|b|y|g  !pick 番号",
-  "ボードゲーム卓（オセロ / 将棋）: !bg でヘルプ   不動産王: !mono でヘルプ",
+  "ボードゲーム卓（オセロ / 将棋）: !bg でヘルプ   モノポリー: !mono でヘルプ",
   "B 投票 / 矢印 移動 / 上 選択 / Z 出す / X パス・引く / C ダウト / V UNO。自分のカードを右クリックでも選べます。",
 ];
 function handleCommand(pid, text) {
@@ -4464,6 +4463,10 @@ function handleCommand(pid, text) {
   var args = parts.slice(1);
   var p = prec(pid);
   var h;
+  if (c === "aim") {
+    AIM.report(pid);
+    return true;
+  }
   switch (c) {
     case "help":
     case "cards":
@@ -4552,6 +4555,157 @@ function handleCommand(pid, text) {
 }
 
 /* =========================================================================
+ * AIM  マウスカーソル（スマホはタップした所）が指している物を調べ、金色の枠で示す
+ *   固定カメラ + playerFacing: "cursor" では、視線は上空のカメラではなく「座っている体の目」からカーソルの先へ
+ *   向かうことがある。浅い角度で飛ぶので、箱に当てて調べると手前の物に当たってずれる。
+ *   そこで、盤の面と視線が交わる 1 点を求めて、その点の下にある物を選ぶ（どこから見た視線でも同じ点になる）。
+ *   そのため、押せる物は薄くし、背の高い物（サイコロ・駒・山札）は狙いを止めないように interactable を付けない。
+ * ========================================================================= */
+var AIM = (function () {
+  var RING = {}, REACH = {}, COUNT = 0, IDS = {};
+  // 高さ y の面の上でカーソルが指す点 [x, z]。b: ゲーム側が教えてくれた、狙っているブロック
+  function point(pid, y, b) {
+    var f = null, P = null, q;
+    try { f = api.getPlayerFacingInfo(pid); } catch (e) {}
+    if (f && f.camPos && f.dir && f.dir[1] < -0.003) {
+      var t = (y - f.camPos[1]) / f.dir[1];
+      if (t > 0 && t < 120) P = [f.camPos[0] + f.dir[0] * t, f.camPos[2] + f.dir[2] * t];
+    }
+    if (!b) try { q = api.getPlayerTargetInfo(pid); b = q && q.position; } catch (e2) {}
+    // 面のすぐ下のブロックを狙っているなら、視線の誤差をそのブロックの範囲に収める
+    if (b && Math.floor(b[1]) === Math.floor(y + 0.001) - 1) {
+      var x0 = Math.floor(b[0]), z0 = Math.floor(b[2]);
+      P = P ? [Math.max(x0 - 0.15, Math.min(x0 + 1.15, P[0])), Math.max(z0 - 0.15, Math.min(z0 + 1.15, P[1]))] : [x0 + 0.5, z0 + 0.5];
+    }
+    return P;
+  }
+  function inside(P, r, m) { m = m || 0; return P[0] >= r[0] - m && P[0] <= r[1] + m && P[1] >= r[2] - m && P[1] <= r[3] + m; }
+  // カーソルの点から選んだ物 a と、ゲーム側が教えた物 b が違うとき: b のすぐ近くを指しているなら a（b はふちに引っかかっただけ）、遠ければ b
+  function choose(a, b, P, rb, tol) { return !b ? a : !a || !P ? b : !rb || inside(P, rb, tol) ? a : b; }
+  function kill(pid) {
+    var R = RING[pid];
+    if (!R) return;
+    R.ids.forEach(function (id) { try { api.deleteMeshEntity(id); } catch (e) {} delete IDS[id]; COUNT--; });
+    delete RING[pid];
+  }
+  // 本人だけに見える金色の枠。r: [x0, x1, z0, z1], y: 枠の下の高さ, w: 線の太さ
+  function ring(pid, r, y, w) {
+    if (!r) return kill(pid);
+    var key = r.concat(y, w).map(function (v) { return v.toFixed(3); }).join(), R = RING[pid];
+    if (R && R.key === key) return;
+    var cx = (r[0] + r[1]) / 2, cz = (r[2] + r[3]) / 2, lx = r[1] - r[0] + 2 * w, lz = r[3] - r[2], h = 0.05,
+      py = CFG.render.meshAnchor === "bottom" ? y : y + h / 2,
+      bars = [[lx, w, cx, r[2] - w / 2], [lx, w, cx, r[3] + w / 2], [w, lz, r[0] - w / 2, cz], [w, lz, r[1] + w / 2, cz]],
+      size = lx.toFixed(3) + "," + lz.toFixed(3) + "," + w;
+    if (R && R.size !== size) { kill(pid); R = null; } // 大きさが違うときは作り直す
+    if (!R) {
+      R = RING[pid] = { ids: [], size: size };
+      bars.forEach(function (b) {
+        var id = null;
+        try { id = api.attemptCreateMeshEntity("Box", { width: b[0], height: h, depth: b[1], diffuseColor: [255, 214, 0], emissiveColor: [255, 190, 0] }, ""); } catch (e) {}
+        if (id === null || id === undefined) return;
+        COUNT++; IDS[id] = true; R.ids.push(id);
+        try {
+          api.setTargetedPlayerSettingForEveryone(id, "canSee", false, true);
+          api.setTargetedPlayerSettingForEveryone(id, "canAttack", false, true);
+          api.setOtherEntitySetting(pid, id, "canSee", true);
+        } catch (e2) {}
+      });
+      if (R.ids.length < 4) { kill(pid); return; }
+    }
+    R.key = key;
+    bars.forEach(function (b, i) { try { api.setPosition(R.ids[i], b[2], py, b[3]); } catch (e) {} });
+  }
+  // 座っている間だけ、遠い側のマスまで狙いが届くようにする（標準は 6 ブロック）
+  function reach(pid, on) {
+    if (on === (pid in REACH)) return;
+    if (on) {
+      var old = 6;
+      try { var v = api.getClientOption(pid, "blockReach"); if (typeof v === "number") old = v; } catch (e) {}
+      REACH[pid] = old;
+      try { api.setClientOption(pid, "blockReach", 20); } catch (e2) {}
+    } else {
+      try { api.setClientOption(pid, "blockReach", REACH[pid]); } catch (e3) {}
+      delete REACH[pid];
+    }
+  }
+  function tick() {
+    api.getPlayerIds().forEach(function (pid) {
+      var mod = MONO.isSeated(pid) ? MONO : BG.isSeated(pid) ? BG : null, card = !mod && PL[pid] && PL[pid].t >= 0;
+      reach(pid, !!(mod || card));
+      var h = mod ? mod.hover(pid) : card ? hoverCard(pid) : null;
+      ring(pid, h && h.r, h && h.y, h && h.w);
+    });
+  }
+  return {
+    point: point, inside: inside, choose: choose, tick: tick,
+    seated: function (pid) { return pid in REACH; },
+    leave: function (pid) { kill(pid); delete REACH[pid]; },
+    close: function () { for (var pid in RING) kill(pid); },
+    count: function () { return COUNT; },
+    owns: function (id) { return !!IDS[id]; },
+    // !aim: ずれるときに原因を調べるための表示
+    report: function (pid) {
+      var f = null, q = null, n = function (a) { return a ? a.map(function (v) { return Number(v).toFixed(2); }).join(", ") : "なし"; };
+      try { f = api.getPlayerFacingInfo(pid); } catch (e) {}
+      try { q = api.getPlayerTargetInfo(pid); } catch (e2) {}
+      msg(pid, "[照準] 目の位置 " + n(f && f.camPos) + " / 向き " + n(f && f.dir) + " / 体 " + n(api.getPosition(pid)) + " / ブロック " + n(q && q.position) + " / 枠 " + (RING[pid] ? RING[pid].key : "なし"), "#80deea");
+    },
+  };
+})();
+
+// カード卓: カーソルが指している手札・山札・引く相手のカード（メッシュ）
+function cardRect(pos, d, w, h) {
+  var z = axisSize(flatAxes(d), w, h, 0.01);
+  return [pos[0] - z[0] / 2, pos[0] + z[0] / 2, pos[2] - z[2] / 2, pos[2] + z[2] / 2];
+}
+function aimCard(pid, b) {
+  var p = PL[pid], T = p && p.t >= 0 ? TABLES[p.t] : null, M = T && T.match, R = CFG.render, best = null, d;
+  if (!M || !R.handFlat || !T.seats[p.s]) return null;
+  var add = function (id, r, y, top) {
+    var P = id && AIM.point(pid, y, b);
+    if (!P || !AIM.inside(P, r, R.flatGap / 2)) return;
+    var s = top * 1000 - Math.abs(P[0] - (r[0] + r[1]) / 2) - Math.abs(P[1] - (r[2] + r[3]) / 2);
+    if (!best || s > best.s) best = { id: id, r: r, y: y, s: s };
+  };
+  for (var si in T.view.seatv) {
+    var v = T.view.seatv[si], g;
+    if (!v) continue;
+    if (Number(si) === p.s && M.H.ui !== "pick") for (var c in v.faces) {
+      g = v.faces[c];
+      if (g.goal) add(g.body, cardRect(g.goal, g.d, R.cardW, R.cardH), g.goal[1] + R.cardT / 2 + R.faceT, g.goal[1]);
+    }
+    d = snapDir(T.seats[p.s].dir);
+    (v.backs || []).forEach(function (q) { if (q.inter === pid) add(q.body, cardRect(q.pos, d, R.cardW, R.cardH), q.pos[1] + R.cardT / 2, q.pos[1]); });
+  }
+  d = snapDir(T.seats[p.s].dir);
+  for (var k in T.view.centers) if (T.view.centers[k].deck && k.replace("*", "") === d + "") add(T.view.centers[k].deck, cardRect(deckPos(T, d), d, R.cardW, R.cardW), T.c[1] + 0.02, 0);
+  return best;
+}
+// マウスを動かすと、金色の枠がその下のカードへ移る（矢印キーで動かしたあとは、別のカードを指すまで矢印キーを優先）
+function hoverCard(pid) {
+  var p = PL[pid], h = aimCard(pid), info = h && MESH[h.id];
+  if (!info) { p.hoverHold = null; return null; }
+  if (info.cid == null) return { r: h.r, y: h.y, w: 0.05 };
+  var T = TABLES[p.t], pl = null;
+  T.match.players.forEach(function (q) { if (q.pid === pid) pl = q; });
+  if (p.hoverHold === info.cid || !pl) return null;
+  for (var i = 0; i < pl.hand.length; i++) if (pl.hand[i].id === info.cid && p.cursor !== i) { p.cursor = i; p.ver++; markDirty(T); }
+  p.hoverCid = info.cid;
+  return null;
+}
+function clickCard(pid, x, y, z, block, eId) {
+  var h = aimCard(pid, x == null ? null : [x, y, z]), info = eId != null ? MESH[eId] : null, id = eId;
+  if (h) {
+    var own = info && (info.type === "card" || info.type === "deck"), q = null;
+    if (own) try { q = api.getPosition(eId); } catch (e) {}
+    var P = q && AIM.point(pid, h.y, x == null ? null : [x, y, z]);
+    id = AIM.choose(h.id, own ? eId : null, P, q && cardRect(q, snapDir(TABLES[PL[pid].t].seats[PL[pid].s].dir), CFG.render.cardW, CFG.render.cardH), 0.3);
+  }
+  onAlt(pid, x, y, z, block, id);
+}
+
+/* =========================================================================
  * [10.5] BOARD GAMES  2人用ボードゲーム卓（オセロ / 将棋）
  *   カードラウンジとは別の名前空間 BG に閉じ込めてあり、
  *   [11] CALLBACKS から BG.tick / BG.interact / BG.command などを呼ぶ。
@@ -4589,6 +4743,7 @@ var CFG = {
   meshYOffset: 0.2,
 
   // 着席中の固定カメラ（自分の側の斜め上から盤を見下ろす）
+  seatStep: true, // 席の足元に踏み台を 1 段置く（マウスの狙いが安定する）
   // look: 注視点を手前にずらす量（下の体力バーに枠のボタンが隠れないように）。facing: マウスカーソル（スマホはタップした所）で盤を直接選ぶ
   camera: { enabled: true, height: 11, back: 5.5, look: 1.7, fov: 60, facing: "cursor", lookYaw: 0, lookPitch: 0, blendMs: 600 },
 
@@ -5167,7 +5322,7 @@ function putSlot(T, key, pos, spec, hit) {
     var parts = spec.parts || [CFG.piece.size], eids = [];
     for (var j = 0; j < parts.length; j++) {
       var sz = parts[j];
-      var id = mkMesh("Box", boxOpts(sz, spec.body), j ? null : spec.tag, spec.prompt, [pos[0] + 0.5, meshY(pos[1] + 0.02, sz[1]), pos[2] + 0.5], T);
+      var id = mkMesh("Box", boxOpts(sz, spec.body), j ? null : spec.tag, spec.prompt, [pos[0] + 0.5, meshY(pos[1] + 0.02, sz[1]), pos[2] + 0.5], T, true); // 駒は狙いを止めない（下のマスで判定）
       if (id === null) break;
       MESH_HIT[id] = { T: T, hit: hit };
       eids.push(id);
@@ -5252,7 +5407,7 @@ function drawMenu(T) {
     m.items.forEach(function (it) {
       var a = pos(it.u[0], it.v[0]), b = pos(it.u[1], it.v[1]), w = Math.abs(a[0] - b[0]) + 1, d = Math.abs(a[1] - b[1]) + 1;
       M.zones.push({ a: it.a, x0: Math.min(a[0], b[0]) - 0.5 - T.ox, x1: Math.max(a[0], b[0]) - 0.5 - T.ox, z0: Math.min(a[1], b[1]) - 0.5 - T.oz, z1: Math.max(a[1], b[1]) - 0.5 - T.oz });
-      var id = mkMesh("Box", boxOpts([w - 0.12, 0.3, d - 0.12], it.col), fitTag([[it.label, "#ffffff"]], "#10181c", w - 0.2, 52), it.label, [(a[0] + b[0]) / 2, meshY(T.oy + 1, 0.3), (a[1] + b[1]) / 2], T);
+      var id = mkMesh("Box", boxOpts([w - 0.12, 0.06, d - 0.12], it.col), fitTag([[it.label, "#ffffff"]], "#10181c", w - 0.2, 52), it.label, [(a[0] + b[0]) / 2, meshY(T.oy + 1.01, 0.06), (a[1] + b[1]) / 2], T);
       if (id !== null) { MESH_HIT[id] = { T: T, hit: { t: "menu", a: it.a } }; M.ids.push(id); }
     });
   }
@@ -5342,6 +5497,33 @@ function rayHit(pid) {
   }
   return best;
 }
+// 押せる物の範囲 [x0, x1, z0, z1]（枠を出す所）
+function hitRect(T, h) {
+  var x, z;
+  if (h.t === "menu") { var q = T.menu && T.menu.zones.filter(function (v) { return v.a === h.a; })[0]; return q ? [T.ox + q.x0 + 0.06, T.ox + q.x1 + 0.94, T.oz + q.z0 + 0.06, T.oz + q.z1 + 0.94] : null; }
+  if (h.t === "sq") { var c = cellXZ(T, h.r, h.c); x = c[0]; z = c[1]; }
+  else if (h.t === "hand" || h.t === "btn") { var p = (h.t === "hand" ? handPos : btnPos)(T, h.s, h.i); x = p[0]; z = p[1]; }
+  else return null;
+  return [x + 0.06, x + 0.94, z + 0.06, z + 0.94];
+}
+// カーソルの下にある物。盤の上のボタンはその表面、マスは盤の面の高さで調べる
+function cursorHit(pid, T, b) {
+  var P = AIM.point(pid, T.oy + 1.07, b), h = P && T.menu ? hitAt(T, Math.floor(P[0]), T.oy, Math.floor(P[1])) : null;
+  if (h && h.t === "menu") return { h: h, P: P };
+  P = AIM.point(pid, T.oy + 1, b);
+  h = P && hitAt(T, Math.floor(P[0]), T.oy, Math.floor(P[1]));
+  // 将棋の駒の文字は少し奥に浮いて見える。動かす駒を選ぶとき、空きマスの手前側を指していたら、すぐ手前の駒とみなす
+  if (h && h.t === "sq" && T.gameId === "shogi" && (T.sel === null || T.sel === undefined) && !T.slots["p" + h.r + "," + h.c]) {
+    var side = seatIndex(T, pid), near = P[1] - Math.floor(P[1]), r = h.r + (side === 1 ? -1 : 1);
+    if ((side === 1 ? 1 - near : near) < 0.35 && T.slots["p" + r + "," + h.c]) h = { t: "sq", r: r, c: h.c };
+  }
+  return { h: h && h.t !== "menu" ? h : null, P: P };
+}
+function hover(pid) {
+  var T = findSeat(pid).T, h = T.built ? cursorHit(pid, T).h : null;
+  if (!h || (h.t !== "menu" && h.t !== "btn" && T.phase !== "play")) return null;
+  return { r: hitRect(T, h), y: T.oy + 1.02, w: 0.06 };
+}
 function inTableArea(T, x, y, z) {
   return x >= T.ox - 3 && x <= T.ox + 11 && z >= T.oz - 2 && z <= T.oz + 10 && y >= T.oy - 1 && y <= T.oy + 3;
 }
@@ -5401,6 +5583,8 @@ function sit(pid, T, s) {
   T.timeouts[s] = 0; T.away[s] = 0;
   fixHost(T);
   var sp = T.seatPos[s];
+  // 踏み台: 目の高さが盤とほとんど同じだと視線が水平に近くなり、カーソルの位置が大きくぶれるので 1 段上げる
+  if (CFG.seatStep) try { api.setBlock(Math.floor(sp[0]), Math.floor(sp[1]), Math.floor(sp[2]), B.frame); sp = [sp[0], sp[1] + 1, sp[2]]; } catch (e) {}
   try { api.setPosition(pid, sp[0], sp[1], sp[2]); api.setCameraDirection(pid, [T.center[0] - sp[0], -6, T.center[2] - sp[2]]); } catch (e) {}
   setCamera(pid);
   refreshVis(false);
@@ -5560,8 +5744,13 @@ function handleHit(pid, T, hit) {
 // ボードゲーム卓への操作なら true（カード側の処理はしない）
 function onInteract(pid, x, y, z, eid) {
   if (!READY) return false;
-  var found = null;
+  var found = null, seat = findSeat(pid);
   if (eid !== null && eid !== undefined && MESH_HIT[eid]) found = MESH_HIT[eid];
+  if (seat && seat.T.built) { // 座っている人: カーソルが指す点の下にある物を選ぶ
+    var ST = seat.T, ch = cursorHit(pid, ST, x === undefined || x === null ? null : [x, y, z]), m = found && found.T === ST && found.hit.t !== "none" ? found.hit : null;
+    var g = AIM.choose(ch.h, m, ch.P, m && hitRect(ST, m), 0.6);
+    if (g) found = { T: ST, hit: g };
+  }
   if (!found && x !== undefined && x !== null) {
     for (var i = 0; i < TABLES.length && !found; i++) { var h = hitAt(TABLES[i], x, y, z); if (h) found = { T: TABLES[i], hit: h }; }
   }
@@ -5780,6 +5969,7 @@ function close() {
 return {
   tick: tick,
   interact: onInteract,
+  hover: hover,
   command: command,
   uiResponded: uiResponded,
   protects: protects,
@@ -5805,7 +5995,7 @@ return {
 })();
 
 /* =========================================================================
- * [10.6] ESTATE  不動産王（2〜6人の不動産ボードゲーム。足りない分は Bot）
+ * [10.6] ESTATE  モノポリー（2〜6人の不動産ボードゲーム。足りない分は Bot）
  *   名前空間 MONO に閉じ込めてあり、[11] CALLBACKS から MONO.tick などを呼ぶ。
  *   盤は 1 辺 11 マス（角 4 + 辺 9 x 4 = 全 40 マス）、18x18 ブロック。盤のブロックは床と同じ高さ。
  *   操作はすべて盤の上のメッシュ（ボタン・サイコロ・山札・土地）をクリックして行う。
@@ -5822,7 +6012,7 @@ var CFG = {
   //   例: boardOrigin: [100, 4, 100]（周囲 4 ブロックは空けておく。座席は盤の外側 2〜3 ブロック）
   boardOrigin: null,
 
-  title: "不動産王",
+  title: "モノポリー",
   turnTimeMs: 45000,     // サイコロ前・行動後の持ち時間
   actExtendMs: 20000,    // 盤の上のボタンや土地を押すたびに、残り時間を最低この長さまで延ばす
   drawTimeMs: 8000,      // カードの山札を引くまで / 読み終わるまでの時間（過ぎたら自動で進む）
@@ -5839,7 +6029,7 @@ var CFG = {
   viewDist: 30,          // この距離以内なら観戦の HUD を出す
   joinDist: 16,          // 盤の中心からこの距離以内なら Z キーで参加できる
   resultShowMs: 15000,
-  maxMeshes: 200,        // 不動産王が使うメッシュの上限（カード側はこの分を差し引く）
+  maxMeshes: 200,        // モノポリーが使うメッシュの上限（カード側はこの分を差し引く）
   // ↑ 1 人に見えるのは「同じ種類」の近い 100 体まで。家と色の帯は BloxdBlock なので、箱（札・ボタン・コマ）とは別に数えられる
   jailFine: 50,
   bankHouses: 32, bankHotels: 12,
@@ -6064,17 +6254,18 @@ function mkBox(w, h, d, col, pos, opt) {
     api.setPosition(id, pos[0], meshY(pos[1], h), pos[2]);
     api.setTargetedPlayerSettingForEveryone(id, "canAttack", false, true);
   } catch (e) {}
-  if (opt.hit) setHit(id, opt.hit, opt.prompt);
+  if (opt.hit) setHit(id, opt.hit, opt.prompt, opt.tall);
   hideNew(id);
   return id;
 }
 // 押せるメッシュにする。押せない物（コマ・家など）は付けないので、後ろの土地を狙うじゃまにならない
-function setHit(id, hit, prompt) {
+// tall: 背の高い物。狙いを止めないように interactable を付けず、下の面の位置で判定する
+function setHit(id, hit, prompt, tall) {
   if (id === null || id === undefined) return;
   var isNew = !HIT[id];
   HIT[id] = hit;
   try {
-    if (isNew) api.setTargetedPlayerSettingForEveryone(id, "interactable", true, true);
+    if (isNew && !tall) api.setTargetedPlayerSettingForEveryone(id, "interactable", true, true);
     api.setTargetedPlayerSettingForEveryone(id, "interactionPrompt", prompt || "選ぶ", true);
   } catch (e) {}
 }
@@ -6216,11 +6407,11 @@ function buildBoard() {
     M.vals[i] = !two ? null : row ? M.bands[i] : mkText([p[0], p[1] + 0.03, p[2] - 0.5]);
   }
   // 中央: サイコロ 2 個・状況ボード・カードの山札 2 つ
-  for (var k = 0; k < 2; k++) M.dice[k] = mkBox(0.9, 0.9, 0.9, [250, 250, 250], M.center, { hit: { t: "dice" }, prompt: "サイコロ" });
+  for (var k = 0; k < 2; k++) M.dice[k] = mkBox(0.9, 0.9, 0.9, [250, 250, 250], M.center, { hit: { t: "dice" }, prompt: "サイコロ", tall: true });
   M.status = mkBox(9, 0.08, 1.3, [30, 70, 40], M.center, { hit: { t: "status" }, prompt: CFG.title });
   M.statusL = [mkText(M.center), mkText(M.center)];
-  M.decks.chance = mkBox(1.9, 0.4, 1.3, DECK_COLOR.chance, M.center, { hit: { t: "deck", k: "chance" }, prompt: "チャンスの山札" });
-  M.decks.chest = mkBox(1.9, 0.4, 1.3, DECK_COLOR.chest, M.center, { hit: { t: "deck", k: "chest" }, prompt: "町内会の山札" });
+  M.decks.chance = mkBox(1.9, 0.4, 1.3, DECK_COLOR.chance, M.center, { hit: { t: "deck", k: "chance" }, prompt: "チャンスの山札", tall: true });
+  M.decks.chest = mkBox(1.9, 0.4, 1.3, DECK_COLOR.chest, M.center, { hit: { t: "deck", k: "chest" }, prompt: "町内会の山札", tall: true });
   M.built = true;
   M.plateKey = [];
   placeCenter();
@@ -7142,7 +7333,7 @@ function targets(p) {
 }
 function focusOf(p) { var t = targets(p); return t.length ? t[Math.min(M.focus || 0, t.length - 1)] : null; }
 
-var BTN = { w: 3.2, h: 0.3, d: 1.15, gap: 0.15, v0: 6.1, dv: 1.35 };
+var BTN = { w: 3.2, h: 0.06, d: 1.15, gap: 0.15, v0: 6.1, dv: 1.35 };
 function drawPanel(force) {
   if (!M.built) return;
   var p = panel(), foc = M.kb ? focusOf(p) : null, i, k;
@@ -7164,7 +7355,7 @@ function drawPanel(force) {
     var x = p.btns[k], n = seen[x.r] = seen[x.r] === undefined ? 0 : seen[x.r] + 1, f = foc === x.id;
     var bw = Math.min(BTN.w, 13.8 / cnt[x.r] - BTN.gap), d = dims(M.view, bw, BTN.d);
     var pos = at(M.view, (n - (cnt[x.r] - 1) / 2) * (bw + BTN.gap), BTN.v0 - x.r * BTN.dv), col = f ? CFG.hl.focus : CFG.btnColors[x.c], text = x.label.split("\n");
-    if (f) pos[1] += 0.15;
+    if (f) pos[1] += 0.03;
     if (!M.btnM[k]) M.btnM[k] = { id: mkBox(d[0], BTN.h, d[1], col, pos, { pid: p.op }) };
     else { movMesh(M.btnM[k].id, pos[0], pos[1], pos[2], BTN.h); recolor(M.btnM[k].id, d[0], BTN.h, d[1], col); }
     setHit(M.btnM[k].id, { t: "btn", k: x.id }, x.off || text.join(" "));
@@ -7346,29 +7537,40 @@ function pressTile(pid, pi, i) {
   render();
 }
 
-// 視線（カーソル）の先にある物を調べる。遠くてゲーム側が相手を教えてくれないときに使う
-function rayPick(pid) {
-  var f;
-  try { f = api.getPlayerFacingInfo(pid); } catch (e) { return null; }
-  if (!f || !f.camPos || !f.dir) return null;
-  var o = f.camPos, d = f.dir, best = null, bt = 80;
-  function box(a, b, hit) {
-    var t0 = 0, t1 = bt;
-    for (var k = 0; k < 3; k++) {
-      if (Math.abs(d[k]) < 1e-9) { if (o[k] < a[k] || o[k] > b[k]) return; continue; }
-      var p = (a[k] - o[k]) / d[k], q = (b[k] - o[k]) / d[k];
-      t0 = Math.max(t0, Math.min(p, q)); t1 = Math.min(t1, Math.max(p, q));
-    }
-    if (t0 <= t1 && t0 < bt) { bt = t0; best = hit; }
+// カーソルが指す点の下にある物を調べる
+function hitRect(h) {
+  var t = M.view, q, c, d;
+  if (h.t === "btn") { q = M.zones.filter(function (z) { return z.hit.k === h.k; })[0]; return q ? [q.a[0], q.b[0], q.a[2], q.b[2]] : null; }
+  if (h.t === "tile") { q = rect(h.k); return [q.x0 + 0.06, q.x1 - 0.06, q.z0 + 0.06, q.z1 - 0.06]; }
+  if (h.t === "deck") { c = at(t, h.k === "chance" ? -5.1 : 5.1, -3.2); d = dims(t, 1.9, 1.3); }
+  else if (h.t === "card") { c = at(t, 0, CARD.v); d = dims(t, CARD.w, CARD.d); }
+  else if (h.t === "dice") { c = at(t, 0, 1.3); d = dims(t, 2.7, 0.9); }
+  else return null;
+  return [c[0] - d[0] / 2, c[0] + d[0] / 2, c[2] - d[1] / 2, c[2] + d[1] / 2];
+}
+// top: 札・ボタンの表面 / low: 盤の面（サイコロと山札は狙いを止めないので、下の面の位置で調べる）
+function cursorAt(pid, b) { return { top: AIM.point(pid, M.oy + 1.08, b), low: AIM.point(pid, M.oy + 1, b) }; }
+function pickAt(pid, C) {
+  var P = C.top;
+  if (!P) return null;
+  var L = M.panel && M.panel.op === pid ? M.zones.map(function (z) { return z.hit; }) : [];
+  if (M.cardM) L.push({ t: "card" });
+  L.push({ t: "dice" }, { t: "deck", k: "chance" }, { t: "deck", k: "chest" });
+  for (var i = 0; i < L.length; i++) { var r = hitRect(L[i]); if (r && AIM.inside(L[i].t === "dice" || L[i].t === "deck" ? C.low : P, r, 0.05)) return L[i]; }
+  i = tileAt(P[0], P[1]);
+  return i >= 0 ? { t: "tile", k: i } : null;
+}
+// マウスの下にある、押せる物に枠を出す
+function hover(pid) {
+  var h = M && M.built ? pickAt(pid, cursorAt(pid)) : null, p = M && M.panel;
+  if (!h) return null;
+  if (h.t !== "btn" && h.t !== "tile") {
+    if (M.phase !== "play" || !p || p.op !== pid) return null;
+    if (h.t === "dice" && (M.ui.mode !== "main" || (M.sub !== "roll" && M.sub !== "jail"))) return null;
+    if (h.t === "deck" && (M.sub !== "draw" || h.k !== M.drawKind)) return null;
+    if (h.t === "card" && M.sub !== "read") return null;
   }
-  function around(c, w, h, l, hit) { box([c[0] - w / 2, c[1], c[2] - l / 2], [c[0] + w / 2, c[1] + h, c[2] + l / 2], hit); }
-  var t = M.view, y = M.oy + 1, dk = dims(t, 1.9, 1.3), cd = dims(t, CARD.w, CARD.d);
-  if (M.panel && M.panel.op === pid) M.zones.forEach(function (z) { box(z.a, z.b, z.hit); });
-  around(at(t, -0.9, 1.3), 0.9, 0.9, 0.9, { t: "dice" }); around(at(t, 0.9, 1.3), 0.9, 0.9, 0.9, { t: "dice" });
-  around(at(t, -5.1, -3.2), dk[0], 0.4, dk[1], { t: "deck", k: "chance" }); around(at(t, 5.1, -3.2), dk[0], 0.4, dk[1], { t: "deck", k: "chest" });
-  if (M.cardM) around(at(t, 0, CARD.v), cd[0], 0.08, cd[1], { t: "card" });
-  for (var i = 0; i < NT; i++) { var R = rect(i); box([R.x0, y, R.z0], [R.x1, y + 0.06, R.z1], { t: "tile", k: i }); }
-  return best;
+  return { r: hitRect(h), y: M.oy + 1.04, w: 0.09 };
 }
 var LASTHIT = {};
 function interact(pid, x, y, z, eid) {
@@ -7382,7 +7584,10 @@ function interact(pid, x, y, z, eid) {
   LASTHIT[pid] = t;
   if (last && t - last < 220) return true;
   var hit = (mesh && HIT[eid]) || null;
-  if (!hit && seated) hit = rayPick(pid);
+  if (seated) {
+    var P = cursorAt(pid, hasPos ? [x, y, z] : null);
+    hit = AIM.choose(pickAt(pid, P), hit, P.top, hit && hitRect(hit), 0.6);
+  }
   if (!hit && inBoard) { var i = tileAt(x + 0.5, z + 0.5); if (i >= 0) hit = { t: "tile", k: i }; }
   if (!seated) {
     if (hit && hit.t === "tile") msg(pid, deedText(hit.k), "#ffd54f");
@@ -7593,6 +7798,7 @@ function close() { for (var id in MESHES) { try { api.deleteMeshEntity(id); } ca
 return {
   tick: function (ms) { try { tick(ms); } catch (e) { try { api.log("estate error: " + e + " " + (e && e.stack)); } catch (e2) {} } },
   interact: interact,
+  hover: hover,
   command: command,
   buttons: function (pid) { return M ? buttons(pid) : []; },
   button: button,
@@ -7654,8 +7860,8 @@ BG.setHooks({
 MONO.setHooks({
   onSit: function (pid) {
     var p = PL[pid];
-    if (p && p.t >= 0) leaveSeat(pid, false); // 不動産王に座るときはカード卓・ボード卓から立つ
-    BG.standUp(pid, "不動産王へ移動");
+    if (p && p.t >= 0) leaveSeat(pid, false); // モノポリーに座るときはカード卓・ボード卓から立つ
+    BG.standUp(pid, "モノポリーへ移動");
   },
   otherSeated: function (pid) {
     return (!!PL[pid] && PL[pid].t >= 0) || BG.isSeated(pid);
@@ -7691,7 +7897,7 @@ function sweepOldMeshes() {
     if (!b) return;
     var ids = api.getEntitiesInRect([b.x0, h.top - 4, b.z0], [b.x1 + 1, h.top + 12, b.z1 + 1]) || [];
     ids.forEach(function (id) {
-      if (players[id] || MESH[id] || BG.owns(id) || MONO.owns(id)) return;
+      if (players[id] || MESH[id] || BG.owns(id) || MONO.owns(id) || AIM.owns(id)) return;
       try { if (api.deleteMeshEntity(id)) n++; } catch (e) {} // メッシュ以外（動物など）は消えない
     });
   });
@@ -7706,6 +7912,7 @@ tick = function (ms) {
   safe("estate", function () {
     MONO.tick(ms);
   });
+  safe("aim", AIM.tick);
   safe("hall", tickHall);
   var t = now();
   if (!BOOTED) {
@@ -7757,6 +7964,9 @@ onPlayerJoin = function (pid) {
 };
 
 onPlayerLeave = function (pid) {
+  safe("aimLeave", function () {
+    AIM.leave(pid);
+  });
   safe("leave", function () {
     leaveSeat(pid, true, false);
     delete PL[pid];
@@ -7793,17 +8003,18 @@ onPlayerAltAction = function (pid, x, y, z, block, targetEId) {
   safe("alt", function () {
     if (MONO.isSeated(pid)) return MONO.interact(pid, x, y, z, targetEId);
     if (BG.interact(pid, x, y, z, targetEId)) return; // ボードゲーム卓への操作
-    if (MONO.interact(pid, x, y, z, targetEId)) return; // 不動産王の盤への操作
+    if (MONO.interact(pid, x, y, z, targetEId)) return; // モノポリーの盤への操作
+    if (PL[pid] && PL[pid].t >= 0) return clickCard(pid, x, y, z, block, targetEId);
     onAlt(pid, x, y, z, block, targetEId);
   });
 };
 
-// 左クリック / タップ: 座っている人だけ、手札・山札や、オセロ / 将棋の盤、不動産王の盤の上の 3D ボタン・土地を押せる（右クリックは onPlayerAltAction）
+// 左クリック / タップ: 座っている人だけ、手札・山札や、オセロ / 将棋の盤、モノポリーの盤の上の 3D ボタン・土地を押せる（右クリックは onPlayerAltAction）
 onPlayerClick = function (pid, wasAltClick, x, y, z, block, targetEId) {
   safe("click", function () {
     if (MONO.isSeated(pid)) MONO.interact(pid, x, y, z, targetEId);
     else if (BG.isSeated(pid) || (targetEId != null && BG.owns(targetEId))) BG.interact(pid, x, y, z, targetEId); // オセロ / 将棋: 盤の上のボタン・マス・駒
-    else if (PL[pid] && PL[pid].t >= 0 && targetEId != null && MESH[targetEId] && MESH[targetEId].type !== "seat") onAlt(pid, x, y, z, block, targetEId); // カード卓: 手札・山札を左クリック
+    else if (PL[pid] && PL[pid].t >= 0 && TABLES[PL[pid].t].match) clickCard(pid, x, y, z, block, targetEId != null && MESH[targetEId] && MESH[targetEId].type === "seat" ? null : targetEId); // カード卓: 手札・山札を左クリック
   });
 };
 
@@ -7825,7 +8036,7 @@ playerCommand = function (pid, command) {
 
 onPlayerAttemptChangeBlock = function (pid, x, y, z) {
   if (safe("boardProtect", function () {
-    return BG.protects(x, y, z) || MONO.protects(x, y, z);
+    return AIM.seated(pid) || BG.protects(x, y, z) || MONO.protects(x, y, z); // 座っている間は、クリックでブロックを壊さない
   })) return "preventChange";
 };
 
@@ -7836,6 +8047,7 @@ onUiRequestResponded = function (pid, id, response) {
 };
 
 onClose = function () {
+  safe("aimClose", AIM.close);
   safe("boardClose", BG.close);
   safe("estateClose", MONO.close);
   for (var key in MESH) {
