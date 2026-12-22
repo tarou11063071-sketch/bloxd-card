@@ -154,6 +154,8 @@ const BAR = 792; // これより下は体力バーと持ち物欄に隠れる
 function lookCards(S, T, M, p) {
   const C = camera(S, p.pid), L = labelsOf(S, p.pid, 17), v = T.view.seatv[p.si], up = [M.d.push, M.d.hov].map(String);
   const faces = Object.entries(v.faces).filter(([id, g]) => g.body && !g.anim && up.indexOf(id) < 0 && PLsel(S, p.pid).indexOf(id) < 0).map(([, g]) => g), hand = faces.map((g) => boxOnScreen(S, C, g.body));
+  // UNO: 暗くしたカードでも、字（白か黒のブロック）と地の色の差が残っている
+  faces.forEach((g) => { if (!g.uno || !g.parts.some((q) => !q.box)) return; const m = S.meshes.get(g.parts.filter((q) => q.box).pop().id), a = lum(m.o.diffuseColor), t = g.uno === 2 ? 0.01 : 0.9, k = (Math.max(a, t) + 0.05) / (Math.min(a, t) + 0.05); if (k < 2.9) throw new Error("UNO digit hard to read " + m.o.diffuseColor + " " + k.toFixed(2)); });
   const own = {}; faces.forEach((g) => g.parts.forEach((q) => (own[q.id] = 1)));
   hand.forEach((h) => { if (h.y1 > BAR || h.x0 < 0 || h.x1 > 1600) throw new Error("hand under the bar: " + JSON.stringify(h)); if (faces.length <= 20 && h.x1 - h.x0 < 60) throw new Error("hand cards too small"); });
   const c = Object.keys(T.view.centers).map((k) => T.view.centers[k]).filter((q) => Object.keys(q.names).some((k) => q.names[k].id && seen(S, p.pid, q.names[k].id)))[0];
@@ -321,7 +323,7 @@ function CFGsec(S, k) { return S.ctx.CFG.timing[k]; }
 
 const games = ["daifugo", "oldmaid", "uno", "doubt"];
 const N = Number(process.argv[3] || 100);
-// ONLY=uno,om,brain,aim,othello,shogi,estate,draw,turns_board,turns_mono,turns_uno（ほかのカードも同じ形）のように、一部だけを動かせる（分けて同時に走らせる用）
+// ONLY=uno,om,look,brain,aim,othello,shogi,estate,draw,turns_board,turns_mono,turns_uno（ほかのカードも同じ形）のように、一部だけを動かせる（分けて同時に走らせる用）
 const ONLY = (process.env.ONLY || "").split(",").filter(Boolean), want = (k) => !ONLY.length || ONLY.indexOf(k) >= 0;
 for (const g of games.filter(want)) {
   let total = 0, maxT = 0;
@@ -1118,4 +1120,30 @@ if (want("turns_mono")) {
   if (!a.extra) throw new Error("no doubles seen");
   console.log("turns estate OK x" + n, JSON.stringify(a));
 }
+// 見やすさ: どの席から見ても、長い名前・2 けたの枚数・いろいろな枚数の手札で、名札が手札・中央のカード・山札に重ならない
+function runLook() {
+  let n = 0; const bad = {};
+  for (const key of games) for (let seat = 0; seat < 6; seat++) for (const fill of [2, 3, 4, 6]) {
+    const S = makeCtx(); S.adv(3500);
+    const T = S.ctx.TABLES[0];
+    S.join("p0", "Alexander", [0.5, 5, 4]);
+    S.ctx.sit("p0", 0, seat); S.adv(300);
+    if (S.ctx.PL.p0.s !== seat) throw new Error("not on seat " + seat);
+    T.opt.fillTo = fill;
+    S.ctx.startMatch(T, key);
+    let g = 0; while (T.state !== "play" && g++ < 60) S.adv(250);
+    const M = T.match; if (!M || M.players.length < Math.min(fill, 3)) throw new Error("look: " + key + " " + (M && M.players.length) + " players");
+    S.adv(2500); if (M.over || T.match !== M) continue;
+    const me = M.players.find((p) => p.pid);
+    for (const extra of [0, 9]) {
+      let id = 90000; M.players.forEach((p) => { if (p.pid || !extra) return; const add = p.hand.slice(0, 1); while (add[0] && p.hand.length < 10 + extra) p.hand.push(Object.assign({}, add[0], { id: id++ })); });
+      S.ctx.renderTable(T);
+      if (M.key === "oldmaid" && (T.view.stage || []).length) continue;
+      try { lookCards(S, T, M, me); n++; } catch (e) { const m = key + " seat " + seat + " of " + M.players.length + ": " + e.message; bad[m] = 1; }
+    }
+  }
+  if (Object.keys(bad).length) throw new Error("look:\n" + Object.keys(bad).slice(0, 12).join("\n") + "\n" + Object.keys(bad).length + " in all, " + n + " fine");
+  console.log("look OK (" + n + " views)");
+}
+if (want("look")) runLook();
 module.exports = { makeCtx, monoTools };

@@ -196,7 +196,7 @@ var CFG = {
     trayTurn: [255, 190, 0], // 自分の番のとき、板のふちに出る色
     trayEdge: [70, 80, 96], // 自分の番でないときのふちの色
     selEdge: [40, 225, 95], // 選んだカードのふちの色
-    dimCard: [0.68, 0.5], // 今は出せないカードの暗さ [トランプ, UNO]（1 で暗くしない）
+    dimCard: [0.68, 0.5, 0.68], // 今は出せないカードの暗さ [トランプ, UNO, UNO の黄色（黒い字なので控えめ）]（1 で暗くしない）
     tagLift: 0.82, // 名札がメッシュの位置からどれだけ上に出るか（実機の画面から測った値）
     tagBack: 0.086, // 同じく、どれだけ奥に出るか
     flatPerRow: 10, // 1 段に重ねずに並べる枚数。これより多いと 2 段、20 枚を超えると少しずつ重ねる
@@ -209,6 +209,7 @@ var CFG = {
     stackDist: 1.75, // ほかの人の裏向きの束を置く、中心からの距離
     sideTag: [1.95, 0.24], // 左右の席の名札の位置 [横, 奥]
     ownTag: [0, -0.42], // 真正面の席（自分）の名札の位置
+    farTag: [1.82, 0.88],
     nearTag: [1.95, -0.28], // 手前の席の名札の位置（束は手札に隠れるので、名札だけを出す）
     markerDist: 2.05, // 席の目印（名前の札）を置く、中心からの距離
     shortHandHud: true, // 右の HUD には手札の一覧を出さず、カーソルと選択中のカードだけ出す（カードは卓の上で見る）
@@ -247,13 +248,13 @@ var CFG = {
     gold: "#ffd24a",
     // HUD（暗い背景）用: 黒スートは明るい紺、赤スートは赤
     hudBlack: "#a8bfff",
-    hudRed: "#ff5f5f",
+    hudRed: "#ff8078",
     // 名札用。実機の名札は文字に黒いふちが付くので、必ず「暗い地に明るい文字」にする（明るい地に黒い文字は、ふちとくっついて潰れる）
     tagBlack: "#ffffff",
     tagRed: "#ff8a80",
     tagBg: "#141c22",
     joker: "#c77dff",
-    uno: { R: "#ff5252", B: "#4f8cff", Y: "#ffd23f", G: "#3fcf6b", W: "#ffffff" },
+    uno: { R: "#ff7b70", B: "#72a6ff", Y: "#ffd23f", G: "#3fcf6b", W: "#ffffff" },
     unoRGB: { R: [215, 40, 40], B: [40, 90, 215], Y: [235, 195, 30], G: [40, 165, 70], W: [28, 28, 28] },
   },
 
@@ -3912,7 +3913,7 @@ function buildCard(T, card, pos, ax, opt) {
   g.body = add("Box", { width: bs[0], height: bs[1], depth: bs[2], diffuseColor: bodyCol, hideDist: R.hideDist }, anchorFix([0, 0, 0], bs), bs);
   if (!g.body) return g;
   g.edge = !!spec && !opt.lite;
-  g.uno = !!card && card.t === "U";
+  g.uno = !card || card.t !== "U" ? 0 : card.c === "Y" ? 2 : 1; // 暗くするときの dimCard の番号
   if (plain && opt.tagAt) g.tag = add("Box", { width: 0.04, height: 0.02, depth: 0.04, diffuseColor: bodyCol, hideDist: R.hideDist }, vsub(opt.tagAt, opt.goal || pos), [0.04, 0.02, 0.04]);
   if (spec) {
     opt.info = { type: "part", t: T.i, cd: (opt.info || {}).cd, c0: (opt.info || {}).c0 };
@@ -3946,7 +3947,7 @@ function tintCard(g, tint) {
   g.tint = tint;
   g.parts.forEach(function (q, i) {
     if (!q.box) return; // 字は動かさない（暗い面の上でも読めるように）
-    var R = CFG.render, o = {}, col = tint === "sel" && !i && g.edge ? R.selEdge : q.box.diffuseColor.map(function (c) { return Math.round(c * (tint === "dim" ? R.dimCard[g.uno ? 1 : 0] : 1)); });
+    var R = CFG.render, o = {}, col = tint === "sel" && !i && g.edge ? R.selEdge : q.box.diffuseColor.map(function (c) { return Math.round(c * (tint === "dim" ? R.dimCard[g.uno || 0] : 1)); });
     for (var k in q.box) o[k] = q.box[k];
     o.diffuseColor = col;
     o.emissiveColor = col.map(function (c) { return Math.round(c * (R.glow || 0)); });
@@ -4208,6 +4209,7 @@ function countTok(pl) {
 // 席 si の名札を出す所 [右, 奥]（席の向き d の人から見て）: 奥の席は束の上、左右の席は束の横、手前の席は手札の上の端
 function nameSpot(T, d, si) {
   var R = CFG.render, o = T.seats[si].dir, ax = flatAxes(d), u = o[0] * ax.U[0] + o[1] * ax.U[2], v = o[0] * ax.V[0] + o[1] * ax.V[2], s = u < 0 ? -1 : 1;
+  if (v > 0.4 && Math.abs(u) > 0.7) return [s * R.farTag[0], R.farTag[1]]; // 奥の斜めの席
   if (v > 0.4) return [Math.abs(u) > 0.2 ? s * Math.max(Math.abs(u) * R.stackDist, 1.02) : 0, v * R.stackDist];
   if (v < -0.9) return R.ownTag; // 真正面の席
   var q = v < -0.4 ? R.nearTag : R.sideTag;
