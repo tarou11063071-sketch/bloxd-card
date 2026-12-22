@@ -1773,6 +1773,7 @@ function doAction(pid, a) {
   if (pi < 0) return;
   var pl = M.players[pi];
   if (pl.out) return msg(pid, "もう上がっています。観戦してお待ちください。", CFG.colors.dim);
+  wakeUp(M, pi);
   var r;
   try {
     r = M.H.act(M, pi, a);
@@ -1782,10 +1783,6 @@ function doAction(pid, a) {
   }
   if (r === true) {
     pl.tmo = 0;
-    if (pl.auto) {
-      pl.auto = false;
-      msg(pid, "おかえりなさい。操作に戻りました。", CFG.colors.good);
-    }
     pruneSel(p, pl.hand);
     p.ver++;
     markDirty(T);
@@ -1793,6 +1790,15 @@ function doAction(pid, a) {
     msg(pid, r, CFG.colors.warn);
     sound(pid, "uiClick", 0.3, 0.6);
   }
+}
+// 放置で CPU が代打ちしている人が何か操作したら、すぐ本人の操作に戻す
+function wakeUp(M, pi) {
+  var pl = M.players[pi];
+  if (!pl.auto) return;
+  pl.auto = false;
+  pl.tmo = 0;
+  if (M.turn === pi) resetTimers(M);
+  msg(pl.pid, "おかえりなさい。操作に戻りました。", CFG.colors.good);
 }
 function pruneSel(p, hand) {
   p.sel = p.sel.filter(function (id) {
@@ -4328,6 +4334,7 @@ function curHand(p) {
 function moveCursor(p, d) {
   var h = curHand(p);
   if (!h) return;
+  wakeUp(h.M, h.pi);
   if (h.M.H.ui === "pick") {
     var ti = omTarget(h.M);
     var n = ti >= 0 ? h.M.players[ti].hand.length : 0;
@@ -4343,6 +4350,7 @@ function moveCursor(p, d) {
 function toggleSel(p, k) {
   var h = curHand(p);
   if (!h || h.M.H.ui !== "multi") return;
+  wakeUp(h.M, h.pi);
   var c = h.pl.hand[k == null ? p.cursor : k];
   if (!c) return;
   var i = p.sel.indexOf(c.id);
@@ -4357,6 +4365,7 @@ function primaryAction(p) {
   if (!h) return;
   var H = h.M.H;
   if (H.ui === "pick") return doAction(p.pid, { type: "pick", index: p.pickCur });
+  pruneSel(p, h.pl.hand); // 時間切れの自動行動などで、もう手札にないカードが選ばれたままになるのを防ぐ
   var c = h.pl.hand[clamp(p.cursor, 0, h.pl.hand.length - 1)];
   if (H.ui === "single") return c ? doAction(p.pid, { type: "play", ids: [c.id] }) : null;
   var ids = p.sel.length ? p.sel.slice() : c ? [c.id] : [];
@@ -4390,8 +4399,9 @@ function onButton(pid, id) {
 function onAlt(pid, x, y, z, block, eId) {
   var p = prec(pid);
   var t = now();
-  if (t - p.lastAlt < 250) return; // 押しっぱなしの連続発火を抑制
+  var held = t - p.lastAlt < 200; // 押しっぱなしの間は、最初の 1 回だけ受け付ける
   p.lastAlt = t;
+  if (held) return;
   var info = eId != null ? MESH[eId] : null;
   if (info) {
     var T = TABLES[info.t];
@@ -4726,7 +4736,9 @@ var CFG = {
   turnTimeMs: 45000,
   maxTimeouts: 2,
   waitCpuMs: 15000,
-  cpuDelayMs: 900,
+  cpuDelayMs: 1500,      // CPU が指すまでの間（短いと相手の番だったことが分からない）
+  turnGuardMs: 350,      // 相手が指した直後は、この間クリックを受け付けない（相手の番に押したクリックが次の手にならないように）
+  confirmMs: 4000,       // 対局中の投了・退席は、この時間内にもう一度押すと決まる
   promoteAskMs: 12000,
   leaveMode: "cpu",
   awayDist: 18,
@@ -4749,32 +4761,38 @@ var CFG = {
 
   // オセロの石: 平たい箱を十字に2枚重ねて、上から見ると丸（八角形）に見える形。メッシュが足りない時はブロックで代用
   disc: {
-    parts: [[0.84, 0.16, 0.56], [0.56, 0.16, 0.84]], // 幅, 厚み, 奥行き
+    parts: [[0.84, 0.16, 0.56], [0.56, 0.155, 0.84]], // 幅, 厚み, 奥行き
     black: [22, 22, 22], white: [242, 242, 236],
   },
 
-  // 将棋の駒（木の駒の形の平たい箱 + 大きな漢字の名札）
+  // 将棋の駒（木の駒の形の平たい箱 + 漢字）。漢字は箱と別の小さな粒に付け、座っている人のカメラから見て駒の真ん中に重なる位置に置く
+  //   labelLift / labelBack: 名札が粒の位置からどれだけ上・奥に出るか（実機の画面から測った値）
   piece: {
     size: [0.74, 0.22, 0.84],              // 幅, 厚み, 奥行き
-    senteBody: [236, 200, 130], goteBody: [150, 100, 55],
-    senteTag: { bg: "#fff3d6", fg: "#1b1b1b", prom: "#d50000" },
-    goteTag:  { bg: "#3e2723", fg: "#ffe0b2", prom: "#ff8a80" },
-    font: "44px", handFont: "30px", glow: 0.35,
+    senteBody: [250, 230, 184], goteBody: [104, 62, 34],
+    senteTag: { bg: "#fff3d6", fg: "#141414", prom: "#c40000" },
+    goteTag:  { bg: "#3e2723", fg: "#fff3d6", prom: "#ff9e80" },
+    font: "66px", handFont: "44px", handFontN: "33px", weight: "400", glow: 0.35,
+    labelLift: 0.82, labelBack: 0.086, tagFont: "44px", tagHandFont: "30px", // tagFont: 粒を作れないときに箱へ直接付ける文字
   },
 
   reward: { winHuman: 30, winCpu: 10, draw: 5, lose: 2 }, // コイン報酬（カードと共通のコイン）
 
   blocks: {
-    frame:     ["Dark Oak Planks", "Spruce Planks", "Brown Concrete", "Stone Bricks"],
-    stand:     ["Spruce Planks", "Brown Concrete", "Stone Bricks"],
+    // 名前はゲームにあるものを書く（無い名前は飛ばして次を使う）。印の色（hint / sel / last）は盤の色とはっきり違う色にする
+    frame:     ["Brown Concrete", "Stone Bricks"],
+    stand:     ["Brown Baked Clay", "Brown Concrete", "Stone Bricks"],
     othelloA:  ["Green Concrete", "Green Wool", "Grass Block"],   // 本物の盤に近い深い緑（2色はごく近い色にしてマス目が分かる程度に）
     othelloB:  ["Green Wool", "Green Concrete", "Grass Block"],
     othelloHint: ["Lime Concrete", "Lime Wool", "Yellow Concrete"],
-    shogiA:    ["Birch Planks", "Maple Planks", "Oak Planks", "Yellow Concrete", "Dirt"],
-    shogiB:    ["Oak Planks", "Jungle Planks", "Orange Concrete", "Dirt"],
-    hint:      ["Yellow Concrete", "Block of Gold"],
-    sel:       ["Light Blue Concrete", "Cyan Concrete", "Blue Concrete"],
-    last:      ["Orange Concrete", "Red Concrete"],
+    shogiA:    ["Maple Wood Planks", "Sandstone", "Dirt"],
+    shogiB:    ["Aspen Wood Planks", "Smooth Sandstone", "Dirt"],
+    hint:      ["Lime Concrete", "Lime Wool"],              // 動かせるマス
+    take:      ["Red Concrete", "Red Wool"],                // 駒を取れるマス
+    sel:       ["Yellow Concrete", "Block of Gold"],        // 選んでいる駒
+    last:      ["Light Blue Concrete", "Light Blue Wool"],  // 直前の手（動く前と後）
+    label0:    ["Maple Wood Planks", "Sandstone"],          // 漢字を付ける粒（席ごとに別のブロックにして、同じ種類は近い 100 個まで という表示の上限を避ける）
+    label1:    ["Aspen Wood Planks", "Smooth Sandstone"],
     black:     ["Black Concrete", "Black Wool", "Blue Concrete"],
     white:     ["White Concrete", "White Wool", "Red Concrete"],
     senteP:    ["White Concrete", "White Wool", "Red Concrete"],
@@ -4801,7 +4819,7 @@ function resolveBlocks() {
     var list = CFG.blocks[key], pick = list[list.length - 1];
     for (var i = 0; i < list.length; i++) {
       var ok = false;
-      try { ok = api.blockNameToBlockId(list[i], true) != null; } catch (e) { ok = false; }
+      try { ok = api.blockNameToBlockId(list[i], true) != null; } catch (e) { ok = true; }
       if (ok) { pick = list[i]; break; }
     }
     B[key] = pick;
@@ -4863,15 +4881,25 @@ function hideNew(id, T) {
   var ids = api.getPlayerIds();
   for (var i = 0; i < ids.length; i++) if (!canSeeT(ids[i], T)) setSee(ids[i], id, false);
 }
+// どちらの席から見た向きの文字を見せるか（観戦の人は、座っている人の側に合わせる）
+function sideOf(T, pid) {
+  var s = seatIndex(T, pid);
+  return s >= 0 ? s : T.seats[0] && !T.seats[0].cpu ? 0 : T.seats[1] && !T.seats[1].cpu ? 1 : 0;
+}
+function canSeeM(pid, m) { return canSeeT(pid, m.T) && (m.v === undefined || sideOf(m.T, pid) === m.v) && (m.only === undefined || m.only === pid); }
+function hideM(id) {
+  var ids = api.getPlayerIds();
+  for (var i = 0; i < ids.length; i++) if (!canSeeM(ids[i], MESH_HIT[id])) setSee(ids[i], id, false);
+}
 // 着席状態が変わった人だけ、全メッシュの見え方を付け直す
 function refreshVis(force) {
   var ids = api.getPlayerIds();
   for (var i = 0; i < ids.length; i++) {
     var pid = ids[i], f = findSeat(pid);
-    var key = (f ? "b" + f.T.id : "") + "|" + (cardSeatHook && cardSeatHook(pid) ? "c" : "");
+    var key = (f ? "b" + f.T.id : "") + "|" + TABLES.map(function (T) { return sideOf(T, pid); }).join("") + "|" + (cardSeatHook && cardSeatHook(pid) ? "c" : "");
     if (!force && VISKEY[pid] === key) continue;
     VISKEY[pid] = key;
-    for (var id in MESH_HIT) setSee(pid, id, canSeeT(pid, MESH_HIT[id].T));
+    for (var id in MESH_HIT) setSee(pid, id, canSeeM(pid, MESH_HIT[id]));
   }
 }
 function delMesh(id) {
@@ -4918,7 +4946,7 @@ var OTHELLO = {
   click: function (T, side, hit) {
     if (hit.t !== "sq") return { err: "盤面のマスを選んでください" };
     var idx = hit.r * 8 + hit.c;
-    if (!otFlips(T.st.b, idx, side).length) return { err: "そこには置けません（黄色のマスに置けます）" };
+    if (!otFlips(T.st.b, idx, side).length) return { err: "そこには置けません（緑の印のマスに置けます）" };
     return { move: idx };
   },
   apply: function (st, idx) {
@@ -4954,7 +4982,8 @@ var OTHELLO = {
     var st = T.st;
     for (var r = 0; r < 8; r++) for (var c = 0; c < 8; c++) {
       var i = r * 8 + c;
-      D.tile(r, c, T.hints[i] ? B.othelloHint : ((r + c) % 2 ? B.othelloA : B.othelloB));
+      D.tile(r, c, T.last === i ? B.last : ((r + c) % 2 ? B.othelloA : B.othelloB));
+      D.mark(r, c, T.hints[i] ? B.othelloHint : null); // 置ける所の印は、手番の人にだけ見せる
       D.piece(r, c, st.b[i] ? {
         mesh: true, parts: CFG.disc.parts, body: st.b[i] === 1 ? CFG.disc.black : CFG.disc.white,
         prompt: st.b[i] === 1 ? "黒の石" : "白の石", block: st.b[i] === 1 ? B.black : B.white,
@@ -5069,6 +5098,31 @@ function sgMoves(st, side) {
   }
   return out;
 }
+function sgKing(b, side) { for (var i = 0; i < 81; i++) if (b[i] && b[i].k === "K" && b[i].s === side) return i; return -1; }
+function sgInCheck(b, side) { var k = sgKing(b, side); return k >= 0 && sgAttacked(b, k, 1 - side); }
+// 反則ではない手か: 自分の王が取られる形になる手と、打ち歩詰めは指せない
+function sgLegal(st, side, mv, noMate) {
+  var s2 = sgClone(st);
+  s2.turn = side;
+  SHOGI.apply(s2, mv);
+  if (sgInCheck(s2.b, side)) return false;
+  return !(mv.drop === "P" && !noMate && sgInCheck(s2.b, 1 - side) && !sgAny(s2, 1 - side, true));
+}
+// 指せる手が 1 つでもあれば、その手（なければ null = 詰み）
+function sgAny(st, side, noMate) {
+  var b = st.b, i, j, t;
+  for (i = 0; i < 81; i++) {
+    if (!b[i] || b[i].s !== side) continue;
+    t = sgTargets(b, i, false);
+    for (j = 0; j < t.length; j++) { var mv = { from: i, to: t[j], promo: sgPromo(b, i, t[j]) === 2 }; if (sgLegal(st, side, mv, true)) return mv; }
+  }
+  for (j = SG_HAND.length - 1; j >= 0; j--) if (st.hand[side][SG_HAND[j]]) for (i = 0; i < 81; i++) {
+    if (!sgDropOk(b, SG_HAND[j], side, i)) continue;
+    var d = { drop: SG_HAND[j], to: i };
+    if (sgLegal(st, side, d, noMate)) return d;
+  }
+  return null;
+}
 function sgClone(st) {
   var h = [{}, {}];
   for (var s = 0; s < 2; s++) for (var k in st.hand[s]) h[s][k] = st.hand[s][k];
@@ -5080,7 +5134,8 @@ function sgSpec(side, text, prom, font, prompt, block) {
   return {
     mesh: CFG.shogiMeshPieces, block: block, prompt: prompt,
     body: side === 0 ? P.senteBody : P.goteBody,
-    tag: tagObj(text, prom ? tg.prom : tg.fg, tg.bg, font),
+    tag: tagObj(text, prom ? tg.prom : tg.fg, tg.bg, font === P.font ? P.tagFont : P.tagHandFont),
+    label: { content: [{ str: text, style: { color: prom ? tg.prom : tg.fg, fontSize: font, fontWeight: P.weight } }], backgroundColor: "rgba(0,0,0,0)" },
   };
 }
 function sgSq(idx) { return (9 - (idx % 9)) + KANJI_NUM[(idx / 9) | 0]; }
@@ -5111,7 +5166,8 @@ var SHOGI = {
       var k = SG_HAND[hit.i];
       if (!st.hand[side][k]) return { err: "その駒は持っていません" };
       T.sel = { drop: k }; T.hints = {};
-      for (i = 0; i < 81; i++) if (sgDropOk(b, k, side, i)) T.hints[i] = true;
+      for (i = 0; i < 81; i++) if (sgDropOk(b, k, side, i) && sgLegal(st, side, { drop: k, to: i })) T.hints[i] = true;
+      if (!Object.keys(T.hints).length) { T.sel = null; return { err: sgInCheck(b, side) ? "王手されています。その駒を打っても防げません" : "その駒を打てる場所がありません" }; }
       return {};
     }
     if (hit.t !== "sq") return {};
@@ -5129,12 +5185,13 @@ var SHOGI = {
     if (p && p.s === side) {
       T.sel = { from: idx }; T.hints = {};
       t = sgTargets(b, idx, false);
-      for (i = 0; i < t.length; i++) T.hints[t[i]] = true;
-      if (!t.length) return { err: "その駒は動かせません" };
-      return {};
+      for (i = 0; i < t.length; i++) if (sgLegal(st, side, { from: idx, to: t[i], promo: false })) T.hints[t[i]] = true;
+      if (Object.keys(T.hints).length) return {};
+      return { err: !t.length ? "その駒は動かせません" : sgInCheck(b, side) ? "王手されています。その駒では防げません" : "その駒を動かすと王が取られてしまいます" };
     }
+    var was = T.sel;
     T.sel = null; T.hints = {};
-    return {};
+    return was ? { err: "そこには動かせません。もう一度、動かす駒を選んでください" } : p ? { err: "それは相手の駒です" } : {};
   },
   apply: function (st, mv) {
     var side = st.turn, mark = side === 0 ? "▲" : "△", text;
@@ -5154,6 +5211,12 @@ var SHOGI = {
   },
   result: function (st) {
     if (st.winner !== null) return { winner: st.winner, text: this.sideNames[st.winner] + "が玉を取りました" };
+    var me = st.turn, chk = sgInCheck(st.b, me);
+    if (!sgAny(st, me)) return { winner: 1 - me, text: chk ? "詰みです" : this.sideNames[me] + "に指せる手がありません" };
+    // 千日手: 同じ局面が 4 回で引き分け（ずっと王手をかけ続けていたら、かけた側の負け）
+    var key = me + JSON.stringify(st.b.map(function (q) { return q ? q.s + q.k + (q.p ? "+" : "") : 0; })) + JSON.stringify(st.hand), R = st.rep = st.rep || {}, q = R[key] = R[key] || [0, 0];
+    q[0]++; if (chk) q[1]++;
+    if (q[0] >= 4) return q[1] === q[0] ? { winner: me, text: "連続王手の千日手（王手をかけ続けた側の負け）" } : { winner: -1, text: "千日手（同じ局面が 4 回）" };
     if (st.ply >= CFG.shogiMaxPly) return { winner: -1, text: CFG.shogiMaxPly + "手に達したため" };
     return null;
   },
@@ -5185,20 +5248,21 @@ var SHOGI = {
         var q = s2.b[j];
         if (q && q.k === "K") { if (q.s === side) kIdx = j; else oIdx = j; }
       }
-      if (kIdx >= 0 && sgAttacked(s2.b, kIdx, op)) s -= 5000;
+      if (kIdx >= 0 && sgAttacked(s2.b, kIdx, op)) continue; // 自分の王が取られる手は反則
+      if (mv.drop === "P" && oIdx >= 0 && sgAttacked(s2.b, oIdx, side) && !sgAny(s2, op)) continue; // 打ち歩詰め
       if (sgAttacked(s2.b, mv.to, op)) s -= sgVal(moved) * (sgAttacked(s2.b, mv.to, side) ? 6 : 9);
       if (oIdx >= 0 && sgAttacked(s2.b, oIdx, side)) s += 4;
       if (s > bs) { bs = s; best = mv; }
     }
-    return best;
+    return best || sgAny(st, side);
   },
   draw: function (T, D) {
     var st = T.st, side = st.turn, r, c, i, p;
     for (r = 0; r < 9; r++) for (c = 0; c < 9; c++) {
       i = r * 9 + c; p = st.b[i];
       var tile = (r + c) % 2 ? B.shogiA : B.shogiB;
-      if (T.last && T.last.to === i) tile = B.last;
-      if (T.hints[i]) tile = B.hint;
+      if (T.last && (T.last.to === i || T.last.from === i)) tile = B.last;
+      if (T.hints[i]) tile = p ? B.take : B.hint;
       if (T.sel && T.sel.from === i) tile = B.sel;
       D.tile(r, c, tile);
       D.piece(r, c, p ? sgSpec(p.s, sgChar(p), p.p, CFG.piece.font, (p.s === 0 ? "先手の" : "後手の") + sgLongName(p),
@@ -5207,7 +5271,7 @@ var SHOGI = {
     for (var s = 0; s < 2; s++) for (i = 0; i < SG_HAND.length; i++) {
       var k = SG_HAND[i], n = st.hand[s][k];
       D.handTile(s, i, (T.sel && T.sel.drop === k && side === s) ? B.sel : B.stand);
-      D.hand(s, i, n ? sgSpec(s, SG_N1[k] + (n > 1 ? "×" + n : ""), false, CFG.piece.handFont,
+      D.hand(s, i, n ? sgSpec(s, SG_N1[k] + (n > 1 ? "×" + n : ""), false, n > 1 ? CFG.piece.handFontN : CFG.piece.handFont,
         (s === 0 ? "先手の持ち駒 " : "後手の持ち駒 ") + SG_LONG[k] + " x" + n, s === 0 ? B.senteP : B.goteP) : null);
     }
   },
@@ -5265,7 +5329,7 @@ function initTables() {
       seats: [null, null], host: null, gameId: null, st: null, phase: "idle",
       sel: null, hints: {}, last: null, pending: null,
       turnEnd: 0, cpuAt: 0, waitUntil: 0, endAt: 0, timeouts: [0, 0], away: [0, 0],
-      bc: {}, slots: {}, labels: [], built: false,
+      bc: {}, slots: {}, marks: {}, openAt: 0, sure: null, labels: [], built: false,
     });
   }
   READY = true;
@@ -5310,8 +5374,32 @@ function buildTable(T) {
   render(T);
 }
 
+// 漢字の粒を置く位置: 席 v のカメラから見て、名札が (x, 駒の上面, z) に重なる所
+function labelPos(T, v, x, z) {
+  var K = CFG.camera, P = CFG.piece, away = v === 0 ? 1 : -1, y = T.oy + 1.05, top = T.oy + 1.02 + P.size[1];
+  var k = (y + P.labelLift - top) / (T.oy + K.height - top), cx = T.center[0], cz = T.center[2] - away * K.back;
+  return [x + (cx - x) * k, y, z + (cz - z) * k - P.labelBack * away];
+}
+// 人が座っている席（漢字はその席の数だけ用意する）
+function humanSides(T) { var o = []; for (var s = 0; s < 2; s++) if (T.seats[s] && !T.seats[s].cpu) o.push(s); return o.length ? o : [0]; }
+// 置ける所の印（手番の人だけに見える薄い板）
+function putMark(T, r, c, name) {
+  var k = r + "," + c, cur = T.marks[k], pid = (T.seats[gameOf(T).turn(T.st)] || {}).pid, sig = name ? name + "|" + pid : "";
+  if ((cur ? cur.sig : "") === sig) return;
+  if (cur) delMesh(cur.id);
+  delete T.marks[k];
+  if (!name) return;
+  var p = cellXZ(T, r, c), id = mkMesh("BloxdBlock", { blockName: name, size: [0.46, 0.04, 0.46] }, null, "", [p[0] + 0.5, meshY(T.oy + 1.005, 0.04), p[1] + 0.5], T, true);
+  if (id === null) return;
+  MESH_HIT[id] = { T: T, hit: { t: "sq", r: r, c: c }, only: pid };
+  hideM(id);
+  T.marks[k] = { sig: sig, id: id };
+}
+function clearMarks(T) { for (var k in T.marks) delMesh(T.marks[k].id); T.marks = {}; }
+
 function putSlot(T, key, pos, spec, hit) {
-  var sig = spec ? (spec.mesh ? "m|" : "b|") + spec.block + "|" + JSON.stringify(spec.tag || "") + JSON.stringify(spec.body || "") : "";
+  var own = spec && spec.mesh && spec.label && CFG.camera.enabled, sides = own ? humanSides(T) : [];
+  var sig = spec ? (spec.mesh ? "m|" : "b|") + sides.join("") + "|" + JSON.stringify(spec.label || "") + spec.block + "|" + JSON.stringify(spec.tag || "") + JSON.stringify(spec.body || "") : "";
   var cur = T.slots[key];
   if (cur && cur.sig === sig) return;
   if (cur) for (var k = 0; k < cur.eids.length; k++) delMesh(cur.eids[k]);
@@ -5322,10 +5410,18 @@ function putSlot(T, key, pos, spec, hit) {
     var parts = spec.parts || [CFG.piece.size], eids = [];
     for (var j = 0; j < parts.length; j++) {
       var sz = parts[j];
-      var id = mkMesh("Box", boxOpts(sz, spec.body), j ? null : spec.tag, spec.prompt, [pos[0] + 0.5, meshY(pos[1] + 0.02, sz[1]), pos[2] + 0.5], T, true); // 駒は狙いを止めない（下のマスで判定）
+      // 2 枚目からは同じ色のブロックで作る（同じ種類のメッシュは近い 100 個しか表示されないので、石 64 個 x 2 枚を箱だけにしない）
+      var id = mkMesh(j ? "BloxdBlock" : "Box", j ? { blockName: spec.block, size: sz } : boxOpts(sz, spec.body), j || own ? null : spec.tag, spec.prompt, [pos[0] + 0.5, meshY(pos[1] + 0.02, sz[1]), pos[2] + 0.5], T, true); // 駒は狙いを止めない（下のマスで判定）
       if (id === null) break;
       MESH_HIT[id] = { T: T, hit: hit };
       eids.push(id);
+    }
+    for (var v = 0; v < sides.length && eids.length; v++) {
+      var lb = mkMesh("BloxdBlock", { blockName: B["label" + sides[v]], size: 0.01 }, spec.label, "", labelPos(T, sides[v], pos[0] + 0.5, pos[2] + 0.5), T, true);
+      if (lb === null) { try { api.setTargetedPlayerSettingForEveryone(eids[0], "nameTagInfo", spec.tag, true); } catch (e) {} break; } // 足りないときは箱に直接付ける
+      MESH_HIT[lb] = { T: T, hit: hit, v: sides[v] };
+      hideM(lb);
+      eids.push(lb);
     }
     if (eids.length) {
       setB(T, pos[0], pos[1], pos[2], "Air");
@@ -5342,6 +5438,7 @@ function clearSlots(T) {
     if (s) for (var j = 0; j < s.eids.length; j++) delMesh(s.eids[j]);
   }
   T.slots = {};
+  clearMarks(T);
   for (var x = T.ox - 2; x <= T.ox + 10; x++) for (var z = T.oz; z <= T.oz + 8; z++) setB(T, x, T.oy + 1, z, "Air");
 }
 function paintBase(T) {
@@ -5363,6 +5460,7 @@ function render(T) {
   }
   var D = {
     tile: function (r, c, name) { var p = cellXZ(T, r, c); setB(T, p[0], T.oy, p[1], name); },
+    mark: function (r, c, name) { putMark(T, r, c, name); },
     piece: function (r, c, spec) { var p = cellXZ(T, r, c); putSlot(T, "p" + r + "," + c, [p[0], T.oy + 1, p[1]], spec, { t: "sq", r: r, c: c }); },
     hand: function (s, i, spec) { var p = handPos(T, s, i); putSlot(T, "h" + s + "," + i, [p[0], T.oy + 1, p[1]], spec, { t: "hand", s: s, i: i }); },
     handTile: function (s, i, name) { var p = handPos(T, s, i); setB(T, p[0], T.oy, p[1], name); },
@@ -5435,10 +5533,10 @@ function guideText(T, s) {
   if (T.phase === "wait") return "友だちに空いている席へ座ってもらうと始まります";
   if (T.phase === "over") return "対局終了。まもなく次のゲームを選べます";
   if (T.phase !== "play") return humans(T) === 2 && T.host !== T.seats[s].pid ? pname(T.host) + " がゲームを選んでいます" : "盤の上のボタンをクリック（数字キーでも選べます）";
-  if (G.turn(T.st) !== s) return "相手が考えています";
+  if (G.turn(T.st) !== s) return T.seats[1 - s] && T.seats[1 - s].cpu ? "相手の番です（CPU が考えています）" : "相手の番です（待ってください）";
   if (T.pending) return "成るか、成らないかを選んでください";
-  if (G.id === "othello") return "あなたの番（" + G.sideNames[s] + "）  色の明るいマスをクリックして石を置く";
-  return "あなたの番（" + G.sideNames[s] + "）  " + (T.sel !== null && T.sel !== undefined ? "黄色のマスをクリックして動かす" : "動かす駒をクリック");
+  if (G.id === "othello") return "あなたの番（" + G.sideNames[s] + "）  緑の印のマスをクリックして石を置く";
+  return "あなたの番（" + G.sideNames[s] + "）  " + (T.sel !== null && T.sel !== undefined ? "緑のマスか赤のマス（駒を取る）をクリック" : "動かす駒をクリック");
 }
 var MID = {};
 function updateMid() {
@@ -5464,7 +5562,7 @@ function keyButtons(pid) {
 }
 function keyPress(pid, id) {
   var f = findSeat(pid), a = id.slice(3);
-  if (a === "leave") return stand(pid, "退席");
+  if (a === "leave") { if (!f || sure(pid, f.T, "leave", "席を立つと CPU に交代します")) stand(pid, "退席"); return; }
   if (f) { var m = menuOf(f.T); if (m && m.items.some(function (it) { return it.a === a; })) menuAct(pid, f.T, a); return; }
   var N = nearestTable(pid, 8);
   if (a === "sit" && N) menuAct(pid, N, "sit");
@@ -5512,16 +5610,11 @@ function cursorHit(pid, T, b) {
   if (h && h.t === "menu") return { h: h, P: P };
   P = AIM.point(pid, T.oy + 1, b);
   h = P && hitAt(T, Math.floor(P[0]), T.oy, Math.floor(P[1]));
-  // 将棋の駒の文字は少し奥に浮いて見える。動かす駒を選ぶとき、空きマスの手前側を指していたら、すぐ手前の駒とみなす
-  if (h && h.t === "sq" && T.gameId === "shogi" && (T.sel === null || T.sel === undefined) && !T.slots["p" + h.r + "," + h.c]) {
-    var side = seatIndex(T, pid), near = P[1] - Math.floor(P[1]), r = h.r + (side === 1 ? -1 : 1);
-    if ((side === 1 ? 1 - near : near) < 0.35 && T.slots["p" + r + "," + h.c]) h = { t: "sq", r: r, c: h.c };
-  }
   return { h: h && h.t !== "menu" ? h : null, P: P };
 }
 function hover(pid) {
   var T = findSeat(pid).T, h = T.built ? cursorHit(pid, T).h : null;
-  if (!h || (h.t !== "menu" && h.t !== "btn" && T.phase !== "play")) return null;
+  if (!h || (h.t !== "menu" && h.t !== "btn" && !usable(T, seatIndex(T, pid), h))) return null; // 押しても何も起きない所には枠を出さない
   return { r: hitRect(T, h), y: T.oy + 1.02, w: 0.06 };
 }
 function inTableArea(T, x, y, z) {
@@ -5590,7 +5683,8 @@ function sit(pid, T, s) {
   refreshVis(false);
   if (takeover) {
     sayT(T, pname(pid) + " がCPUから " + sideLabel(T, s) + " を引き継ぎました", "#80cbc4");
-    var G = gameOf(T); if (G.turn(T.st) === s) { G.onTurn(T, true); T.turnEnd = now() + CFG.turnTimeMs; render(T); }
+    var G = gameOf(T); if (G.turn(T.st) === s) { G.onTurn(T, true); T.turnEnd = now() + CFG.turnTimeMs; }
+    render(T);
     return;
   }
   sayT(T, pname(pid) + " が" + (s === 0 ? "先手席" : "後手席") + "に着席しました", "#80cbc4");
@@ -5615,7 +5709,8 @@ function stand(pid, reason) {
     if (humans(T) === 0) { sayT(T, "対局者がいなくなったため対局を中止しました"); resetTable(T); return; }
     sayT(T, name + " が退席（" + reason + "）。CPUが " + sideLabel(T, s) + " を引き継ぎます", "#ffcc80");
     if (T.pending && T.pending.side === s) resolvePending(T, 0);
-    if (gameOf(T).turn(T.st) === s) { T.hints = {}; T.sel = null; T.cpuAt = now() + CFG.cpuDelayMs; render(T); }
+    if (gameOf(T).turn(T.st) === s) { T.hints = {}; T.sel = null; T.cpuAt = now() + CFG.cpuDelayMs; }
+    render(T); // 漢字の向きは座っている人に合わせるので、席が変わったら描き直す
     return;
   }
   T.seats[s] = null; fixHost(T);
@@ -5662,6 +5757,7 @@ function startGame(T) {
 function beginTurn(T) {
   var G = gameOf(T), s = G.turn(T.st), seat = T.seats[s];
   T.turnEnd = now() + CFG.turnTimeMs;
+  T.openAt = now() + CFG.turnGuardMs;
   G.onTurn(T, !seat.cpu);
   if (seat.cpu) T.cpuAt = now() + CFG.cpuDelayMs;
   render(T);
@@ -5721,12 +5817,32 @@ function resolvePending(T, k) {
 }
 
 var lastAct = {};
+// 対局中の投了・退席は、押し間違いで終わらないように 2 回目で決まる
+function sure(pid, T, what, text) {
+  if (T.phase !== "play") return true;
+  var q = T.sure, t = now();
+  if (q && q.pid === pid && q.what === what && t < q.until) { T.sure = null; return true; }
+  T.sure = { pid: pid, what: what, until: t + CFG.confirmMs };
+  msg(pid, text + "。よければ、もう一度押してください", "#ffcc80");
+  return false;
+}
+// 今このマス・持ち駒を押して意味があるか（枠を出すかどうか）
+function usable(T, s, h) {
+  var G = gameOf(T), st = T.st;
+  if (T.phase !== "play" || T.pending || now() < T.openAt || G.turn(st) !== s) return false;
+  if (h.t === "hand") return G.usesHands && h.s === s && !!st.hand[s][SG_HAND[h.i]];
+  if (h.t !== "sq") return false;
+  var i = h.r * G.N + h.c;
+  return !!T.hints[i] || (G.usesHands && !!st.b[i] && st.b[i].s === s);
+}
 function handleHit(pid, T, hit) {
   if (hit.t === "none") return;
   if (hit.t === "menu") { if (T.phase !== "play" && T.phase !== "over") menuAct(pid, T, hit.a); return; }
   if (hit.t === "btn") {
-    if (hit.i === 0) { var f = findSeat(pid); if (f && f.T === T && f.s === hit.s) stand(pid, "退席ボタン"); else sit(pid, T, hit.s); }
-    else if (hit.i === 4) resign(pid);
+    var f = findSeat(pid);
+    if (f && f.T === T && f.s !== hit.s && T.phase === "play") { msg(pid, "それは相手側のボタンです"); return; }
+    if (hit.i === 0) { if (f && f.T === T && f.s === hit.s) { if (sure(pid, T, "leave", "席を立つと CPU に交代します")) stand(pid, "退席ボタン"); } else sit(pid, T, hit.s); }
+    else if (hit.i === 4 && (!f || sure(pid, f.T, "resign", "投了すると負けになります"))) resign(pid);
     return;
   }
   if (T.phase !== "play") { msg(pid, T.phase === "over" ? "対局は終わりました。少し待つと次を選べます" : seatIndex(T, pid) < 0 ? "盤の上の「ここに座って遊ぶ」をクリックしてください" : "盤の上の大きいボタンで、遊びたい対戦を選んでください"); return; }
@@ -5734,6 +5850,7 @@ function handleHit(pid, T, hit) {
   if (s < 0) { msg(pid, "観戦中です（着席すると対局できます）"); return; }
   var G = gameOf(T);
   if (G.turn(T.st) !== s) { msg(pid, "相手の番です"); return; }
+  if (now() < T.openAt) return; // 相手が指した直後
   if (T.pending) { msg(pid, "成る / 成らない を選んでください（/nari /narazu）"); return; }
   var r = G.click(T, s, hit) || {};
   if (r.err) msg(pid, r.err, "#ff8a80");
@@ -5757,9 +5874,10 @@ function onInteract(pid, x, y, z, eid) {
   if (!found && !findSeat(pid) && !nearestTable(pid, CFG.clickReach)) return false; // 卓の近くにいなければ視線判定しない
   if (!found) found = rayHit(pid);
   if (!found) return false;
-  var t = now();
-  if (lastAct[pid] && t - lastAct[pid] < 300) return true;
+  // 押しっぱなしの連続発火と、1 回の操作で左右両方のコールバックが来る場合をまとめる（離すまでは最初の 1 回だけ）
+  var t = now(), held = lastAct[pid] && t - lastAct[pid] < 220;
   lastAct[pid] = t;
+  if (held) return true;
   handleHit(pid, found.T, found.hit);
   return true;
 }
@@ -5847,8 +5965,8 @@ var HELP = [
   "1. 盤に近づいて Z、または盤の上の「ここに座って遊ぶ」をクリック",
   "2. 盤の上の大きいボタンで「オセロ / 将棋」と「CPU / 友だち」を選ぶ（数字キー 1〜4 でも可）",
   "3. 友だちと対戦は、もう 1 人が反対側の席に座ると始まる（" + Math.round(CFG.waitCpuMs / 1000) + " 秒来なければ CPU と開始）",
-  "対局: 盤のマスを左クリックか右クリック（スマホはタップ）。赤いボタン=投了、X=席を立つ",
-  "将棋: 自分の駒 -> 黄色のマス。持ち駒は駒台を選んでから打つ。成りは承認=成る/拒否=成らない",
+  "対局: 盤のマスを左クリックか右クリック（スマホはタップ）。赤いボタン=投了、X=席を立つ（対局中はどちらも 2 回押すと決まる）",
+  "将棋: 自分の駒 -> 緑のマス（赤は相手の駒を取れるマス、水色は直前の手）。王手を防がない手と打ち歩詰めは指せない。持ち駒は駒台を選んでから打つ。成りは承認=成る/拒否=成らない",
   "コマンド: /bgsit [1|2]  /bgstand  /othello  /shogi  /cpu  /resign  /nari  /narazu  /bgstats  /bgreset",
 ];
 function command(pid, command) {
@@ -5990,7 +6108,7 @@ return {
   tableCount: function () { return CFG.boardTables.length; },
   owns: function (id) { return !!MESH_HIT[id]; },
   cameraHeight: function () { return CFG.camera.enabled ? CFG.camera.height : 0; },
-  _test: { TABLES: TABLES, games: BOARD_GAMES }, // tools/sim_test.js 用
+  _test: { TABLES: TABLES, games: BOARD_GAMES, blocks: function () { return B; } }, // tools/sim_test.js 用
 };
 })();
 
@@ -6079,8 +6197,8 @@ var CFG = {
 
   blocks: {
     center: ["Lime Wool", "Lime Concrete", "Green Wool", "Grass Block"],
-    ring: ["Black Concrete", "Black Wool", "Coal Block"],
-    g0: ["Brown Concrete", "Brown Wool", "Dark Oak Planks"],
+    ring: ["Black Concrete", "Black Wool", "Block of Coal"],
+    g0: ["Brown Concrete", "Brown Wool"],
     g1: ["Light Blue Concrete", "Light Blue Wool", "Cyan Concrete"],
     g2: ["Pink Concrete", "Pink Wool", "Magenta Concrete"],
     g3: ["Orange Concrete", "Orange Wool"],
@@ -6092,7 +6210,7 @@ var CFG = {
     house: ["Lime Concrete", "Lime Wool", "Green Concrete"],
     roof: ["Green Concrete", "Green Wool"],
     hotel: ["Red Concrete", "Red Wool"],
-    hotelRoof: ["Brown Concrete", "Brown Wool", "Dark Oak Planks"],
+    hotelRoof: ["Brown Concrete", "Brown Wool"],
   },
 };
 
@@ -6215,7 +6333,7 @@ function resolveBlocks() {
     var list = CFG.blocks[key], pick = list[list.length - 1];
     for (var i = 0; i < list.length; i++) {
       var ok = false;
-      try { ok = api.blockNameToBlockId(list[i], true) != null; } catch (e) { ok = false; }
+      try { ok = api.blockNameToBlockId(list[i], true) != null; } catch (e) { ok = true; }
       if (ok) { pick = list[i]; break; }
     }
     B[key] = pick;
@@ -6612,6 +6730,8 @@ function sit(pid) {
     M.seats[free] = { pid: pid, name: pname(pid) };
     var P = M.players[bi];
     P.bot = false; P.pid = pid; P.si = free; P.name = pname(pid); P.timeouts = 0;
+    if (M.host === null) M.host = pid;
+    if (P === cur()) M.deadline = now() + CFG.turnTimeMs; // 引き継いだ直後に時間切れにならないように
     seatPlayer(pid, free);
     say(P.name + " が Bot から " + CFG.colors[P.c][0] + " のコマを引き継ぎました", "#80cbc4");
     render();
@@ -6652,8 +6772,14 @@ function stand(pid, reason) {
     say(name + " が退席しました（" + reason + "）");
     if (humansSeated() === 0) { M.phase = "idle"; M.host = null; M.rules = defaultRules(); }
   }
-  if (M.host === pid) { M.host = null; for (var k = 0; k < 6; k++) if (M.seats[k]) { M.host = M.seats[k].pid; msg(M.host, "あなたが新しいホストです", "#ffee58"); break; } }
+  fixHost();
   render();
+}
+// ホストが席にいなくなったら、残っている人に引き継ぐ（時間切れで Bot に代わったときも）
+function fixHost() {
+  if (M.host !== null && seatOf(M.host) >= 0) return;
+  M.host = null;
+  for (var k = 0; k < 6; k++) if (M.seats[k]) { M.host = M.seats[k].pid; msg(M.host, "あなたが新しいホストです", "#ffee58"); break; }
 }
 
 // ---------------------------------------------------------------------
@@ -6732,7 +6858,7 @@ function actRoll() {
     if (dbl) {
       M.doubles++;
       if (M.doubles >= 3) { say(P.name + " はゾロ目が 3 回続いたので刑務所へ", "#ff8a80"); toJail(M, P); endAction(); return; }
-    }
+    } else M.doubles = 0; // ゾロ目でなければ、行動のあとは「ターン終了」だけ
     M.lastDice = a + b;
     moveSteps(M, P, a + b, function () { landOn(P, {}, endAction); }, true);
   });
@@ -7179,6 +7305,7 @@ function timers() {
       var s = P.si; P.bot = true; P.name += "(Bot)";
       if (s >= 0 && M.seats[s] && M.seats[s].pid === P.pid) { M.seats[s] = null; standCleanup.push(P.pid); }
       P.si = -1;
+      fixHost();
       if (humansSeated() === 0) { say("参加者がいなくなったためゲームを終了しました"); resetGame(); return; }
     } else msg(P.pid, "時間切れのため自動で進めました（あと " + (CFG.maxTimeouts - P.timeouts) + " 回で Bot に交代）", "#ffcc80");
     autoAct(P, false);

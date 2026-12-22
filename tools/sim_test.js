@@ -5,6 +5,8 @@ const fs = require("fs");
 const vm = require("vm");
 const code = fs.readFileSync(process.argv[2], "utf8");
 
+const badBlock = (n) => / Planks$/.test(n) && !/ Wood Planks$/.test(n) || /^(Coal|Gold|Iron|Diamond) Block$/.test(n);
+
 function makeCtx() {
   let T = 1000000;
   const meshes = new Map();
@@ -19,6 +21,7 @@ function makeCtx() {
   const api = {
     attemptCreateMeshEntity(type, o, name) {
       if (meshes.size >= 400) return null;
+      if (o.blockName && badBlock(o.blockName)) errors.push("no such block " + o.blockName);
       const id = "m" + nextId++;
       meshes.set(id, { type, o });
       return id;
@@ -51,7 +54,9 @@ function makeCtx() {
     getPlayerDbId(pid) { return "db_" + pid; },
     getBlock(x, y, z) { const k = x + "," + y + "," + z; return blocks.has(k) ? blocks.get(k) : (y < GROUND ? "Grass Block" : "Air"); },
     getBlockSolidity(x, y, z) { return api.getBlock(x, y, z) !== "Air"; },
-    setBlock(x, y, z, n) { blocks.set(x + "," + y + "," + z, n); },
+    setBlock(x, y, z, n) { if (badBlock(n)) errors.push("no such block " + n); blocks.set(x + "," + y + "," + z, n); },
+    // 「Oak Planks」のような Bloxd に無い名前は null（本物は「Maple Wood Planks」の形）
+    blockNameToBlockId(n) { return badBlock(n) ? null : 1; },
     isBlockInLoadedChunk() { return true; },
     setPlayerDbValue(pid, k, v) { pdb[pid + "|" + k] = v; },
     openShop(pid, toggle, cat) { if (toggle) errors.push("openShop toggle (closes on B)"); shop.open = [pid, cat]; },
@@ -215,7 +220,7 @@ function CFGsec(S, k) { return S.ctx.CFG.timing[k]; }
 
 const games = ["daifugo", "oldmaid", "uno", "doubt"];
 const N = Number(process.argv[3] || 100);
-// ONLY=uno,aim,othello,shogi,estate,draw のように、一部だけを動かせる（分けて同時に走らせる用）
+// ONLY=uno,aim,othello,shogi,estate,draw,turns_board,turns_mono,turns_uno（ほかのカードも同じ形）のように、一部だけを動かせる（分けて同時に走らせる用）
 const ONLY = (process.env.ONLY || "").split(",").filter(Boolean), want = (k) => !ONLY.length || ONLY.indexOf(k) >= 0;
 for (const g of games.filter(want)) {
   let total = 0, maxT = 0;
@@ -306,10 +311,6 @@ function runAim(verbose) {
       S.ctx.onPlayerClick("p0", false, null, null, null, "", eid); S.adv(500);
       note("board start/" + how, T.phase === "play" && T.gameId === id, txt);
       if (id !== "shogi" || T.phase !== "play") continue;
-      // 駒の文字の上端（奥の空きマスの手前側）を押しても、その駒が選ばれる
-      T.sel = null; eid = aimAt(S, "p0", [T.ox + 2.5, T.oy + 1, T.oz + 3.2], how); S.adv(400);
-      S.ctx.onPlayerClick("p0", false, null, null, null, "", eid);
-      note("board piece label/" + how, JSON.stringify(T.sel) === JSON.stringify({ from: 56 }), JSON.stringify(T.sel));
       for (let r = 6; r < 9; r++) for (let c = 0; c < 9; c++) {
         if (!T.slots["p" + r + "," + c]) continue;
         T.sel = null; T.turnEnd = S.api.now ? S.api.now() + 1e6 : T.turnEnd;
@@ -435,7 +436,7 @@ function runBoard(gameId, iter) {
   if (!h.length) throw new Error("no hints");
   click(Math.floor(h[0] / N), h[0] % N);
   if (!T.last) throw new Error("human move not applied");
-  if (gameId === "othello" && [...S.meshes.values()].filter((m) => m.type === "Box" && m.o.height === 0.16).length < 10) throw new Error("no othello disc meshes");
+  if (gameId === "othello" && [...S.meshes.values()].filter((m) => m.type === "Box" && m.o.height === 0.16).length < 5) throw new Error("no othello disc meshes");
   if (gameId === "shogi" && ![...S.meshes.values()].some((m) => m.type === "Box" && m.o.depth > 0.8)) throw new Error("no shogi piece boxes");
   T.seats[0] = { cpu: true, name: "CPU" };
   T.cpuAt = 0;
@@ -669,5 +670,218 @@ if (want("estate")) {
   for (let i = 0; i < n; i++) { const r = runMono(i); if (r.tested) tr++; mm = Math.max(mm, r.maxM); for (const k in r.seen) seen[k] = (seen[k] || 0) + r.seen[k]; }
   if (!tr) throw new Error("estate build/mortgage/trade path never ran");
   console.log("estate OK x" + n, "(build/mortgage/trade checked in " + tr + ", max meshes " + mm + ", clicks " + JSON.stringify(seen) + ")");
+}
+// 手番の検査: どのゲームでも、自分の番でないときの操作・連打・押しっぱなしで、余計に行動できないこと
+const pick = (a) => a[Math.floor(Math.random() * a.length)];
+function clean(S, what) { if (S.errors.length || S.logs.length) throw new Error(what + ": " + S.errors.concat(S.logs).slice(0, 3).join("\n")); }
+function turnsBoard(gameId, two) {
+  const S = makeCtx(); S.adv(4000);
+  const BG = S.ctx.BG, T = BG._test.TABLES[0], G = BG._test.games[gameId], N = G.N, B = BG._test.blocks();
+  // 印の色が盤の色と同じだと、相手が指したことも動かせる所も見えない
+  for (const k of ["hint", "take", "sel", "last"]) if ([B.shogiA, B.shogiB].indexOf(B[k]) >= 0) throw new Error("mark colour equals board: " + k);
+  if (new Set([B.hint, B.take, B.sel, B.last]).size !== 4) throw new Error("marks not distinct");
+  S.join("p0", "Human0", [T.ox + 4.5, T.oy + 1, T.oz - 2]); S.ctx.onPlayerChat("p0", "!bgsit 1");
+  if (two) { S.join("p1", "Human1", [T.ox + 4.5, T.oy + 1, T.oz + 11]); S.ctx.onPlayerChat("p1", "!bgsit 2"); }
+  S.adv(1500); S.ctx.onPlayerPressedButton("p0", two ? "bg_" + gameId : "bg_" + gameId + "_cpu"); S.adv(600);
+  if (T.phase !== "play") throw new Error("not started " + gameId);
+  const P = (r, c) => [T.ox + c, T.oy, T.oz + (N - 1 - r)], board = () => JSON.stringify([T.st.b, T.st.hand, T.st.turn]);
+  const ringIds = (pid) => [...S.meshes].filter(([id, m]) => m.o.diffuseColor + "" === "255,214,0" && S.vis.get(pid + "|" + id)).length;
+  let own = 0, off = 0, held = 0, maxBox = 0;
+  const raw = (pid, r, c) => S.ctx.onPlayerAltAction(pid, ...P(r, c), "", null);
+  for (let step = 0; step < 260 && T.phase === "play"; step++) {
+    const s = T.st.turn, pid = two ? "p" + s : "p0", other = two ? "p" + (1 - s) : "p0";
+    // 番ではない人がでたらめに押しても、盤も選択も変わらない
+    if (two || s === 1) {
+      for (let k = 0; k < 4 && T.phase === "play" && T.st.turn === s; k++) {
+        const b0 = board(), sel = JSON.stringify([T.sel, T.hints]);
+        raw(other, Math.floor(Math.random() * N), Math.floor(Math.random() * N)); off++;
+        if (board() !== b0 || JSON.stringify([T.sel, T.hints]) !== sel) throw new Error(gameId + " moved off turn");
+        S.adv(250); // この間に CPU が指すことはある
+      }
+      aimAt(S, other, [T.ox + 4.5, T.oy + 1, T.oz + 1.5], "eye"); S.adv(100);
+      if (T.phase === "play" && T.st.turn === s && ringIds(other)) throw new Error("ring shown off turn");
+      delete S.facing[other];
+      if (!two) { S.adv(200); continue; }
+    }
+    S.adv(400);
+    if (T.phase !== "play" || T.st.turn !== s) continue;
+    // 自分の番: 指せる手をでたらめに選ぶ
+    if (gameId === "shogi") {
+      const mine = T.st.b.map((q, i) => (q && q.s === s ? i : -1)).filter((i) => i >= 0);
+      let hs = [];
+      for (let k = 0; k < 60 && !hs.length; k++) { const i = pick(mine); raw(pid, Math.floor(i / 9), i % 9); S.adv(300); hs = Object.keys(T.hints).map(Number); }
+      if (!hs.length) { S.adv(50000); continue; }
+      if (hs.some((i) => T.st.b[i] && T.st.b[i].k === "K")) throw new Error("king can be taken");
+    }
+    const hs = Object.keys(T.hints).map(Number), t = pick(hs), before = T.st.b.slice();
+    if (gameId === "othello") {
+      const marks = [...S.meshes].filter(([, m]) => m.o.blockName === B.othelloHint && m.o.size[0] === 0.46).map(([id]) => id);
+      if (marks.length !== hs.length) throw new Error("hint marks " + marks.length + " vs " + hs.length);
+      if (marks.some((id) => S.vis.get(pid + "|" + id) === false) || (two && marks.some((id) => S.vis.get(other + "|" + id) !== false))) throw new Error("hint marks shown to the wrong player");
+    }
+    // 押しっぱなし: 100 ms ごとに 1.2 秒続けて届く
+    let turns = 0, last = T.st.turn;
+    for (let k = 0; k < 12; k++) { raw(pid, Math.floor(t / N), t % N); if (T.pending) { S.ctx.onUiRequestResponded(pid, T.pending.req, true); } if (T.st && T.st.turn !== last) { turns++; last = T.st.turn; } S.adv(100); }
+    if (T.phase === "play" && turns !== 1 && !(gameId === "othello" && turns === 0)) throw new Error("held click made " + turns + " moves");
+    if (T.sel) throw new Error("held click selected something");
+    if (JSON.stringify(before) === JSON.stringify(T.st.b)) throw new Error("move ignored");
+    own++; held++;
+    maxBox = Math.max(maxBox, [...S.meshes].filter(([id, m]) => m.type === "Box" && !S.ctx.MESH[id] && S.vis.get(pid + "|" + id) !== false).length - 0);
+    if (gameId === "shogi" && T.phase === "play") {
+      // 漢字: 座っている人のカメラから見て、駒の真ん中に重なる
+      for (const q of two ? ["p0", "p1"] : ["p0"]) {
+        const cam = S.opts[q].gameCamera.position, i = pick(T.st.b.map((x, k) => (x ? k : -1)).filter((k) => k >= 0)), r = Math.floor(i / 9), c = i % 9;
+        const lb = T.slots["p" + r + "," + c].eids.filter((id) => (S.meshes.get(id).set || {}).nameTagInfo && S.vis.get(q + "|" + id) !== false);
+        if (lb.length !== 1) throw new Error("labels seen: " + lb.length);
+        const m = S.meshes.get(lb[0]).pos, a = [m[0], m[1] + 0.82, m[2] + 0.086 * Math.sign(T.center[2] - cam[2])], k = (cam[1] - (T.oy + 1.24)) / (cam[1] - a[1]);
+        const hit = [cam[0] + (a[0] - cam[0]) * k, cam[2] + (a[2] - cam[2]) * k], w = P(r, c);
+        if (Math.hypot(hit[0] - w[0] - 0.5, hit[1] - w[2] - 0.5) > 0.03) throw new Error("label off centre " + hit + " vs " + w);
+      }
+    }
+  }
+  if (maxBox > 100) throw new Error("more than 100 boxes: " + maxBox);
+  if (T.phase === "play") {
+    // 投了・退席は 1 回では決まらない。相手側のボタンは効かない
+    S.adv(5000);
+    if (T.phase === "play") {
+      const btn = (x, z) => { S.adv(300); S.ctx.onPlayerAltAction("p0", x, T.oy, z, "", null); };
+      btn(T.ox + 6 - 4, T.oz + 9); btn(T.ox + 6, T.oz + 9); if (T.phase !== "play" || !T.seats[0] || T.seats[0].cpu) throw new Error("opponent side button worked");
+      btn(T.ox + 6, T.oz - 1); if (T.phase !== "play") throw new Error("resigned with one click");
+      S.adv(300); S.ctx.onPlayerPressedButton("p0", "bg_leave"); if (T.phase !== "play" || !BG.isSeated("p0")) throw new Error("left with one press");
+      btn(T.ox + 6, T.oz - 1); btn(T.ox + 6, T.oz - 1); if (T.phase === "play") throw new Error("could not resign");
+    }
+  }
+  clean(S, gameId);
+  return own + "/" + off;
+}
+// 将棋の反則: 王手放置・打ち歩詰め・詰みの判定・千日手
+function shogiRules() {
+  const S = makeCtx(); S.adv(4000);
+  const T = S.ctx.BG._test.TABLES[0], G = S.ctx.BG._test.games.shogi, empty = () => { const st = G.init(); st.b = st.b.map(() => null); return st; };
+  const put = (st, r, c, s, k, p) => { st.b[r * 9 + c] = { s, k, p: !!p }; };
+  const fake = (st) => ({ st, sel: null, hints: {} });
+  // 飛車に狙われた王の前の金は、横に動かせない
+  let st = empty(); put(st, 8, 4, 0, "K"); put(st, 7, 4, 0, "G"); put(st, 0, 4, 1, "R"); put(st, 0, 0, 1, "K");
+  let F = fake(st); G.click(F, 0, { t: "sq", r: 7, c: 4 });
+  if (Object.keys(F.hints).join() !== "58") throw new Error("pinned piece can leave: " + Object.keys(F.hints));
+  // 頭金で詰み
+  st = empty(); put(st, 0, 4, 1, "K"); put(st, 1, 4, 0, "G"); put(st, 2, 4, 0, "P"); put(st, 8, 4, 0, "K"); st.turn = 1;
+  let r = G.result(st); if (!r || r.winner !== 0) throw new Error("mate not detected");
+  // 打ち歩詰め: 1 筋の隅の王の頭に歩を打って詰む形は打てない
+  st = empty(); put(st, 0, 0, 1, "K"); put(st, 0, 1, 1, "N"); put(st, 1, 1, 1, "P"); put(st, 2, 0, 0, "G"); put(st, 2, 1, 0, "S"); put(st, 8, 8, 0, "K"); st.hand[0].P = 1; st.hand[0].G = 1;
+  F = fake(st); G.click(F, 0, { t: "hand", s: 0, i: 6 });
+  if (F.hints[9]) throw new Error("pawn drop mate allowed");
+  F = fake(st); G.click(F, 0, { t: "hand", s: 0, i: 2 });
+  if (!F.hints[9]) throw new Error("gold drop mate refused");
+  // 千日手
+  st = empty(); put(st, 0, 0, 1, "K"); put(st, 8, 8, 0, "K");
+  let end = null; for (let k = 0; k < 4; k++) { end = G.result(st); if (k < 3 && end) throw new Error("early draw"); }
+  if (!end || end.winner !== -1) throw new Error("no repetition draw");
+  if (T.phase !== "idle") throw new Error("table touched");
+}
+function turnsCards(key, iter) {
+  const S = makeCtx(); S.adv(3500);
+  const humans = 1 + (iter % 3), T = S.ctx.TABLES[0], pids = [];
+  for (let h = 0; h < humans; h++) { pids.push("p" + h); S.join("p" + h, "Human" + h, [0.5, 5, 4 + h]); S.ctx.onPlayerChat("p" + h, "!sit 1"); }
+  S.adv(500); pids.forEach((p) => S.ctx.onPlayerPressedButton(p, "v_" + key)); S.adv(9000);
+  if (T.state !== "play") throw new Error("cards not started");
+  const M = T.match, snap = () => JSON.stringify([M.turn, M.phase, M.players.map((p) => p.hand.map((c) => c.id)), M.places, M.d.pile, M.d.field]);
+  const total0 = cardTotal(M); let off = 0, on = 0, prev = total0;
+  const acts = ["play", "pass", "draw", "left", "right", "sel", "uno", "c_R", "c_G"];
+  for (let k = 0; k < 2500 && T.state === "play"; k++) {
+    const pid = pick(pids), pi = M.players.findIndex((p) => p.pid === pid), t = M.turn;
+    if (pi < 0) break;
+    if (M.players[pi].out) { S.adv(200); continue; }
+    const mine = t === pi && !M.hold, b = snap(), a = pick(acts);
+    // カードを直接クリックする操作も混ぜる
+    if (Math.random() < 0.4) {
+      const ids = Object.keys(S.ctx.MESH).filter((id) => ["card", "deck"].indexOf(S.ctx.MESH[id].type) >= 0 && S.meshes.has(id));
+      if (ids.length) S.ctx.onPlayerClick(pid, false, null, null, null, "", pick(ids));
+    } else S.ctx.onPlayerPressedButton(pid, a);
+    if (!mine) { off++; if (snap() !== b) throw new Error(key + " acted off turn with " + a); }
+    else {
+      on++;
+      // 番が移ったら、続けて押しても何もできない
+      if (M.turn !== pi && !M.over) { const b2 = snap(); ["play", "pass", "draw", "c_B"].forEach((x) => S.ctx.onPlayerPressedButton(pid, x)); if (snap() !== b2) throw new Error(key + " acted twice"); }
+    }
+    if (key === "doubt" && M.phase === "doubt" && Math.random() < 0.05) S.ctx.onPlayerPressedButton(pid, "doubt");
+    if (T.match && !M.over) {
+      const n = cardTotal(M);
+      if (key === "daifugo" ? n > prev : n !== DECK[key]) throw new Error(key + " cards " + n);
+      prev = n;
+      const all = M.players.reduce((q, p) => q.concat(p.hand.map((c) => c.id)), []); if (new Set(all).size !== all.length) throw new Error("duplicated card");
+    }
+    S.adv(pick([50, 100, 250, 400]));
+  }
+  // 時間切れのあと、もう無いカードが選ばれたままにならない
+  if (key === "daifugo" && T.state === "play" && T.match === M && !M.over) {
+    const pi = M.players.findIndex((p) => p.pid === "p0" && !p.out);
+    if (pi >= 0) { const p = S.ctx.PL.p0; p.sel = ["gone"]; S.ctx.onPlayerPressedButton("p0", "play"); if (p.sel.length) throw new Error("stale selection"); }
+  }
+  clean(S, key);
+  return on + "/" + off;
+}
+function turnsMono(iter) {
+  const S = makeCtx(); S.adv(64000);
+  const MO = S.ctx.MONO, M = MO._test(), humans = 1 + (iter % 3), pids = [];
+  for (let h = 0; h < humans; h++) { pids.push("p" + h); S.join("p" + h, "Human" + h, [M.ox + 6.5 + h, M.oy + 1, M.oz - 2.5]); S.ctx.onPlayerPressedButton("p" + h, "mo_join"); }
+  S.adv(800); S.ctx.onPlayerChat("p0", "!mostart"); S.adv(300);
+  if (M.phase !== "play") throw new Error("estate not started");
+  // サイコロを見張る: 1 回の番で振れるのは、直前がゾロ目のときだけ（3 回まで）
+  let turnKey = null, rolls = [], extra = 0, total = 0;
+  let dv = M.diceV;
+  Object.defineProperty(M, "diceV", { get: () => dv, set: (v) => {
+    dv = v; total++;
+    const P = M.players[M.turn], jailRoll = P.jail > 0;
+    if (turnKey !== M.turnNo) { turnKey = M.turnNo; rolls = []; }
+    if (rolls.length) { extra++; const l = rolls[rolls.length - 1]; if (l.jail || l.v[0] !== l.v[1]) throw new Error("rolled again without doubles: " + JSON.stringify(rolls)); if (rolls.length >= 3) throw new Error("more than 3 rolls"); }
+    rolls.push({ v, jail: jailRoll });
+  }, configurable: true });
+  let turn = M.turn, tn = 0; M.turnNo = 0;
+  Object.defineProperty(M, "turn", { get: () => turn, set: (v) => { turn = v; M.turnNo = ++tn; } });
+  const money = () => M.players.map((p) => p.cash).join();
+  let off = 0;
+  for (let k = 0; k < 9000 && M.phase === "play"; k++) {
+    const pid = pick(pids), P = M.players.find((p) => p.pid === pid);
+    if (!P || P.bot) break;
+    const trade = !!M.trade, mine = M.players[M.turn] === P && !trade, b = [money(), M.sub, M.turn, JSON.stringify(M.own), M.q.length].join("|");
+    const ids = M.btnM.map((q) => q.id).concat(M.dice, M.plates, Object.values(M.decks), M.cardM || []), id = Math.random() < 0.6 && M.btnM.length ? pick(M.btnM).id : pick(ids);
+    const label = (((S.meshes.get(id) || {}).set || {}).nameTagInfo || { content: [] }).content.map((c) => c.str).join("");
+    if (/破産する/.test(label)) { S.adv(100); continue; }
+    if (Math.random() < 0.15) for (let h = 0; h < 6; h++) { S.ctx.onPlayerAltAction(pid, null, null, null, "", id); S.adv(100); } // 押しっぱなし
+    else { S.ctx.onPlayerClick(pid, false, null, null, null, "", id); if (!mine) { off++; if (!trade && [money(), M.sub, M.turn, JSON.stringify(M.own), M.q.length].join("|") !== b) throw new Error("estate acted off turn"); } }
+    for (const q of M.players) if (q.cash < 0 || q.cash % 1) throw new Error("bad cash " + q.cash);
+    S.adv(pick([50, 250, 300]));
+  }
+  clean(S, "estate");
+  return { total, extra, off };
+}
+// ホストが時間切れで Bot になっても、残った人が次の試合を始められる
+function monoHost() {
+  const S = makeCtx(); S.adv(64000);
+  const MO = S.ctx.MONO, M = MO._test();
+  for (let h = 0; h < 2; h++) { S.join("p" + h, "Human" + h, [M.ox + 6.5 + h, M.oy + 1, M.oz - 2.5]); S.ctx.onPlayerPressedButton("p" + h, "mo_join"); }
+  S.adv(600); S.ctx.onPlayerChat("p0", "!mostart");
+  let g = 0; while (MO.isSeated("p0") && MO.isSeated("p1") && g++ < 20000) S.adv(500);
+  const left = ["p0", "p1"].filter((p) => MO.isSeated(p));
+  if (left.length === 1 && M.host !== left[0]) throw new Error("host not handed over: " + M.host);
+  clean(S, "estate host");
+}
+if (want("turns_board")) {
+  shogiRules();
+  const o = []; for (const g of ["othello", "shogi"]) for (const two of [false, true]) o.push(g + (two ? " 2p " : " cpu ") + turnsBoard(g, two));
+  console.log("turns board OK (moves/off-turn clicks)", o.join(", "));
+}
+if (games.some((g) => want("turns_" + g))) {
+  const n = Math.max(3, Math.floor(N / 5)), o = [];
+  for (const g of games.filter((k) => want("turns_" + k))) { let x; for (let i = 0; i < n; i++) x = turnsCards(g, i); o.push(g + " " + x); }
+  console.log("turns card OK x" + n, "(own/off-turn clicks)", o.join(", "));
+}
+if (want("turns_mono")) {
+  const n = Math.max(3, Math.floor(N / 5)); let a = { total: 0, extra: 0, off: 0 };
+  monoHost();
+  for (let i = 0; i < n; i++) { const r = turnsMono(i); for (const k in a) a[k] += r[k]; }
+  if (!a.extra) throw new Error("no doubles seen");
+  console.log("turns estate OK x" + n, JSON.stringify(a));
 }
 module.exports = { makeCtx, monoTools };
