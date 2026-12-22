@@ -4363,11 +4363,17 @@ var CFG = {
 
   shogiMeshPieces: true,
   buttonLabels: true,
-  maxMeshes: 150,        // ボードゲームが使うメッシュの上限（カード側はこの分を差し引いて使う）
+  maxMeshes: 240,        // ボードゲームが使うメッシュの上限（カード側はこの分を差し引いて使う）
   meshYOffset: 0.2,
 
   // 着席中の固定カメラ（自分の側の斜め上から盤を見下ろす）
   camera: { enabled: true, height: 11, back: 5.5, fov: 60, lookYaw: 35, lookPitch: 30, blendMs: 600 },
+
+  // オセロの石: 平たい箱を十字に2枚重ねて、上から見ると丸（八角形）に見える形。メッシュが足りない時はブロックで代用
+  disc: {
+    parts: [[0.84, 0.16, 0.56], [0.56, 0.16, 0.84]], // 幅, 厚み, 奥行き
+    black: [22, 22, 22], white: [242, 242, 236],
+  },
 
   // 将棋の駒（木の駒の形の平たい箱 + 大きな漢字の名札）
   piece: {
@@ -4383,8 +4389,9 @@ var CFG = {
   blocks: {
     frame:     ["Dark Oak Planks", "Spruce Planks", "Brown Concrete", "Stone Bricks"],
     stand:     ["Spruce Planks", "Brown Concrete", "Stone Bricks"],
-    othelloA:  ["Green Concrete", "Lime Concrete", "Grass Block"],
-    othelloB:  ["Green Wool", "Lime Concrete", "Green Concrete", "Grass Block"],
+    othelloA:  ["Green Concrete", "Green Wool", "Grass Block"],   // 本物の盤に近い深い緑（2色はごく近い色にしてマス目が分かる程度に）
+    othelloB:  ["Green Wool", "Green Concrete", "Grass Block"],
+    othelloHint: ["Lime Concrete", "Lime Wool", "Yellow Concrete"],
     shogiA:    ["Birch Planks", "Maple Planks", "Oak Planks", "Yellow Concrete", "Dirt"],
     shogiB:    ["Oak Planks", "Jungle Planks", "Orange Concrete", "Dirt"],
     hint:      ["Yellow Concrete", "Block of Gold"],
@@ -4561,8 +4568,11 @@ var OTHELLO = {
     var st = T.st;
     for (var r = 0; r < 8; r++) for (var c = 0; c < 8; c++) {
       var i = r * 8 + c;
-      D.tile(r, c, T.hints[i] ? B.hint : ((r + c) % 2 ? B.othelloA : B.othelloB));
-      D.piece(r, c, st.b[i] ? { block: st.b[i] === 1 ? B.black : B.white } : null);
+      D.tile(r, c, T.hints[i] ? B.othelloHint : ((r + c) % 2 ? B.othelloA : B.othelloB));
+      D.piece(r, c, st.b[i] ? {
+        mesh: true, parts: CFG.disc.parts, body: st.b[i] === 1 ? CFG.disc.black : CFG.disc.white,
+        prompt: st.b[i] === 1 ? "黒の石" : "白の石", block: st.b[i] === 1 ? B.black : B.white,
+      } : null);
     }
   },
   text: function (T, viewSide) {
@@ -4917,26 +4927,32 @@ function putSlot(T, key, pos, spec, hit) {
   var sig = spec ? (spec.mesh ? "m|" : "b|") + spec.block + "|" + JSON.stringify(spec.tag || "") + JSON.stringify(spec.body || "") : "";
   var cur = T.slots[key];
   if (cur && cur.sig === sig) return;
-  if (cur && cur.eid !== null) delMesh(cur.eid);
+  if (cur) for (var k = 0; k < cur.eids.length; k++) delMesh(cur.eids[k]);
   delete T.slots[key];
   if (!spec) { setB(T, pos[0], pos[1], pos[2], "Air"); return; }
   if (spec.mesh) {
-    var sz = CFG.piece.size;
-    var id = mkMesh("Box", boxOpts(sz, spec.body), spec.tag, spec.prompt, [pos[0] + 0.5, meshY(pos[1] + 0.02, sz[1]), pos[2] + 0.5], T);
-    if (id !== null) {
-      setB(T, pos[0], pos[1], pos[2], "Air");
+    // parts: 重ねる箱の大きさの一覧（オセロの石は2枚、将棋の駒は1枚）。名札は最初の箱にだけ付ける
+    var parts = spec.parts || [CFG.piece.size], eids = [];
+    for (var j = 0; j < parts.length; j++) {
+      var sz = parts[j];
+      var id = mkMesh("Box", boxOpts(sz, spec.body), j ? null : spec.tag, spec.prompt, [pos[0] + 0.5, meshY(pos[1] + 0.02, sz[1]), pos[2] + 0.5], T);
+      if (id === null) break;
       MESH_HIT[id] = { T: T, hit: hit };
-      T.slots[key] = { sig: sig, eid: id };
+      eids.push(id);
+    }
+    if (eids.length) {
+      setB(T, pos[0], pos[1], pos[2], "Air");
+      T.slots[key] = { sig: sig, eids: eids };
       return;
     }
   }
-  setB(T, pos[0], pos[1], pos[2], spec.block);
-  T.slots[key] = { sig: sig, eid: null };
+  setB(T, pos[0], pos[1], pos[2], spec.block); // メッシュが足りない時はブロックで代用
+  T.slots[key] = { sig: sig, eids: [] };
 }
 function clearSlots(T) {
   for (var k in T.slots) {
     var s = T.slots[k];
-    if (s && s.eid !== null) delMesh(s.eid);
+    if (s) for (var j = 0; j < s.eids.length; j++) delMesh(s.eids[j]);
   }
   T.slots = {};
   for (var x = T.ox - 2; x <= T.ox + 10; x++) for (var z = T.oz; z <= T.oz + 8; z++) setB(T, x, T.oy + 1, z, "Air");

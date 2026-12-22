@@ -229,6 +229,7 @@ function runBoard(gameId, iter) {
   if (!h.length) throw new Error("no hints");
   click(Math.floor(h[0] / N), h[0] % N);
   if (!T.last) throw new Error("human move not applied");
+  if (gameId === "othello" && [...S.meshes.values()].filter((m) => m.type === "Box" && m.o.height === 0.16).length < 10) throw new Error("no othello disc meshes");
   if (gameId === "shogi" && ![...S.meshes.values()].some((m) => m.type === "Box" && m.o.depth > 0.8)) throw new Error("no shogi piece boxes");
   T.seats[0] = { cpu: true, name: "CPU" };
   T.cpuAt = 0;
