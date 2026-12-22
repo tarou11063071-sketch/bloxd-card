@@ -262,14 +262,22 @@ function runMono(iter) {
   S.adv(4000);
   const MO = S.ctx.MONO, M = MO._test();
   if (!M || !M.built) throw new Error("estate board not built");
-  if (M.oy !== S.ctx.TABLES[0].c[1] - 1) throw new Error("estate board not on floor");
+  if (M.oy !== S.ctx.TABLES[0].c[1] - 2) throw new Error("estate board not at floor level " + M.oy);
   S.adv(30000); // ホール・別館の完成
   const hb = S.ctx.hallBounds();
   if (S.api.getBlock(hb.cx, M.oy + 1, hb.z1) !== "Air") throw new Error("no door to estate annex");
-  if (S.api.getBlock(hb.cx + 15, M.oy + 1, hb.z1 + 10) === "Air") throw new Error("no estate annex wall");
-  if (S.api.getBlock(M.ox + 5, M.oy, M.oz + 5) === "Air") throw new Error("estate board cleared by hall");
+  if (S.api.getBlock(hb.cx + 17, M.oy + 2, hb.z1 + 10) === "Air") throw new Error("no estate annex wall");
+  // 盤のブロックは床と同じ高さで、ホールの床に上書きされていない
+  const floorB = S.ctx.CFG.hall.floor;
+  for (const [x, z] of [[M.ox + 5, M.oz + 5], [M.ox, M.oz], [M.ox + 23, M.oz + 23], [M.ox - 1, M.oz + 3]]) {
+    const b = S.api.getBlock(x, M.oy, z);
+    if (b === "Air" || floorB.indexOf(b) >= 0) throw new Error("estate board block replaced at " + x + "," + z + ": " + b);
+  }
+  if (floorB.indexOf(S.api.getBlock(M.ox - 3, M.oy, M.oz + 5)) < 0) throw new Error("annex floor missing next to board");
+  if (S.api.getBlock(M.ox + 5, M.oy + 1, M.oz + 5) !== "Air") throw new Error("something on top of board");
+  if (M.seatPos[0][1] !== M.oy + 1) throw new Error("seat height");
   const staticMeshes = MO.meshCount();
-  if (staticMeshes < 35) throw new Error("estate static meshes " + staticMeshes);
+  if (staticMeshes < 43) throw new Error("estate static meshes " + staticMeshes);
   S.join("p0", "Human0", [M.ox + 6.5, M.oy + 1, M.oz - 2.5]);
   S.adv(600);
   const zb = (S.opts.p0.customButtons || []).find((b) => b.keycode === "KeyZ");

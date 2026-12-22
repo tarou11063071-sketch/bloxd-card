@@ -583,7 +583,9 @@ function annexLayout() {
 function monoAnnex() {
   for (var i = 0; i < TABLES.length; i++) if (!TABLES[i].ready) return null;
   var h = hallBounds();
-  return { x0: h.cx - 15, x1: h.cx + 15, z0: h.z1, z1: h.z1 + 30, top: h.top, cx: h.cx, cz: h.z1 + 15, origin: [h.cx - 9, h.top, h.z1 + 5] };
+  var w = MONO.boardSize, hw = Math.ceil(w / 2) + 5;
+  // 盤のブロックは床（top - 1）と同じ高さに置く
+  return { x0: h.cx - hw, x1: h.cx + hw, z0: h.z1, z1: h.z1 + w + 10, top: h.top, cx: h.cx, cz: h.z1 + Math.floor((w + 10) / 2), origin: [h.cx - Math.floor(w / 2) + 1, h.top - 1, h.z1 + 5] };
 }
 function hallPlan() {
   var h = hallBounds();
@@ -609,15 +611,17 @@ function hallPlan() {
   var mb = MONO.usesAnnex() ? monoAnnex() : null;
   if (mb) {
     var o = mb.origin;
-    ops = ops.concat(boxPlan(mb, ["n", "s"], function (x, z) {
-      return x >= o[0] - 1 && x <= o[0] + 20 && z >= o[2] - 1 && z <= o[2] + 20;
-    }, "shelves"));
+    var bw = MONO.boardSize;
+    var onBoard = function (x, z) {
+      return x >= o[0] - 1 && x <= o[0] + bw && z >= o[2] - 1 && z <= o[2] + bw;
+    };
+    ops = ops.concat(boxPlan(mb, ["n", "s"], onBoard, "shelves", onBoard)); // 盤の部分は床を張らない（盤が床になる）
   }
   return ops;
 }
 // 四角い建物1棟分の作業リスト。doors: 入口を開ける辺, inTable: 中を空にしない場所
-// deco: true = 通路・中央の飾り・本棚 / "shelves" = 本棚だけ
-function boxPlan(h, doors, inTable, deco) {
+// deco: true = 通路・中央の飾り・本棚 / "shelves" = 本棚だけ。noFloor: 床を張らない場所
+function boxPlan(h, doors, inTable, deco, noFloor) {
   var Hc = CFG.hall;
   var x0 = h.x0,
     x1 = h.x1,
@@ -644,7 +648,7 @@ function boxPlan(h, doors, inTable, deco) {
       var edge = x === x0 || x === x1 || z === z0 || z === z1;
       var corner = (x === x0 || x === x1) && (z === z0 || z === z1);
       // 床（テーブルは床の1段上に置かれる）
-      put(x, fy, z, Hc.floor[(x + z) & 1]);
+      if (!noFloor || !noFloor(x, z)) put(x, fy, z, Hc.floor[(x + z) & 1]);
       // 天井と明かり
       put(x, ry, z, !edge && (x - x0) % 4 === 2 && (z - z0) % 4 === 2 ? Hc.lamp : Hc.roof);
       for (var y = top; y < ry; y++) {
@@ -5483,17 +5487,18 @@ return {
 /* =========================================================================
  * [10.6] ESTATE  不動産王（2〜6人の不動産ボードゲーム。足りない分は Bot）
  *   名前空間 MONO に閉じ込めてあり、[11] CALLBACKS から MONO.tick などを呼ぶ。
- *   盤は 1 辺 9 マス（全 32 マス）、20x20 ブロック。CFG.boardOrigin が null なら
- *   ホールの南に建てる別館の中に自動で置く。コインはカードと共通（"coins"）。
+ *   盤は 1 辺 11 マス（角 4 + 辺 9 x 4 = 全 40 マス）、24x24 ブロック。盤のブロックは床と同じ高さ。
+ *   CFG.boardOrigin が null ならホールの南に建てる別館の床に自動で置く。コインはカードと共通（"coins"）。
  * ========================================================================= */
 var MONO = (function () {
 // ---------------------------------------------------------------------
 // 1. 設定
 // ---------------------------------------------------------------------
 var CFG = {
-  // 盤の左下隅（x, z が一番小さい角）のブロック座標 [x, y, z]。盤は x, z とも +0〜+19 に作られ、y の高さに置かれる。
-  //   null = ホールの南の壁につながる別館の中に自動で置く（床の上に直接）
-  //   例: boardOrigin: [100, 5, 100]（周囲 4 ブロックは空けておく。座席は盤の外側 2〜3 ブロック）
+  // 盤の左下隅（x, z が一番小さい角）のブロック座標 [x, y, z]。盤は x, z とも +0〜+23 に作られる。
+  //   y は「床のブロックの高さ」: 盤のブロックがその高さの床と置き換わり、床と同じ面になる（プレイヤーは y+1 に立つ）
+  //   null = ホールの南の壁につながる別館の床に自動で置く
+  //   例: boardOrigin: [100, 4, 100]（周囲 4 ブロックは空けておく。座席は盤の外側 2〜3 ブロック）
   boardOrigin: null,
 
   title: "不動産王",
@@ -5508,6 +5513,7 @@ var CFG = {
   awayDist: 34,          // 盤の中心からこれ以上離れると離席あつかい
   awayGraceMs: 15000,
   viewDist: 30,          // この距離以内なら観戦の HUD を出す
+  joinDist: 18,          // 盤の中心からこの距離以内なら Z キーで参加できる
   resultShowMs: 15000,
   maxMeshes: 100,        // 不動産王が使うメッシュの上限（1 人の視界 100 体まで。カード側はこの分を差し引く）
   jailFine: 50,
@@ -5560,7 +5566,7 @@ var CFG = {
 };
 
 // ---------------------------------------------------------------------
-// 2. 盤のデータ（32 マス）
+// 2. 盤のデータ（40 マス: 角 4 + 辺 9 x 4）
 // ---------------------------------------------------------------------
 // カラーグループ [名前, 文字色, メッシュ RGB, 家の値段]
 var GROUPS = [
@@ -5577,47 +5583,57 @@ var TILES = [
   P_("さくら通り", 0, 60, [2, 10, 30, 90, 160, 250]),
   { t: "chest", name: "町内会" },
   P_("もみじ通り", 0, 60, [4, 20, 60, 180, 320, 450]),
+  { t: "tax", name: "所得税", tax: 200 },
   S_("北駅"),
   P_("みなと町", 1, 100, [6, 30, 90, 270, 400, 550]),
-  { t: "tax", name: "所得税", tax: 200 },
+  { t: "chance", name: "チャンス" },
+  P_("かもめ町", 1, 100, [6, 30, 90, 270, 400, 550]),
   P_("しおかぜ町", 1, 120, [8, 40, 100, 300, 450, 600]),
   { t: "jail", name: "刑務所" },
   P_("はなぞの台", 2, 140, [10, 50, 150, 450, 625, 750]),
   U_("電力会社"),
+  P_("すみれ台", 2, 140, [10, 50, 150, 450, 625, 750]),
   P_("ゆりが丘", 2, 160, [12, 60, 180, 500, 700, 900]),
   S_("西駅"),
   P_("ひまわり坂", 3, 180, [14, 70, 200, 550, 750, 950]),
-  { t: "chance", name: "チャンス" },
+  { t: "chest", name: "町内会" },
+  P_("あさひ坂", 3, 180, [14, 70, 200, 550, 750, 950]),
   P_("たいよう坂", 3, 200, [16, 80, 220, 600, 800, 1000]),
   { t: "park", name: "休憩所" },
   P_("ほのお通り", 4, 220, [18, 90, 250, 700, 875, 1050]),
-  { t: "chest", name: "町内会" },
+  { t: "chance", name: "チャンス" },
+  P_("べにばな通り", 4, 220, [18, 90, 250, 700, 875, 1050]),
   P_("れんが通り", 4, 240, [20, 100, 300, 750, 925, 1100]),
   S_("南駅"),
   P_("こがね町", 5, 260, [22, 110, 330, 800, 975, 1150]),
+  P_("なのはな町", 5, 260, [22, 110, 330, 800, 975, 1150]),
   U_("水道局"),
   P_("ひかり町", 5, 280, [24, 120, 360, 850, 1025, 1200]),
   { t: "gojail", name: "逮捕" },
   P_("もりの丘", 6, 300, [26, 130, 390, 900, 1100, 1275]),
-  { t: "chance", name: "チャンス" },
+  P_("わかば丘", 6, 300, [26, 130, 390, 900, 1100, 1275]),
+  { t: "chest", name: "町内会" },
   P_("みどり丘", 6, 320, [28, 150, 450, 1000, 1200, 1400]),
   S_("東駅"),
+  { t: "chance", name: "チャンス" },
   P_("せいらん台", 7, 350, [35, 175, 500, 1100, 1300, 1500]),
   { t: "tax", name: "高級品税", tax: 100 },
   P_("ほしぞら台", 7, 400, [50, 200, 600, 1400, 1700, 2000]),
 ];
-var JAIL = 8, GOJAIL = 24;
+// 盤の大きさ: 角と角のあいだのマス数 SIDE、全マス数 NT、1 辺のブロック数 W（角 3 + 辺 2 x SIDE + 角 3）
+var SIDE = 9, NT = 4 * (SIDE + 1), W = 6 + 2 * SIDE;
+var JAIL = SIDE + 1, GOJAIL = 3 * (SIDE + 1);
 function buyable(i) { var t = TILES[i].t; return t === "prop" || t === "station" || t === "util"; }
 var BUYABLE = [];
-for (var _i = 0; _i < 32; _i++) if (buyable(_i)) BUYABLE.push(_i);
-function groupTiles(g) { var out = []; for (var i = 0; i < 32; i++) if (TILES[i].t === "prop" && TILES[i].g === g) out.push(i); return out; }
+for (var _i = 0; _i < NT; _i++) if (buyable(_i)) BUYABLE.push(_i);
+function groupTiles(g) { var out = []; for (var i = 0; i < NT; i++) if (TILES[i].t === "prop" && TILES[i].g === g) out.push(i); return out; }
 var TILE_COLOR = { go: [255, 235, 140], jail: [200, 200, 200], park: [170, 225, 255], gojail: [255, 170, 170], chance: [255, 214, 150], chest: [180, 210, 255], tax: [215, 215, 215], station: [235, 235, 235], util: [235, 235, 235], prop: [252, 248, 236] };
 
 // チャンス / 町内会のカード（各 13 枚）。fn(M, P, done) は処理のあと必ず done() を呼ぶ
 var CHANCE = [
   ["スタートへ進む", function (M, P, d) { moveTo(M, P, 0, d); }],
-  ["ほしぞら台へ進む", function (M, P, d) { moveTo(M, P, 31, d); }],
-  ["ほのお通りへ進む（スタートを通過したらボーナス）", function (M, P, d) { moveTo(M, P, 17, d); }],
+  ["ほしぞら台へ進む", function (M, P, d) { moveTo(M, P, NT - 1, d); }],
+  ["ほのお通りへ進む（スタートを通過したらボーナス）", function (M, P, d) { moveTo(M, P, 2 * (SIDE + 1) + 1, d); }],
   ["いちばん近い駅へ進む（持ち主がいれば通行料 2 倍）", function (M, P, d) { moveTo(M, P, nextOf(P.pos, "station"), d, { stationX2: true }); }],
   ["いちばん近い公共会社へ進む（持ち主がいればサイコロの 10 倍）", function (M, P, d) { moveTo(M, P, nextOf(P.pos, "util"), d, { util10: true }); }],
   ["3 マス戻る", function (M, P, d) { moveSteps(M, P, -3, function () { landOn(P, {}, d); }); }],
@@ -5747,18 +5763,17 @@ function refreshVis() {
 var M = null; // 卓（1 つ）
 // マス i の範囲 { x0, x1, z0, z1, cx, cz, inw: 内向き, al: 辺に沿う向き, corner }
 function rect(i) {
-  var ox = M.ox, oz = M.oz, r;
-  if (i === 0) r = [ox + 17, ox + 19, oz, oz + 2];
-  else if (i < 8) { var a = ox + 17 - 2 * i; r = [a, a + 1, oz, oz + 2]; }
-  else if (i === 8) r = [ox, ox + 2, oz, oz + 2];
-  else if (i < 16) { var b = oz + 3 + 2 * (i - 9); r = [ox, ox + 2, b, b + 1]; }
-  else if (i === 16) r = [ox, ox + 2, oz + 17, oz + 19];
-  else if (i < 24) { var c = ox + 3 + 2 * (i - 17); r = [c, c + 1, oz + 17, oz + 19]; }
-  else if (i === 24) r = [ox + 17, ox + 19, oz + 17, oz + 19];
-  else { var d = oz + 17 - 2 * (i - 24); r = [ox + 17, ox + 19, d, d + 1]; }
-  var side = i < 8 ? 0 : i < 16 ? 1 : i < 24 ? 2 : 3;
+  var ox = M.ox, oz = M.oz, r, n = SIDE + 1, e = W - 3, side = Math.floor(i / n), k = i % n;
+  if (i === 0) r = [ox + e, ox + W - 1, oz, oz + 2];
+  else if (side === 0) { var a = ox + e - 2 * k; r = [a, a + 1, oz, oz + 2]; }
+  else if (i === n) r = [ox, ox + 2, oz, oz + 2];
+  else if (side === 1) { var b = oz + 3 + 2 * (k - 1); r = [ox, ox + 2, b, b + 1]; }
+  else if (i === 2 * n) r = [ox, ox + 2, oz + e, oz + W - 1];
+  else if (side === 2) { var c = ox + 3 + 2 * (k - 1); r = [c, c + 1, oz + e, oz + W - 1]; }
+  else if (i === 3 * n) r = [ox + e, ox + W - 1, oz + e, oz + W - 1];
+  else { var d = oz + e - 2 * k; r = [ox + e, ox + W - 1, d, d + 1]; }
   var inw = [[0, 1], [1, 0], [0, -1], [-1, 0]][side], al = [[1, 0], [0, 1], [1, 0], [0, 1]][side];
-  return { x0: r[0], x1: r[1], z0: r[2], z1: r[3], cx: (r[0] + r[1] + 1) / 2, cz: (r[2] + r[3] + 1) / 2, inw: inw, al: al, corner: i % 8 === 0 };
+  return { x0: r[0], x1: r[1], z0: r[2], z1: r[3], cx: (r[0] + r[1] + 1) / 2, cz: (r[2] + r[3] + 1) / 2, inw: inw, al: al, corner: k === 0 };
 }
 // マスの中の点（a: 辺に沿う方向, d: 内向き方向。中心からのずれ）
 function pt(i, a, d) { var R = rect(i); return [R.cx + R.al[0] * a + R.inw[0] * d, M.oy + 1, R.cz + R.al[1] * a + R.inw[1] * d]; }
@@ -5786,15 +5801,17 @@ function initTable() {
   if (!o) { o = H.layout ? H.layout() : null; if (!o) return false; }
   resolveBlocks();
   M = {
-    ox: o[0], oy: o[1], oz: o[2], center: [o[0] + 10, o[1], o[2] + 10],
+    ox: o[0], oy: o[1], oz: o[2], center: [o[0] + W / 2, o[1], o[2] + W / 2],
     seats: [null, null, null, null, null, null], host: null, phase: "idle", rules: defaultRules(),
     built: false, plates: [], plateCol: [], dice: [], status: null, houseM: {},
     players: [], turn: 0, own: {}, pot: 0, diceV: [1, 1], doubles: 0, q: [], log: [],
     deadline: 0, botAt: 0, trade: null, debt: null, startAt: 0, endAt: 0, rolled: false, rolling: 0,
   };
+  // 座席: 盤の外側（盤のブロックは床と同じ高さなので、立つ高さは oy + 1）
+  var y1 = M.oy + 1, c = W / 2;
   M.seatPos = [
-    [M.ox + 6.5, M.oy, M.oz - 2.5], [M.ox + 13.5, M.oy, M.oz - 2.5], [M.ox + 22.5, M.oy, M.oz + 10],
-    [M.ox + 13.5, M.oy, M.oz + 22.5], [M.ox + 6.5, M.oy, M.oz + 22.5], [M.ox - 2.5, M.oy, M.oz + 10],
+    [M.ox + c - 3.5, y1, M.oz - 2.5], [M.ox + c + 3.5, y1, M.oz - 2.5], [M.ox + W + 2.5, y1, M.oz + c],
+    [M.ox + c + 3.5, y1, M.oz + W + 2.5], [M.ox + c - 3.5, y1, M.oz + W + 2.5], [M.ox - 2.5, y1, M.oz + c],
   ];
   return true;
 }
@@ -5805,13 +5822,13 @@ function buildBoard() {
   if (b === "Unloaded") return;
   var x, z, y;
   // 盤のまわり 1 マスは黒い縁取り、盤の上は空ける
-  for (x = M.ox - 1; x <= M.ox + 20; x++) for (z = M.oz - 1; z <= M.oz + 20; z++) {
+  for (x = M.ox - 1; x <= M.ox + W; x++) for (z = M.oz - 1; z <= M.oz + W; z++) {
     for (y = M.oy + 1; y <= M.oy + 3; y++) setB(x, y, z, "Air");
-    var on = x >= M.ox && x <= M.ox + 19 && z >= M.oz && z <= M.oz + 19;
+    var on = x >= M.ox && x <= M.ox + W - 1 && z >= M.oz && z <= M.oz + W - 1;
     if (!on) setB(x, M.oy, z, B.ring);
-    else if (x >= M.ox + 3 && x <= M.ox + 16 && z >= M.oz + 3 && z <= M.oz + 16) setB(x, M.oy, z, B.center);
+    else if (x >= M.ox + 3 && x <= M.ox + W - 4 && z >= M.oz + 3 && z <= M.oz + W - 4) setB(x, M.oy, z, B.center);
   }
-  for (var i = 0; i < 32; i++) {
+  for (var i = 0; i < NT; i++) {
     var R = rect(i), T = TILES[i];
     for (x = R.x0; x <= R.x1; x++) for (z = R.z0; z <= R.z1; z++) {
       var band = T.t === "prop" && ((R.inw[1] === 1 && z === R.z1) || (R.inw[1] === -1 && z === R.z0) || (R.inw[0] === 1 && x === R.x1) || (R.inw[0] === -1 && x === R.x0));
@@ -5819,7 +5836,7 @@ function buildBoard() {
     }
   }
   // マスの札（名前・値段・持ち主）
-  for (i = 0; i < 32; i++) {
+  for (i = 0; i < NT; i++) {
     var Rr = rect(i), w = Rr.corner ? 2.2 : 1.7, dp = Rr.corner ? 2.2 : 0.62;
     var sx = Rr.corner ? w : (Rr.al[0] ? w : dp), sz = Rr.corner ? w : (Rr.al[0] ? dp : w);
     var p = Rr.corner ? pt(i, 0, 0) : pt(i, 0, 0.05);
@@ -5839,7 +5856,7 @@ function render() {
   if (!M.built) return;
   var i, P;
   // 札: 持ち主の色、抵当は灰色。名札に名前・値段・持ち主・家の数
-  for (i = 0; i < 32; i++) {
+  for (i = 0; i < NT; i++) {
     var T = TILES[i], o = M.own[i], own = o && o.o >= 0 ? M.players[o.o] : null, lines;
     var col = TILE_COLOR[T.t], bg = "#37474f", fg = "#ffffff";
     if (buyable(i)) {
@@ -5871,7 +5888,7 @@ function render() {
     }
   }
   // 家・ホテル
-  for (i = 0; i < 32; i++) {
+  for (i = 0; i < NT; i++) {
     if (TILES[i].t !== "prop") continue;
     var h = M.own[i] && M.own[i].o >= 0 ? M.own[i].h : 0, cur = M.houseM[i];
     if (cur && cur.h === h) continue;
@@ -5885,7 +5902,8 @@ function render() {
       if (hr !== null) ids.push(hr);
     } else for (var k = 0; k < h; k++) {
       var p2 = pt(i, -0.72 + k * 0.48, 1);
-      var body = mkBox(0.36, 0.24, 0.36, [245, 240, 225], p2, "家");
+      // メッシュが残り少ないときは屋根（緑）だけにする
+      var body = CFG.maxMeshes - MESH_COUNT > 24 ? mkBox(0.36, 0.24, 0.36, [245, 240, 225], p2, "家") : null;
       var roof = mkBox(0.42, 0.14, 0.42, [40, 150, 60], [p2[0], p2[1] + 0.24, p2[2]], "家");
       if (body !== null) ids.push(body);
       if (roof !== null) ids.push(roof);
@@ -6190,7 +6208,7 @@ function moveSteps(M_, P, n, done, fromDice) {
   var dir = n < 0 ? -1 : 1, cnt = Math.abs(n);
   for (var k = 0; k < cnt; k++) {
     later(CFG.stepMs, function () {
-      P.pos = (P.pos + dir + 32) % 32;
+      P.pos = (P.pos + dir + NT) % NT;
       if (dir > 0 && P.pos === 0) { gain(M, P, M.rules.goBonus); say(P.name + " がスタートを通過: +" + money(M.rules.goBonus), "#a5d6a7"); }
       glide(P, CFG.stepMs);
     });
@@ -6198,11 +6216,11 @@ function moveSteps(M_, P, n, done, fromDice) {
   later(CFG.stepMs + 60, function () { settleTokens(); done(); });
 }
 function moveTo(M_, P, target, done, opt) {
-  var n = (target - P.pos + 32) % 32;
-  if (n === 0) n = 32;
+  var n = (target - P.pos + NT) % NT;
+  if (n === 0) n = NT;
   moveSteps(M, P, n, function () { landOn(P, opt || {}, done); });
 }
-function nextOf(pos, type) { for (var k = 1; k <= 32; k++) { var i = (pos + k) % 32; if (TILES[i].t === type) return i; } return pos; }
+function nextOf(pos, type) { for (var k = 1; k <= NT; k++) { var i = (pos + k) % NT; if (TILES[i].t === type) return i; } return pos; }
 function toJail(M_, P) {
   P.pos = JAIL; P.jail = 1; M.doubles = 3;
   glide(P, 500);
@@ -6604,7 +6622,7 @@ function resetGame() {
 // ---------------------------------------------------------------------
 function buttons(pid) {
   var b = [];
-  if (seatOf(pid) < 0) return near(pid, 14) ? [btn("mo_join", "user", "KeyZ", CFG.title + " に参加する")] : [];
+  if (seatOf(pid) < 0) return near(pid, CFG.joinDist) ? [btn("mo_join", "user", "KeyZ", CFG.title + " に参加する")] : [];
   if (M.phase === "lobby") {
     if (M.host === pid) b.push(btn("mo_start", "play", "KeyZ", "ゲーム開始（" + Math.max(humansSeated(), M.rules.players) + " 人）"));
     b.push(btn("mo_leave", "door-open", "KeyV", "退席"));
@@ -6916,11 +6934,11 @@ function tick(ms) {
 }
 function interact(pid, x, y, z, eid) {
   if (!M || !M.built) return false;
-  var inBoard = x !== null && x !== undefined && x >= M.ox - 1 && x <= M.ox + 20 && z >= M.oz - 1 && z <= M.oz + 20 && y >= M.oy - 1 && y <= M.oy + 3;
+  var inBoard = x !== null && x !== undefined && x >= M.ox - 1 && x <= M.ox + W && z >= M.oz - 1 && z <= M.oz + W && y >= M.oy - 1 && y <= M.oy + 3;
   var plate = -1;
-  for (var i = 0; i < 32; i++) if (M.plates[i] === eid) plate = i;
+  for (var i = 0; i < NT; i++) if (M.plates[i] === eid) plate = i;
   if (!inBoard && plate < 0 && !(eid && MESHES[eid])) return false;
-  if (plate < 0 && inBoard) for (i = 0; i < 32; i++) { var R = rect(i); if (x >= R.x0 && x <= R.x1 && z >= R.z0 && z <= R.z1) plate = i; }
+  if (plate < 0 && inBoard) for (i = 0; i < NT; i++) { var R = rect(i); if (x >= R.x0 && x <= R.x1 && z >= R.z0 && z <= R.z1) plate = i; }
   if (plate >= 0) {
     var T = TILES[plate], txt = T.name;
     if (buyable(plate)) {
@@ -6966,13 +6984,14 @@ return {
   refreshMenu: refreshMenu,
   shopBuy: shopBuy,
   isSeated: function (pid) { return seatOf(pid) >= 0; },
-  near: function (pid) { return !!M && near(pid, 14); },
+  near: function (pid) { return !!M && near(pid, CFG.joinDist); },
   ownsHud: function (pid) { return !!HUDKEY[pid]; },
   dirtyHud: function (pid) { if (HUDKEY[pid]) HUDKEY[pid] = "dirty"; },
   meshCount: function () { return MESH_COUNT; },
   standUp: function (pid, reason) { if (M && seatOf(pid) >= 0) stand(pid, reason || "ほかの卓へ移動"); },
   leave: function (pid) { if (M) stand(pid, "ログアウト"); afterStand(); delete HUDKEY[pid]; delete VISKEY[pid]; delete CAMAT[pid]; delete catDone[pid]; delete MENUKEY[pid]; },
-  protects: function (x, y, z) { return !!M && x >= M.ox - 1 && x <= M.ox + 20 && z >= M.oz - 1 && z <= M.oz + 20 && y >= M.oy - 1 && y <= M.oy + 3; },
+  protects: function (x, y, z) { return !!M && x >= M.ox - 1 && x <= M.ox + W && z >= M.oz - 1 && z <= M.oz + W && y >= M.oy - 1 && y <= M.oy + 3; },
+  boardSize: W,
   close: close,
   usesAnnex: function () { return !CFG.boardOrigin; },
   setHooks: function (h) { for (var k in h) H[k] = h[k]; },
