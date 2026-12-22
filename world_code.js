@@ -132,7 +132,8 @@ var CFG = {
     autoLeave: 12, // 試合中以外に席からこれ以上離れると自動で離席
   },
 
-  // ランク: 試合の順位で RP（ランクポイント）が増減する。全ゲーム共通
+  // ランク: 試合の順位で RP（ランクポイント）が増減する。カードゲームとボードゲームで別々に数える
+  //   各ランクは Ⅲ → Ⅱ → Ⅰ の3段（例: 木Ⅲ, 鉄Ⅰ）
   rank: {
     enabled: true,
     // [名前, 必要 RP, 色, ショップの画像]
@@ -148,6 +149,8 @@ var CFG = {
     gainMul: [1.3, 1.15, 1, 0.9, 0.8], // ランクごとの増え方の倍率（木→ダイヤ）
     loseMul: [0.3, 0.6, 0.9, 1.1, 1.3], // ランクごとの減り方の倍率
     boardSize: 20, // リーダーボードに載せる人数
+    panelSec: 20, // G キーのリーダーボードを出しておく秒数
+    panelRows: 10, // リーダーボードに表示する人数（種類ごと）
   },
 
   rewards: {
@@ -1076,7 +1079,6 @@ var MENU_CATS = [
   ["rules_daifugo", "大富豪のルール", 28],
   ["rules_uno", "UNO のルール", 27],
   ["settings", "テーブル設定", 25],
-  ["ranking", "ランキング", 22],
   ["stats", "あなたの成績", 20],
   ["help", "遊び方", 10],
 ];
@@ -1170,57 +1172,6 @@ function menuItems(pid) {
       ]);
     });
   }
-  if (CFG.rank.enabled) {
-    var RK = CFG.rank.tiers,
-      myRp = dbGet(pid, "rp"),
-      myT = tierOf(myRp);
-    var nextT = RK[myT + 1];
-    items.push([
-      "ranking",
-      "me",
-      {
-        image: RK[myT][3],
-        customTitle: [T2("あなた: " + RK[myT][0] + " ランク", RK[myT][2], "17px", true)],
-        description: [
-          T2(myRp + " RP\n", C.text, "15px", true),
-          T2(nextT ? "次の " + nextT[0] + " まで あと " + (nextT[1] - myRp) + " RP" : "最高ランクです", C.accent, "12px"),
-        ],
-        buyButtonText: "あなた",
-        canBuy: false,
-        isSelected: true,
-        sortPriority: 1000,
-      },
-    ]);
-    boardLoad().forEach(function (e, i) {
-      var et = tierOf(e.rp);
-      items.push([
-        "ranking",
-        "b" + i,
-        {
-          image: RK[et][3],
-          customTitle: [T2(i + 1 + "位  ", i < 3 ? C.gold : C.text, "15px", true), T2(e.n, C.text, "15px", true)],
-          description: [T2(RK[et][0] + "  " + e.rp + " RP\n", RK[et][2], "13px", true), T2((e.w || 0) + " 勝 / " + (e.g || 0) + " 試合", C.dim, "12px")],
-          buyButtonText: RK[et][0],
-          canBuy: false,
-          sortPriority: 900 - i,
-        },
-      ]);
-    });
-    RK.forEach(function (t, i) {
-      items.push([
-        "ranking",
-        "t" + i,
-        {
-          image: t[3],
-          customTitle: [T2(t[0] + " ランク", t[2], "14px", true)],
-          description: [T2(t[1] + " RP から" + (RK[i + 1] ? "（" + (RK[i + 1][1] - 1) + " RP まで）" : "") + "\n", C.text, "12px"), T2("1位で最大 +" + Math.round(CFG.rank.win * CFG.rank.gainMul[i]) + " / 最下位で " + Math.round(CFG.rank.lose * CFG.rank.loseMul[i]) + " RP", C.dim, "12px")],
-          buyButtonText: "ランク表",
-          canBuy: false,
-          sortPriority: 100 - i,
-        },
-      ]);
-    });
-  }
   var g = dbGet(pid, "games"),
     w = dbGet(pid, "wins");
   items.push([
@@ -1278,10 +1229,33 @@ function openMenu(pid) {
   shopCall("openShop", [pid, false, T && T.state === "vote" ? "vote" : T && T.owner === pid ? "settings" : "stats"]);
   sound(pid, "uiClick", 0.4, 1);
 }
+// G キー: 画面右にリーダーボードを出す（もう一度 G で閉じる。一定時間で自動的に閉じる）
 function openRanking(pid) {
-  refreshMenu(pid, true);
-  if (!shopCall("openShop", [pid, false, "ranking"])) return showStats(pid);
+  var p = prec(pid);
+  p.lbUntil = p.lbUntil ? 0 : now() + CFG.rank.panelSec * 1000;
+  updateUi(p);
   sound(pid, "uiClick", 0.4, 1.2);
+}
+function lbHud(p) {
+  var C = CFG.colors,
+    RK = CFG.rank.tiers,
+    out = [S("リーダーボード（G で閉じる）\n", C.gold, true, "16px")];
+  ["card", "board"].forEach(function (cat) {
+    var K = RANK_CATS[cat],
+      my = dbGet(p.pid, K.rp);
+    out.push(S("\n" + K.name + " ランク\n", C.accent, true, "14px"));
+    out.push(S("あなた: ", C.text, true), S(tierLabel(my) + "  " + my + " RP", RK[tierOf(my)][2], true));
+    var nx = nextSub(my);
+    out.push(S(nx ? "（次の " + nx[0] + " まで " + (nx[1] - my) + "）\n" : "（最高ランク）\n", C.dim, false, "11px"));
+    var list = boardLoad(cat).slice(0, CFG.rank.panelRows);
+    if (!list.length) out.push(S("  まだ記録がありません\n", C.dim));
+    list.forEach(function (e, i) {
+      out.push(S((i + 1 < 10 ? " " : "") + (i + 1) + ". ", i < 3 ? C.gold : C.dim, true));
+      out.push(S(e.n + "  ", C.text));
+      out.push(S(tierLabel(e.rp) + " " + e.rp + "\n", RK[tierOf(e.rp)][2], true));
+    });
+  });
+  return out;
 }
 function onShopBuy(pid, cat, item, input) {
   if (cat === "settings" || String(cat).indexOf("rules_") === 0) {
@@ -1493,9 +1467,42 @@ function tierOf(rp) {
   for (var k = 0; k < t.length; k++) if (rp >= t[k][1]) i = k;
   return i;
 }
-function tierName(rp) {
-  return CFG.rank.tiers[tierOf(rp)][0];
+// 各ランクを Ⅲ → Ⅱ → Ⅰ の3段に分ける（Ⅰ が一番上）。最上位ランクは1つ下のランクと同じ幅で区切る
+var SUB_TXT = ["Ⅲ", "Ⅱ", "Ⅰ"];
+function tierRange(t) {
+  var T = CFG.rank.tiers,
+    lo = T[t][1];
+  var hi = T[t + 1] ? T[t + 1][1] : lo + (t > 0 ? lo - T[t - 1][1] : 300);
+  return [lo, hi];
 }
+function subOf(rp) {
+  var r = tierRange(tierOf(rp));
+  return Math.min(2, Math.floor(((rp - r[0]) * 3) / (r[1] - r[0])));
+}
+function tierLabel(rp) {
+  return CFG.rank.tiers[tierOf(rp)][0] + SUB_TXT[subOf(rp)];
+}
+function tierName(rp) {
+  return tierLabel(rp);
+}
+// 次の段の [表示名, 必要 RP]（最上位の Ⅰ なら null）
+function nextSub(rp) {
+  var t = tierOf(rp),
+    sb = subOf(rp),
+    r = tierRange(t);
+  if (sb < 2) {
+    var need = r[0] + Math.ceil(((sb + 1) * (r[1] - r[0])) / 3);
+    return [CFG.rank.tiers[t][0] + SUB_TXT[sb + 1], need];
+  }
+  var T = CFG.rank.tiers;
+  return T[t + 1] ? [T[t + 1][0] + SUB_TXT[0], T[t + 1][1]] : null;
+}
+// ランクの種類: カードゲームとボードゲームで RP とリーダーボードを分ける
+var RANK_CATS = {
+  card: { name: "カードゲーム", rp: "rp", board: "board", wins: ["wins"], games: ["games"] },
+  board: { name: "ボードゲーム", rp: "bg_rp", board: "bgboard", wins: ["bg_win"], games: ["bg_win", "bg_lose", "bg_draw"] },
+};
+var LB_VER = 0;
 function rpDelta(rp, idx, n) {
   var K = CFG.rank,
     ti = tierOf(rp);
@@ -1504,21 +1511,29 @@ function rpDelta(rp, idx, n) {
   return Math.round(raw * (raw >= 0 ? K.gainMul[ti] : K.loseMul[ti]));
 }
 // ロビーの DB にリーダーボード（上位）を保存する
-function boardLoad() {
+function boardLoad(cat) {
+  var key = RANK_CATS[cat || "card"].board;
   try {
-    var v = api.getLobbyDbValue(CFG.rewards.dbPrefix + "board");
+    var v = api.getLobbyDbValue(CFG.rewards.dbPrefix + key);
     var a = v ? JSON.parse(String(v)) : [];
     return Array.isArray(a) ? a : [];
   } catch (e) {
-    return MEMDB._board || [];
+    return MEMDB["_" + key] || [];
   }
 }
-function boardSave(list) {
+function boardSave(cat, list) {
+  var key = RANK_CATS[cat].board;
+  LB_VER++;
   try {
-    api.setLobbyDbValue(CFG.rewards.dbPrefix + "board", JSON.stringify(list));
+    api.setLobbyDbValue(CFG.rewards.dbPrefix + key, JSON.stringify(list));
   } catch (e) {
-    MEMDB._board = list;
+    MEMDB["_" + key] = list;
   }
+}
+function sumDb(pid, keys) {
+  return keys.reduce(function (a, k) {
+    return a + dbGet(pid, k);
+  }, 0);
 }
 function playerKey(pid) {
   try {
@@ -1527,44 +1542,58 @@ function playerKey(pid) {
   } catch (e) {}
   return "n:" + prec(pid).name;
 }
-function boardUpdate(pid, rp) {
-  var key = playerKey(pid),
-    list = boardLoad().filter(function (e) {
+function boardUpdate(pid, rp, cat) {
+  cat = cat || "card";
+  var K = RANK_CATS[cat],
+    key = playerKey(pid),
+    list = boardLoad(cat).filter(function (e) {
       return e.k !== key;
     });
-  list.push({ k: key, n: prec(pid).name, rp: rp, w: dbGet(pid, "wins"), g: dbGet(pid, "games") });
+  list.push({ k: key, n: prec(pid).name, rp: rp, w: sumDb(pid, K.wins), g: sumDb(pid, K.games) });
   list.sort(function (a, b) {
     return b.rp - a.rp;
   });
-  boardSave(list.slice(0, CFG.rank.boardSize));
+  boardSave(cat, list.slice(0, CFG.rank.boardSize));
 }
 // Bloxd 標準のリーダーボード（Tab）にもランクを出す
 function showRankTag(pid) {
   if (!CFG.rank.enabled) return;
   var rp = dbGet(pid, "rp"),
+    brp = dbGet(pid, "bg_rp"),
     t = CFG.rank.tiers[tierOf(rp)];
-  setOpt(pid, "lobbyLeaderboardInfo", { name: { displayName: "名前", sortPriority: 0 }, rank: { displayName: "ランク", sortPriority: 1 }, rp: { displayName: "RP", sortPriority: 2 } });
+  setOpt(pid, "lobbyLeaderboardInfo", {
+    name: { displayName: "名前", sortPriority: 0 },
+    rank: { displayName: "カード", sortPriority: 1 },
+    rp: { displayName: "カードRP", sortPriority: 2 },
+    bgrank: { displayName: "ボード", sortPriority: 3 },
+  });
   try {
-    api.setTargetedPlayerSettingForEveryone(pid, "lobbyLeaderboardValues", { rank: t[0], rp: rp }, true);
+    api.setTargetedPlayerSettingForEveryone(pid, "lobbyLeaderboardValues", { rank: tierLabel(rp), rp: rp, bgrank: tierLabel(brp) }, true);
     api.setTargetedPlayerSettingForEveryone(pid, "colorInLobbyLeaderboard", t[2], true);
   } catch (e) {}
 }
 function awardRank(M, p, idx) {
+  rankAward(p.pid, "card", idx, M.players.length, function (text, col) {
+    tableMsg(M.T, text, col);
+  });
+}
+// 順位 idx（0 が1位）/ n 人で RP を増減し、リーダーボードを更新する。announce: 昇格のお知らせ先
+function rankAward(pid, cat, idx, n, announce) {
   if (!CFG.rank.enabled) return;
-  var rp = dbGet(p.pid, "rp");
-  var d = rpDelta(rp, idx, M.players.length);
-  var nrp = Math.max(0, rp + d);
-  dbAdd(p.pid, "rp", nrp - rp);
-  var a = tierOf(rp),
-    b = tierOf(nrp),
-    T = CFG.rank.tiers;
-  msg(p.pid, "ランク: " + T[b][0] + "  " + nrp + " RP（" + (nrp - rp >= 0 ? "+" : "") + (nrp - rp) + "）", T[b][2]);
+  var K = RANK_CATS[cat],
+    rp = dbGet(pid, K.rp);
+  var nrp = Math.max(0, rp + rpDelta(rp, idx, n));
+  dbAdd(pid, K.rp, nrp - rp);
+  var a = tierOf(rp) * 3 + subOf(rp),
+    b = tierOf(nrp) * 3 + subOf(nrp),
+    col = CFG.rank.tiers[tierOf(nrp)][2];
+  msg(pid, K.name + " ランク: " + tierLabel(nrp) + "  " + nrp + " RP（" + (nrp - rp >= 0 ? "+" : "") + (nrp - rp) + "）", col);
   if (b > a) {
-    tableMsg(M.T, p.name + " が " + T[b][0] + " ランクに昇格しました！", T[b][2]);
-    sound(p.pid, "levelup", 0.7, 1.2);
-  } else if (b < a) msg(p.pid, T[b][0] + " ランクに降格しました。", CFG.colors.warn);
-  boardUpdate(p.pid, nrp);
-  showRankTag(p.pid);
+    if (announce) announce(prec(pid).name + " が" + K.name + "で " + tierLabel(nrp) + " に昇格しました！", col);
+    sound(pid, "levelup", 0.7, 1.2);
+  } else if (b < a) msg(pid, K.name + "で " + tierLabel(nrp) + " に降格しました。", CFG.colors.warn);
+  boardUpdate(pid, nrp, cat);
+  showRankTag(pid);
 }
 
 function awardResults(M) {
@@ -4000,7 +4029,19 @@ function updateUi(p) {
   refreshCardVis(p);
   if (!BG.isSeated(p.pid)) updateCamera(p); // ボードゲーム卓ではそちらのカメラを使う
   var T = p.t >= 0 ? TABLES[p.t] : p.watch >= 0 ? TABLES[p.watch] : null;
-  if (!T) {
+  if (p.lbUntil && now() >= p.lbUntil) {
+    // リーダーボードを閉じたら、元の表示（カード / ボードゲーム）に戻す
+    p.lbUntil = 0;
+    p.hudKey = "lbclosed";
+    BG.dirtyHud(p.pid);
+  }
+  if (p.lbUntil) {
+    var lk = "lb" + LB_VER;
+    if (p.hudKey !== lk) {
+      p.hudKey = lk;
+      setOpt(p.pid, "RightInfoText", compactToks(lbHud(p)));
+    }
+  } else if (!T) {
     if ((p.hudKey || p.midKey) && !BG.ownsHud(p.pid)) clearHud(p); // ボードゲーム卓の表示中は消さない
   } else {
     var hk = T.i + ":" + T.ver + ":" + p.ver + ":" + p.t + ":" + (T.state === "vote" ? secsLeft(T.voteEnd) : "") + (T.match && T.match.phase === "doubt" ? secsLeft(T.match.d.end) : "");
@@ -5118,6 +5159,7 @@ function finishGame(T, winner, reason) {
     else { dbAdd(seat.pid, "bg_lose", 1); coin = CFG.reward.lose; }
     var total = dbAdd(seat.pid, "coins", coin); // カードと共通のコイン
     msg(seat.pid, "コイン +" + coin + "（所持 " + total + "）", "#ffd54f");
+    if (winner >= 0 && rankHook) try { rankHook(seat.pid, winner === s ? 0 : 1); } catch (e) {} // ボードゲームのランク
     try { api.queueMiddleTextUpper(seat.pid, winner < 0 ? "引き分け" : winner === s ? "勝利" : "敗北", 2500); } catch (e) {}
   }
   render(T);
@@ -5211,6 +5253,7 @@ function updateInfo() {
   var ids = api.getPlayerIds();
   for (var i = 0; i < ids.length; i++) {
     var pid = ids[i], T = hudTable(pid);
+    if (hudBusyHook && hudBusyHook(pid)) continue;
     if (!T) {
       if (infoCache[pid]) { delete infoCache[pid]; try { api.setClientOption(pid, "RightInfoText", ""); } catch (e) {} if (onHudRelease) try { onHudRelease(pid); } catch (e2) {} }
       continue;
@@ -5339,7 +5382,7 @@ function afterStand() {
 }
 
 var tickAcc = 0;
-var onSitHook = null, onHudRelease = null, layoutHook = null, cardSeatHook = null, anchorHook = null;
+var onSitHook = null, onHudRelease = null, layoutHook = null, cardSeatHook = null, anchorHook = null, hudBusyHook = null, rankHook = null;
 function tick(ms) {
   if (!READY) { initTables(); if (!READY) return; }
   afterStand();
@@ -5391,10 +5434,12 @@ return {
   standUp: function (pid, reason) { if (READY && findSeat(pid)) stand(pid, reason || "カード卓へ移動"); },
   isSeated: function (pid) { return READY && !!findSeat(pid); },
   ownsHud: function (pid) { return !!infoCache[pid]; },
+  dirtyHud: function (pid) { if (infoCache[pid]) infoCache[pid] = "dirty"; },
   meshCount: function () { return MESH_COUNT; },
   setHooks: function (h) {
     onSitHook = h.onSit || null; onHudRelease = h.onHudRelease || null;
     layoutHook = h.layout || null; cardSeatHook = h.cardSeated || null; anchorHook = h.meshAnchor || null;
+    hudBusyHook = h.hudBusy || null; rankHook = h.rank || null;
   },
   tableCount: function () { return CFG.boardTables.length; },
   _test: { TABLES: TABLES, games: BOARD_GAMES }, // tools/sim_test.js 用
@@ -5423,6 +5468,12 @@ BG.setHooks({
     if (PL[pid]) PL[pid].hudKey = ""; // カード側の表示を出し直させる
   },
   layout: annexLayout, // 盤の位置（ホール東の別館）
+  hudBusy: function (pid) {
+    return !!(PL[pid] && PL[pid].lbUntil); // リーダーボード表示中はボードの表示を出さない
+  },
+  rank: function (pid, idx) {
+    rankAward(pid, "board", idx, 2, null);
+  },
   cardSeated: function (pid) {
     return !!PL[pid] && PL[pid].t >= 0;
   },

@@ -154,8 +154,14 @@ function runGame(key, humans, iter) {
     const b = (S.opts.p0.customButtons || []).find((x) => x.keycode === "KeyG");
     if (!b) throw new Error("no G button");
     S.ctx.onPlayerPressedButton("p0", "rank");
-    if (!S.shop.open || S.shop.open[1] !== "ranking") throw new Error("ranking not opened");
-    if (!S.shop.items["p0|ranking|me"]) throw new Error("no my-rank item");
+    const txt = (v) => (Array.isArray(v) ? v.map((x) => x.str || "").join("") : String(v || ""));
+    const lb = txt(S.opts.p0.RightInfoText);
+    if (lb.indexOf("リーダーボード") < 0 || lb.indexOf("カードゲーム ランク") < 0 || lb.indexOf("ボードゲーム ランク") < 0) throw new Error("leaderboard panel not shown");
+    if (!/(木|石|鉄|金|ダイヤ)[ⅠⅡⅢ]/.test(lb)) throw new Error("no sub-tier label");
+    if (S.shop.open && S.shop.open[1] === "ranking") throw new Error("ranking still in shop");
+    S.ctx.onPlayerPressedButton("p0", "rank");
+    S.adv(400);
+    if (txt(S.opts.p0.RightInfoText).indexOf("リーダーボード") >= 0) throw new Error("leaderboard not closed");
   }
   if (iter === 0) {
     S.ctx.onPlayerPressedButton("p0", "leave");
@@ -232,6 +238,10 @@ function runBoard(gameId, iter) {
   S.adv(9000);
   if (T.phase !== "idle") throw new Error("board not reset");
   const cardMarkers = S.ctx.TABLES.reduce((a, t) => a + t.seats.filter((s) => s.marker).length, 0);
+  // ボードゲームのランク（引き分け以外）は別のリーダーボードに入る
+  const rpB = S.pdb["p0|cl_bg_rp"];
+  if (rpB !== undefined && !JSON.parse(S.ldb["cl_bgboard"] || "[]").length) throw new Error("board-game leaderboard empty");
+  if (S.pdb["p0|cl_rp"] !== undefined) throw new Error("board game changed card RP");
   S.ctx.onPlayerChat("p0", "!bgstand");
   S.adv(1200);
   if (S.opts.p0.gameCamera.mode !== "default") throw new Error("camera not restored after board");
