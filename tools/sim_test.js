@@ -5,6 +5,12 @@ const fs = require("fs");
 const vm = require("vm");
 const code = fs.readFileSync(process.argv[2], "utf8");
 
+// Bloxd のエンジンは、知らない名前が 1 つでもあると World Code 全体を止める（"`Int32Array` is not available"）。使えない・使えると分かっていない物を先に見つける
+{
+  const plain = code.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'\\])\/\/.*$/gm, "$1").replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, '""');
+  const ng = plain.match(/(?<![.\w])(?:(?:Big)?(?:Int|Uint|Float)\d+(?:Clamped)?Array|ArrayBuffer|DataView|WeakMap|WeakSet|Map|Set|Promise|Proxy|Reflect|Symbol|BigInt|Intl|setTimeout|setInterval|globalThis|window|require|process|structuredClone|async|await|yield|class|new)\b(?!\s*:)|\b[gs]et\s+\w+\s*\(|\.(?:findIndex|findLast|fill|flat|flatMap|at|replaceAll|padStart|padEnd)\(/g);
+  if (ng) throw new Error("not available in Bloxd: " + [...new Set(ng)].join(", "));
+}
 const badBlock = (n) => / Planks$/.test(n) && !/ Wood Planks$/.test(n) || /^(Coal|Gold|Iron|Diamond) Block$/.test(n);
 
 // Bloxd の資料にある名前のうち、このコードで使っているもの（打ち間違いを見つける用）
@@ -543,7 +549,7 @@ for (const g of ["othello", "shogi"].filter(want)) {
 function runBrain() {
   const S = makeCtx(); S.adv(4000);
   const X = S.ctx.BG._test, out = [];
-  const full = (G, T, st) => { const b = G.think(T, st, G.turn(st)); while (!b.done) b.run(() => false); return b.move(); };
+  const full = (G, T, st) => { const b = G.think(T, st, G.turn(st)); while (!b.done()) b.run(() => false, 0); return b.move(); };
   // side0 / side1 = 手を返す関数。返り値は { winner, plies, st }
   const play = (G, fs, each) => {
     const st = G.init(); let r = null, n = 0;
@@ -587,7 +593,7 @@ function runBrain() {
   T.seats[0] = { cpu: true, name: "CPU" };
   const until = (n) => { const p0 = T.st.ply; let k = 0; while (T.st.ply === p0 && k++ < n) S.adv(50); if (T.st.ply === p0) throw new Error("cpu did not move in " + n + " ticks"); return k; };
   until(60); const k1 = until(60);
-  let most = 0; for (let i = 0; i < 30; i++) { const a = T.brain && T.brain.b && T.brain.b.nodes, w = T.turnNo; S.adv(50); if (a && w === T.turnNo && T.brain && T.brain.b) most = Math.max(most, T.brain.b.nodes - a); }
+  let most = 0; for (let i = 0; i < 30; i++) { const a = T.brain && T.brain.b && T.brain.b.nodes(), w = T.turnNo; S.adv(50); if (a && w === T.turnNo && T.brain && T.brain.b) most = Math.max(most, T.brain.b.nodes() - a); }
   if (most > X.cfg.think.nodesPerTick) throw new Error("too many nodes in a tick: " + most);
   until(60); S.adv(400); T.brain.busy = true; until(60); until(60); // 途中で止められても指し続ける
   S.api.isNearInterrupt = () => true; until(60); until(60);

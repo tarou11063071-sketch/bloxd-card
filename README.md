@@ -7,7 +7,7 @@ Bloxd.io の World Code で動く、複数テーブル対応のカードゲー�
 
 | ファイル | 内容 |
 |---|---|
-| `world_code.js` | 本体（コメント付き・編集用）。約 386,000 文字 |
+| `world_code.js` | 本体（コメント付き・編集用）。約 388,000 文字 |
 | `world_code.min.js` | コメントと空白を除き、関数内の変数名を短くした圧縮版（terser）。約 234,000 文字 |
 | `tools/sim_test.js` | Bloxd の `api` を模擬して全ゲームを自動対戦させるテスト（Node.js 用） |
 
@@ -262,6 +262,8 @@ bots: {
 - 席の名札・場の情報は `nameTagInfo` で表示しています。文字が出ない場合は `CFG.render.labelSetting` を `"multilineTextBox"` に変えてください。
 - スート記号（スペード・ハートなど）が端末によって絵文字のように見える場合は `CFG.suitSymbols` を `{ S: "S", H: "H", D: "D", C: "C" }` に変えてください。
 - World Code を編集・再保存すると、前のコードで作ったメッシュが残って二重に見えることがあります。起動時にホールと別館の範囲の古いメッシュを自動で消します（`sweepOldMeshes`）が、残った場合はロビーを再起動してください。
+
+- Bloxd のエンジンは、知らない名前が 1 つでもあると World Code 全体を止めます（例: `` `Int32Array` is not available ``）。`Int32Array` などの専用配列、`Map` / `Set`、`new`、`get` 付きの関数、`findIndex`、`fill` は使わずに書いてください。テストの最初に自動で調べます。
 
 ### テストの実行（任意）
 

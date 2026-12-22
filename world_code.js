@@ -268,6 +268,8 @@ function pickOne(a) {
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
+// 条件に合う最初の番号（なければ -1）
+function findIdx(list, fn) { for (var i = 0; i < list.length; i++) if (fn(list[i])) return i; return -1; }
 function shuffle(a) {
   for (var i = a.length - 1; i > 0; i--) {
     var j = rint(i + 1);
@@ -2779,7 +2781,7 @@ var OLDMAID = {
     }
     if (d.pushAt && t >= d.pushAt) { // CPU がカードをつき出す: ババのことも、そうでないこともある
       d.pushAt = 0;
-      var jk = tg.hand.findIndex(isJoker);
+      var jk = findIdx(tg.hand, isJoker);
       if (tg.bot) omPush(M, ti, jk >= 0 && Math.random() < 0.5 ? jk : rint(tg.hand.length));
     }
   },
@@ -2802,7 +2804,7 @@ var OLDMAID = {
   },
   bot: function (M, pi) {
     var ti = omTarget(M), h = ti >= 0 ? M.players[ti].hand : [], want = M.d.push && Math.random() < 0.45 ? M.d.push : M.d.hov;
-    var k = h.findIndex(function (c) { return c.id === want; });
+    var k = findIdx(h, function (c) { return c.id === want; });
     if (ti >= 0) OLDMAID.act(M, pi, { type: "pick", index: k >= 0 ? k : rint(h.length) });
   },
   interactor: function (M, pi) {
@@ -5760,7 +5762,7 @@ function aiSearch(g, o) {
       return;
     }
     if (f.k1 !== undefined && f.d > 0) {
-      var h = f.k1 & tt.mask;
+      var h = aiSlot(tt, f.k1);
       if (tt.g[h] !== g.gen_ || tt.d[h] <= f.d) { tt.k[h] = f.k1; tt.k2[h] = f.k2; tt.d[h] = f.d; tt.v[h] = v; tt.m[h] = f.bm; tt.f[h] = v >= f.b ? 1 : v > f.a0 ? 0 : 2; tt.g[h] = g.gen_; }
     }
     p--;
@@ -5779,8 +5781,8 @@ function aiSearch(g, o) {
       f.chk = g.check();
       if (f.chk && o.ext !== 0 && p < F[0].d * 2 + 2) f.d++; // 王手には 1 手深く読む
       g.key(f);
-      h = f.k1 & tt.mask; f.ttm = 0;
-      if (tt.k[h] === f.k1 && tt.k2[h] === f.k2) {
+      h = tt.s[f.k1 & tt.mask]; f.ttm = 0;
+      if (h && tt.k[h] === f.k1 && tt.k2[h] === f.k2) {
         f.ttm = tt.m[h];
         if (tt.g[h] === g.gen_ && tt.d[h] >= f.d && f.d > 0) { v = tt.v[h]; k = tt.f[h]; if (k === 0 || (k === 1 && v >= f.b) || (k === 2 && v <= f.a)) { R = v; p--; return; } }
       }
@@ -5824,7 +5826,15 @@ function aiSearch(g, o) {
   if (!S.done) iter(o.start || 1);
   return S;
 }
-function aiTable(bits) { var n = 1 << bits; return { mask: n - 1, k: new Int32Array(n), k2: new Int32Array(n), d: new Int8Array(n), v: new Int32Array(n), m: new Int32Array(n), f: new Int8Array(n), g: new Int32Array(n) }; }
+// Bloxd のエンジンには Int32Array などの専用配列・new・get・findIndex・fill が無い（または動く保証が無い）ので、ふつうの配列と関数だけで書く
+function aiZeros(n) { var a = []; while (n-- > 0) a.push(0); return a; }
+// 一度読んだ局面の記録。s[位置] = 記録の番号（0 = なし）で、記録は使った分だけ増える
+function aiTable(bits) { return { mask: (1 << bits) - 1, s: aiZeros(1 << bits), k: [0], k2: [0], d: [0], v: [0], m: [0], f: [0], g: [0] }; }
+function aiSlot(tt, k1) {
+  var h = k1 & tt.mask, e = tt.s[h];
+  if (!e) { e = tt.s[h] = tt.k.length; tt.k.push(0); tt.k2.push(0); tt.d.push(0); tt.v.push(0); tt.m.push(0); tt.f.push(0); tt.g.push(-1); }
+  return e;
+}
 function aiRand() { return (Math.random() * 4294967296) | 0; }
 
 // ---- オセロ ----
@@ -5836,7 +5846,7 @@ var OT_D = [-11, -10, -9, -1, 1, 9, 10, 11], OT_SQ = [], OT_W = [], OT_Z = null;
   for (var r = 0; r < 8; r++) for (var c = 0; c < 8; c++) { OT_SQ.push((r + 1) * 10 + c + 1); OT_W[(r + 1) * 10 + c + 1] = W[r > 3 ? 7 - r : r][c > 3 ? 7 - c : c]; }
 })();
 function otEngine() {
-  var b = new Int8Array(100), me = 1, k1 = 0, k2 = 0, empt = 0, fl = [], ST = [], i;
+  var b = aiZeros(100), me = 1, k1 = 0, k2 = 0, empt = 0, fl = [], ST = [], i;
   if (!OT_Z) { OT_Z = []; for (i = 0; i < 602; i++) OT_Z.push(aiRand()); }
   function flips(q, s, act) {
     var o = 3 - s, n = 0;
@@ -5889,7 +5899,8 @@ function otEngine() {
   var g = {
     tt: aiTable(14), hist: [], kill: [],
     load: function (st) {
-      b.fill(3); k1 = k2 = 0; empt = 0; fl.length = ST.length = 0; g.hist = []; g.kill = [];
+      for (var z = 0; z < 100; z++) b[z] = 3;
+      k1 = k2 = 0; empt = 0; fl.length = ST.length = 0; g.hist = []; g.kill = [];
       for (var j = 0; j < 64; j++) { var x = OT_SQ[j], v = st.b[j]; b[x] = v; if (!v) empt++; else { k1 ^= OT_Z[(v - 1) * 100 + x]; k2 ^= OT_Z[200 + (v - 1) * 100 + x]; } }
       me = st.turn + 1;
     },
@@ -5932,8 +5943,7 @@ function otThink(T, st, side) {
   var order = f.mv.map(function (m, i) { return [m, f.sc[i]]; }).sort(function (a, b) { return b[1] - a[1]; }).map(function (a) { return a[0]; });
   var S = aiSearch(g, { root: order, bonus: bonus, nodes: CFG.think.othelloNodes, depth: g.empties() });
   return {
-    info: S,
-    get done() { return S.done; },
+    done: function () { return S.done; }, nodes: function () { return S.nodes; }, depth: function () { return S.depth; },
     run: function (stop) { while (!S.done && S.nodes < CFG.think.othelloNodes && !stop(S)) S.step(); if (S.nodes >= CFG.think.othelloNodes) S.stop(); },
     move: function () { S.stop(); return S.best && S.best !== 99 ? ((S.best / 10 | 0) - 1) * 8 + S.best % 10 - 1 : null; },
   };
@@ -5944,48 +5954,63 @@ function otThink(T, st, side) {
 //   手の番号: 元のマス（打つときは 81 + 駒の番号） + 行き先 x 128 + 成り x 16384
 var SK = { P: 1, L: 2, N: 3, S: 4, G: 5, B: 6, R: 7, K: 8 }, SKN = " PLNSGBRK";
 var SGV = [0, 100, 280, 320, 480, 540, 800, 980, 0, 430, 440, 470, 520, 0, 1120, 1300], SGH = [0, 118, 310, 350, 530, 600, 880, 1080];
-var SGX = null; // 動きの表（最初に使うときに作る）
-function sgTables() {
-  var X = { step: [], ray: [], zone: [], kn: [[], []], ad: [[], []], z: [], z2: [], zh: [], zh2: [], ln: [] }, t, s, q, r, c, i, l, d;
+// 動きの表（最初に使うときに作る）。1 回で作ると長いので、sgBuild を呼ぶたびに少しずつ進める
+var SGX = { at: 0, done: false, step: [], ray: [], zone: [], kn: [[], []], ad: [[], []], z: [], z2: [], zh: [], zh2: [], ln: [] };
+function sgBuild() {
+  var X = SGX, u = X.at++, t, s, q, r, c, i, l, d, a, k;
   var dirs = ORTH.concat(DIAG), inB = function (a, b) { return a >= 0 && a < 9 && b >= 0 && b < 9; };
-  for (i = 0; i < 31 * 81; i++) { X.z.push(aiRand()); X.z2.push(aiRand()); }
-  for (i = 0; i < 2 * 8 * 20; i++) { X.zh.push(aiRand()); X.zh2.push(aiRand()); }
-  for (t = -15; t <= 15; t++) {
-    var a = Math.abs(t), k = SKN[a > 8 ? a - 8 : a], pr = a > 8, f = t > 0 ? -1 : 1;
-    var gold = pr && a <= 12, st = gold ? GOLD : pr && k === "R" ? DIAG : pr && k === "B" ? ORTH : SG_STEP[k] || [], sl = gold ? [] : SG_SLIDE[k] || [];
+  if (u < 31) { // 駒の番号 t = u - 15 の動き
+    t = u - 15; a = Math.abs(t); k = SKN[a > 8 ? a - 8 : a];
+    var pr = a > 8, f = t > 0 ? -1 : 1, gold = pr && a <= 12, st = gold ? GOLD : pr && k === "R" ? DIAG : pr && k === "B" ? ORTH : SG_STEP[k] || [], sl = gold ? [] : SG_SLIDE[k] || [];
     for (q = 0; q < 81; q++) {
       r = (q / 9) | 0; c = q % 9;
-      X.step.push(st.map(function (d) { return inB(r + f * d[0], c + d[1]) ? (r + f * d[0]) * 9 + c + d[1] : -1; }).filter(function (x) { return x >= 0; }));
-      X.ray.push(sl.map(function (d) { l = []; for (i = 1; inB(r + f * d[0] * i, c + d[1] * i); i++) l.push((r + f * d[0] * i) * 9 + c + d[1] * i); return l; }).filter(function (x) { return x.length; }));
+      X.z.push(aiRand()); X.z2.push(aiRand());
+      var ss = [], rs = [];
+      for (i = 0; i < st.length; i++) if (inB(r + f * st[i][0], c + st[i][1])) ss.push((r + f * st[i][0]) * 9 + c + st[i][1]);
+      for (d = 0; d < sl.length; d++) {
+        for (l = [], i = 1; inB(r + f * sl[d][0] * i, c + sl[d][1] * i); i++) l.push((r + f * sl[d][0] * i) * 9 + c + sl[d][1] * i);
+        if (l.length) rs.push(l);
+      }
+      X.step.push(ss); X.ray.push(rs);
     }
-  }
-  // 王の周り（2 マス以内）と、マスごとの 8 方向の線。ad[手番][方向] = その方向のとなり / 遠くから当たる駒のビット
-  for (q = 0; q < 81; q++) {
-    r = (q / 9) | 0; c = q % 9; l = [];
-    for (i = -2; i <= 2; i++) for (d = -2; d <= 2; d++) if ((i || d) && inB(r + i, c + d)) l.push([(r + i) * 9 + c + d, Math.max(Math.abs(i), Math.abs(d))]);
-    X.zone.push(l);
-    X.ln.push(dirs.map(function (v) { l = []; for (i = 1; inB(r + v[0] * i, c + v[1] * i); i++) l.push((r + v[0] * i) * 9 + c + v[1] * i); return l; }));
-    for (s = 0; s < 2; s++) X.kn[s].push([-1, 1].map(function (v) { var rr = r + (s === 0 ? 2 : -2); return inB(rr, c + v) ? rr * 9 + c + v : -1; }).filter(function (x) { return x >= 0; }));
-  }
-  for (s = 0; s < 2; s++) for (i = 0; i < 8; i++) { // 攻める側 s の駒が、攻められるマスから見て方向 dirs[i] にいるとき
-    var near = 0, far = 0;
-    for (t = 1; t <= 15; t++) {
-      if (t === 13) continue;
-      a = (s === 0 ? t : -t) + 15;
+  } else if (u < 40) { // 段 u - 31 の各マス: 王の周り（2 マス以内）、8 方向の線、桂馬が当たるマス
+    r = u - 31;
+    for (c = 0; c < 9; c++) {
+      for (l = [], i = -2; i <= 2; i++) for (d = -2; d <= 2; d++) if ((i || d) && inB(r + i, c + d)) l.push([(r + i) * 9 + c + d, Math.max(Math.abs(i), Math.abs(d))]);
+      X.zone.push(l);
+      for (a = [], k = 0; k < 8; k++) {
+        for (l = [], i = 1; inB(r + dirs[k][0] * i, c + dirs[k][1] * i); i++) l.push((r + dirs[k][0] * i) * 9 + c + dirs[k][1] * i);
+        a.push(l);
+      }
+      X.ln.push(a);
+      for (s = 0; s < 2; s++) {
+        for (l = [], i = -1; i <= 1; i += 2) { d = r + (s === 0 ? 2 : -2); if (inB(d, c + i)) l.push(d * 9 + c + i); }
+        X.kn[s].push(l);
+      }
+    }
+  } else { // ad[手番][方向] = その方向の [となり, 遠く] から当たる駒のビット
+    for (i = 0; i < 2 * 8 * 20; i++) { X.zh.push(aiRand()); X.zh2.push(aiRand()); }
+    for (s = 0; s < 2; s++) for (i = 0; i < 8; i++) {
+      var near = 0, far = 0;
       q = 40 + dirs[i][0] * 9 + dirs[i][1]; // 真ん中のマスのとなりに置いて調べる
-      if (X.step[a * 81 + q].indexOf(40) >= 0) near |= 1 << t;
-      if (X.ray[a * 81 + q].some(function (l) { return l[0] === 40; })) { near |= 1 << t; far |= 1 << t; }
+      for (t = 1; t <= 15; t++) {
+        if (t === 13) continue;
+        a = ((s === 0 ? t : -t) + 15) * 81 + q;
+        if (X.step[a].indexOf(40) >= 0) near |= 1 << t;
+        for (l = X.ray[a], k = 0; k < l.length; k++) if (l[k][0] === 40) { near |= 1 << t; far |= 1 << t; }
+      }
+      X.ad[s].push([near, far]);
     }
-    X.ad[s].push([near, far]);
+    X.done = true;
   }
-  return X;
 }
+function sgTables() { while (!SGX.done) sgBuild(); return SGX; }
 // 王の近くにいる駒の重み [となり, 2 マス先]: 攻め / 守り
 var SGA = [0, [14, 8], [10, 8], [16, 22], [36, 22], [40, 24], [26, 18], [34, 22], [0, 0], [40, 22], [36, 20], [38, 20], [38, 22], 0, [52, 36], [62, 42]];
 var SGD = [0, [9, 5], [7, 3], [7, 3], [26, 13], [32, 17], [8, 5], [2, 1], [0, 0], [26, 12], [24, 11], [24, 11], [26, 13], 0, [34, 20], [18, 12]];
 var SGHD = [0, 5, 10, 13, 22, 28, 22, 32]; // 持ち駒の攻めの力
 function sgEngine() {
-  var X = SGX = SGX || sgTables(), b = new Int8Array(81), h = [[0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0]], K = [-1, -1], me = 0, ev = 0, k1 = 0, k2 = 0, ST = [], PS = new Int32Array(31 * 81), wt = [1, 1], mate = -1, lastM = 0, chkS = -1, chkN = 0, btw = [];
+  var X = sgTables(), b = aiZeros(81), h = [[0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0]], K = [-1, -1], me = 0, ev = 0, k1 = 0, k2 = 0, ST = [], PS = aiZeros(31 * 81), wt = [1, 1], mate = -1, lastM = 0, chkS = -1, chkN = 0, btw = [];
   // マス q に side の駒が当たっているか
   function att(q, side) {
     var L = X.ln[q], A = X.ad[side], sg = side === 0 ? 1 : -1, i, j, l, v;
@@ -6105,7 +6130,7 @@ function sgEngine() {
     var H = h[me], d = me === 0 ? (q / 9) | 0 : 8 - ((q / 9) | 0), c, i;
     for (var t = 7; t > 0; t--) {
       if (!H[t] || (t < 3 && d < 1) || (t === 3 && d < 2)) continue;
-      if (t === 1) { for (c = q % 9, i = 0; i < 9 && b[i * 9 + c] !== (me === 0 ? 1 : -1); i++); if (i < 9) continue; }
+      if (t === 1) { c = q % 9; i = 0; while (i < 9 && b[i * 9 + c] !== (me === 0 ? 1 : -1)) i++; if (i < 9) continue; }
       add(81 + t, q, false);
     }
   }
@@ -6306,11 +6331,12 @@ function sgThink(T, st, side) {
     startSafe();
   }
   return {
-    get done() { return done; }, get info() { return R; }, get nodes() { return total + (C ? C.nodes : 0); },
-    run: function (stop) {
+    done: function () { return done; }, nodes: function () { return total + (C ? C.nodes : 0); }, depth: function () { return best || root.length < 2 ? 1 : R ? R.depth : 0; },
+    // part: 使った時間の割合（0〜1）。エンジンが遅いときも、詰み探しで時間を使い切らず、最後の確かめまで進むようにする
+    run: function (stop, part) {
       if (!C && !done) next();
       while (!done && !stop(this)) {
-        if (C.done || C.nodes >= C.cap) { C.stop(); total += C.nodes; C.nodes = 0; next(); }
+        if (C.done || C.nodes >= C.cap || (stage === 1 && part > 0.15) || (stage === 2 && part > 0.85 && C.depth)) { C.stop(); total += C.nodes; C.nodes = 0; next(); }
         else C.step();
       }
     },
@@ -6327,13 +6353,20 @@ function sgThink(T, st, side) {
 }
 OTHELLO.think = otThink;
 SHOGI.think = sgThink;
-SHOGI.prep = function (T) { if (T.brainS) return false; T.brainS = sgEngine(); return true; };
+// 準備（動きの表と盤）。まだ途中なら true
+SHOGI.prep = function (T) {
+  if (T.brainS) return false;
+  if (SGX.done) T.brainS = sgEngine();
+  else for (var i = 0; i < 12 && !SGX.done && Date.now() < BUDGET.end; i++) sgBuild();
+  return true;
+};
+OTHELLO.prep = function (T) { if (T.brainO) return false; T.brainO = otEngine(); return true; };
 
 // 1 tick に使う量を全部の卓で分け合いながら、CPU の考えを少しずつ進める。手が決まったら { mv } を返す
 var BUDGET = { nodes: 0, end: 0, n: 0 };
 function outOfTime() {
   if (--BUDGET.nodes < 0) return true;
-  if (++BUDGET.n % 8) return false;
+  if (++BUDGET.n % 4) return false;
   if (Date.now() >= BUDGET.end) return true;
   try { return !!api.isNearInterrupt(); } catch (e) { return false; }
 }
@@ -6346,10 +6379,10 @@ function cpuThink(T, G, s) {
   try {
     k.busy = true;
     if (G.prep && G.prep(T)) { k.busy = false; return null; } // 最初の 1 回だけ: 準備と考え始めを別の tick に分ける
-    if (!k.b) k.b = G.think(T, T.st, s); else if (!k.b.done && BUDGET.nodes > 0) k.b.run(outOfTime);
+    if (!k.b) k.b = G.think(T, T.st, s); else if (!k.b.done() && BUDGET.nodes > 0) k.b.run(outOfTime, (t - k.t0) / CFG.think.maxMs);
     k.busy = false;
-    if (t < T.cpuAt || (!k.b.done && t - k.t0 < CFG.think.maxMs)) return null;
-    var mv = k.b.move();
+    if (t < T.cpuAt || (!k.b.done() && t - k.t0 < CFG.think.maxMs)) return null;
+    var mv = k.b.depth() ? k.b.move() : G.cpu(T.st, s); // 1 手分も読み切れないほど遅いときは、1 手だけ見る簡単な方法で指す
     T.brain = null;
     return { mv: mv };
   } catch (e) {
