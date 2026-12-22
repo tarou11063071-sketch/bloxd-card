@@ -208,7 +208,7 @@ var CFG = {
     drawGap: 160, // 2 枚以上引くとき、1 枚ごとにずらす時間（ミリ秒）
     stackDist: 1.75, // ほかの人の裏向きの束を置く、中心からの距離
     sideTag: [1.95, 0.24], // 左右の席の名札の位置 [横, 奥]
-    ownTag: [0, -0.42], // 真正面の席（自分）の名札の位置
+    ownTag: [1.95, 0.3], // 真正面の席（自分）の名札の位置
     farTag: [1.82, 0.88],
     nearTag: [1.95, -0.28], // 手前の席の名札の位置（束は手札に隠れるので、名札だけを出す）
     markerDist: 2.05, // 席の目印（名前の札）を置く、中心からの距離
@@ -501,7 +501,6 @@ function prec(pid) {
       pickCur: 0, // ババ抜きで引く位置
       ver: 0,
       lastAlt: 0,
-      lastAltKey: "",
       lastAltAt: 0,
       forfeitAt: 0,
       hudKey: "",
@@ -1258,10 +1257,10 @@ function menuItems(pid) {
   [
     ["着席 / 離席", "Z キーで近くの席に座る。X キーで離席。", "Maple Wood Planks"],
     ["投票", "B キーでこのメニューを開き、遊びたいゲームの「投票する」を押す。" + CFG.timing.voteSec + "秒で締め切り。", "Book"],
-    ["カードを出す", "左右キーで選ぶ。上キーで複数選択。右クリックでも選べる。", "Red Concrete"],
+    ["カードを出す", "UNO はカードをクリックで出す。大富豪とダウトはカードをクリックで選び、「出す」をクリック。左右・上キーと Z でも操作できる。", "Red Concrete"],
     ["時間切れ", "持ち時間を過ぎると自動で行動します。3回続くと放置あつかい。", "Moonstone"],
     ["ロビーオーナー", "最初に座った人がオーナー。「テーブル設定」で人数・持ち時間・ルールを変えたり、すぐ開始できる。", "Block of Gold"],
-    ["UNO の山札", "X キーか、卓の上の黒い山札を右クリックで引く。引いたカードを出さないなら X でパス。", "Red Concrete"],
+    ["UNO の山札", "卓の上の黒い山札をクリックするか X キーで引く。引いたカードを出さないなら「パス」をクリック。", "Red Concrete"],
   ].forEach(function (h, i) {
     items.push(["help", "h" + i, { image: h[2], customTitle: [T2(h[0], C.accent, "15px", true)], description: [T2(h[1], C.text, "13px")], buyButtonText: "OK", canBuy: false, sortPriority: 50 - i }]);
   });
@@ -2314,7 +2313,7 @@ var DAIFUGO = {
     }
     if (a.type !== "play") return "カードを選んで Z で出す / X でパス。";
     var cards = findCards(p.hand, a.ids || []);
-    if (!cards || !cards.length) return "先にカードを選んでください（上矢印 またはカードを右クリック）。";
+    if (!cards || !cards.length) return "先に出すカードをクリックして選んでください。";
     var combo = dfgCombo(cards, g.kaidan);
     if (!combo) return g.kaidan ? "同じ数字か、同じマークで3枚以上続く数字（階段）を出してください。" : "同じ数字のカードだけ出せます（ジョーカーは代用可）。";
     if (!dfgBeats(M, combo, cards)) {
@@ -2444,7 +2443,7 @@ var DAIFUGO = {
     return b;
   },
   hint: function (M, pi) {
-    return M.turn === pi ? (M.d.field ? "明るいカードを選んで Z で出す / X パス" : "好きなカードを選んで Z で出す") : "矢印と上キーで先に選んでおけます";
+    return M.turn === pi ? (M.d.field ? "明るいカードをクリックで選び「出す」 / 「パス」" : "好きなカードをクリックで選び「出す」") : "カードをクリックして先に選んでおけます";
   },
   playable: dfgPlayable,
   title: function (M, place, n) {
@@ -3111,7 +3110,7 @@ var UNO = {
     }
     if (M.turn !== pi) return "あなたの番ではありません。";
     if (M.phase === "color") {
-      if (a.type !== "color" || UNO_COLORS.indexOf(a.color) < 0) return "先に色を選んでください（1〜4キー）。";
+      if (a.type !== "color" || UNO_COLORS.indexOf(a.color) < 0) return "先に中央の色をクリックして選んでください（1〜4 キーでも可）。";
       M.d.color = a.color;
       unoAfterPlay(M, pi, M.d.pend);
       return true;
@@ -3281,10 +3280,10 @@ var UNO = {
   },
   hint: function (M, pi) {
     if (M.turn !== pi) return "自分の番を待ってください";
-    if (M.phase === "color") return "色を選択: 1 赤  2 青  3 黄  4 緑";
-    if (M.phase === "drawn") return "Z 引いたカードを出す / X パス";
-    if (M.d.stack) return M.d.stack + " 枚の攻撃！ 同じカードを重ねる(Z) か X で引く";
-    return "明るいカードを選んで Z で出す / X で引く";
+    if (M.phase === "color") return "中央の色をクリックして選ぶ（1〜4 キーでも可）";
+    if (M.phase === "drawn") return "引いたカードをクリックで出す / 「パス」をクリック";
+    if (M.d.stack) return M.d.stack + " 枚の攻撃！ 同じカードをクリックで重ねる / 山札をクリックで引く";
+    return "明るいカードをクリックで出す / 山札をクリックで引く";
   },
   playable: unoPlayable,
   title: function (M, place) {
@@ -3448,7 +3447,7 @@ var DOUBT = {
     if (M.phase !== "turn") return "ダウト受付が終わるまで待ってください。";
     if (a.type !== "play") return "1〜" + M.opt.maxCards + " 枚選んで Z を押してください。";
     var cards = findCards(p.hand, a.ids || []);
-    if (!cards || !cards.length) return "先にカードを選んでください（上矢印 またはカードを右クリック）。";
+    if (!cards || !cards.length) return "先に出すカードをクリックして選んでください。";
     if (cards.length > (M.opt.maxCards || 4)) return "出せるのは最大 " + M.opt.maxCards + " 枚です。";
     removeCards(p.hand, cards);
     if (M.d.known)
@@ -3538,8 +3537,8 @@ var DOUBT = {
     return b;
   },
   hint: function (M, pi) {
-    if (M.phase === "doubt") return M.d.last && M.d.last.pi !== pi ? "嘘だと思ったら C でダウト！" : "ダウト待ち...";
-    return M.turn === pi ? "1〜4 枚選んで Z（「" + RANK_TXT[M.d.rank] + "」として出す）" : "自分の番を待ってください";
+    if (M.phase === "doubt") return M.d.last && M.d.last.pi !== pi ? "嘘だと思ったら「ダウト！」をクリック" : "ダウト待ち...";
+    return M.turn === pi ? "1〜4 枚クリックで選び「出す」（「" + RANK_TXT[M.d.rank] + "」として出す）" : "自分の番を待ってください";
   },
   title: function (M, place) {
     return place === 1 ? "優勝" : place + "位";
@@ -4118,6 +4117,7 @@ function killSeatHand(T, si) {
   killMesh(v.cursor);
   killMesh(v.tray);
   killMesh(v.rim);
+  killButtons(v);
   T.view.seatv[si] = null;
 }
 function clearTableView(T) {
@@ -4351,6 +4351,72 @@ function drawTray(T, v, p, fp, turn) {
   }
 }
 
+/* ---- 卓の上の 3D ボタン（本人にだけ見える）: 出す / パス / ダウト / UNO と、ワイルドの色選び ---- */
+var TBTN = { play: ["出す", [30, 150, 70]], pass: ["パス", [95, 105, 120]], doubt: ["ダウト！", [205, 45, 45]], uno: ["UNO！", [205, 45, 45]] };
+function tableButtons(T, M, pi, pr, n) {
+  var list = [], R = CFG.render;
+  if (!pr || !R.handFlat || M.over || M.key === "oldmaid" || M.players[pi].out) return list;
+  if (M.phase === "color") { // 中央に 4 色を大きく並べる
+    if (pi === M.turn) UNO_COLORS.forEach(function (k, i) {
+      list.push({ id: "c_" + k, txt: UNO_COLOR_NAME[k], on: true, px: 22, col: CFG.colors.unoRGB[k], u: i % 2 ? 0.42 : -0.42, v: R.centerV + (i < 2 ? 0.32 : -0.32), w: 0.8, h: 0.6, y: 0.2 });
+    });
+    return list;
+  }
+  M.H.buttons(M, pi).forEach(function (b) {
+    if (!TBTN[b.id] || (b.id === "play" && M.H.ui === "single")) return; // UNO はカードのクリックでそのまま出す
+    var s = pr.sel.length, on = b.id !== "play" || s > 0;
+    list.push({ id: b.id, txt: b.id === "play" && s ? s + "枚 出す" : TBTN[b.id][0], on: on, px: 20, col: on ? TBTN[b.id][1] : [70, 78, 88], w: 0.9, y: 0.06 });
+  });
+  var one = n <= R.flatPerRow; // 手札が 1 段のときは場所が空くので大きくする
+  list.forEach(function (b, i) { b.u = (i - (list.length - 1) / 2) * 1; b.h = one ? 0.46 : 0.27; b.v = one ? -0.56 : -0.45; });
+  return list;
+}
+function killButtons(v) {
+  (v.btns || []).forEach(function (b) { killMesh(b.id); killMesh(b.tag); });
+  v.btns = [];
+  v.btnSig = "";
+}
+function drawButtons(T, M, pi, v, pr, n) {
+  var p = M.players[pi], R = CFG.render, list = p.pid ? tableButtons(T, M, pi, pr, n) : [], d = snapDir(T.seats[p.si].dir), ax = flatAxes(d);
+  var sig = list.map(function (b) { return [b.id, b.u, b.h]; }).join("|") + d, own = function (id) {
+    VISBASE[id] = { own: p.pid };
+    setAll(id, "canSee", false);
+    setFor(p.pid, id, "canSee", true);
+  };
+  if (v.btnSig !== sig) {
+    killButtons(v);
+    v.btnSig = sig;
+    v.btns = list.map(function (b) {
+      var s = axisSize(ax, b.w, b.h, 0.08), K = CFG.camera, top = b.y + 0.04, k = top / (K.height - top), back = -(T.r + K.back), pos = vadd([T.c[0], T.c[1], T.c[2]], ax, b.y, b.u, b.v);
+      var o = { width: s[0], height: s[1], depth: s[2], diffuseColor: b.col, hideDist: R.hideDist };
+      var id = createMesh("Box", o, pos, { type: "btn", t: T.i, own: p.pid, act: b.id, rect: cardRect(pos, d, b.w, b.h), y: pos[1] + 0.04 });
+      var tag = createMesh("Box", { width: 0.04, height: 0.02, depth: 0.04, diffuseColor: b.col, hideDist: R.hideDist }, tagSpot(T, d, b.u * (1 + k), b.v + (b.v - back) * k), { type: "part", t: T.i });
+      if (id) { own(id); setFor(p.pid, id, "interactable", true); setFor(p.pid, id, "interactionPrompt", b.txt); }
+      if (tag) own(tag);
+      return { id: id, tag: tag, o: o, key: "" };
+    });
+  }
+  list.forEach(function (b, i) {
+    var q = v.btns[i], key = b.txt + b.on;
+    if (q.key === key) return;
+    q.key = key;
+    var o = {};
+    for (var f in q.o) o[f] = q.o[f];
+    o.diffuseColor = b.col;
+    o.emissiveColor = b.col.map(function (c) { return Math.round(c * (R.glow || 0)); });
+    if (q.id) try { api.updateMeshEntity(q.id, "Box", o); } catch (e) {}
+    if (q.tag) setAll(q.tag, R.labelSetting, labelObj([S(b.txt, b.on ? "#ffffff" : "#c3ccd3", true, b.px + "px")], "rgb(" + b.col.map(function (c) { return Math.round(c * 0.62); }).join() + ")"));
+  });
+  // 色を選ぶあいだは、下にある山札の名札を本人にだけ隠す
+  var C = T.view.centers[d + ""] || T.view.centers[d + "*"], hide = M.phase === "color" && list.length && C ? C.deckTag : null;
+  if ((v.hidTag || null) !== hide) {
+    var old = v.hidTag;
+    v.hidTag = hide;
+    if (old && MESH[old]) { delete VISBASE[old]; setFor(p.pid, old, "canSee", !seatHides(p.pid, T.i) && baseSee(old, p.pid)); }
+    if (hide) { VISBASE[hide] = { hf: p.pid }; setFor(p.pid, hide, "canSee", false); }
+  }
+}
+
 function renderHands(T, M) {
   var R = CFG.render;
   // ババ抜き: 引く人（人間）には、相手の手札を裏向きで1枚ずつ表示して選ばせる
@@ -4383,6 +4449,7 @@ function renderHands(T, M) {
   var humans = M.players.filter(function (p) {
     return p.pid && !p.out && p.hand.length;
   });
+  fixed += M.key === "uno" ? 8 + 2 * humans.length : M.key === "doubt" ? 4 + 2 * humans.length : om ? 0 : 4; // 卓の上のボタンの分
   var share = humans.length ? Math.floor(Math.max(0, budget - fixed) / humans.length) : 0;
 
   for (var pi = 0; pi < M.players.length; pi++) {
@@ -4463,7 +4530,7 @@ function renderHands(T, M) {
         if (!who) setFor(g.inter, g.body, "interactable", false);
         if (who) {
           setFor(who, g.body, "interactable", true);
-          setFor(who, g.body, "interactionPrompt", om ? "つき出す / 戻す" : M.H.ui === "single" ? "カードを選ぶ" : "カードを選択");
+          setFor(who, g.body, "interactionPrompt", om ? "つき出す / 戻す" : M.H.ui === "single" ? "カードを出す" : "カードを選択");
         }
         g.inter = who;
       }
@@ -4473,6 +4540,7 @@ function renderHands(T, M) {
       delete v.faces[id];
     }
 
+    drawButtons(T, M, pi, v, pr, n);
     // --- カーソル（本人にだけ見える金色の目印） ---
     var showCur = pr && n && (M.H.ui !== "pick" || pi === pushTi);
     if (showCur) {
@@ -4931,6 +4999,11 @@ function onAlt(pid, x, y, z, block, eId) {
       if (T.match && p.t === T.i) doAction(pid, { type: "draw" });
       return;
     }
+    if (info.type === "btn") { // 卓の上の 3D ボタン
+      if (info.own !== pid || p.t !== T.i || !T.match) return;
+      if (info.act === "play" && !p.sel.length) return msg(pid, "先に出すカードをクリックして選んでください。", CFG.colors.warn);
+      return onButton(pid, info.act);
+    }
     if (info.type === "card") {
       var M = T.match;
       if (!M) return;
@@ -4954,16 +5027,13 @@ function onAlt(pid, x, y, z, block, eId) {
       }
       if (owner.pid !== pid) return;
       if (M.H.ui === "single") {
-        var key = owner.hand[info.k] ? String(owner.hand[info.k].id) : "";
-        if (p.cursor === info.k && p.lastAltKey === key && t - p.lastAltAt < 3000) {
-          p.lastAltKey = "";
-          return primaryAction(p);
-        }
+        // UNO: 自分の番なら、クリックしたカードをそのまま出す（ダブルクリックで 2 枚続けて出ないように少し間を空ける）
         p.cursor = info.k;
-        p.lastAltKey = key;
-        p.lastAltAt = t;
         p.ver++;
         markDirty(T);
+        if (M.turn !== oi || M.over || t - p.lastAltAt < 600) return;
+        p.lastAltAt = t;
+        primaryAction(p);
         return;
       }
       p.cursor = info.k;
@@ -4985,7 +5055,7 @@ var HELP = [
   "!sit [卓番号] 着席  !leave 離席  !vote 1-4 投票  !tables 卓一覧  !stats 戦績",
   "!play 1 3 5（手札の番号）  !pass  !draw  !doubt  !uno  !color r|b|y|g  !pick 番号",
   "ボードゲーム卓（オセロ / 将棋）: !bg でヘルプ   モノポリー: !mono でヘルプ",
-  "B 投票 / 矢印 移動 / 上 選択 / Z 出す / X パス・引く / C ダウト / V UNO。自分のカードを右クリックでも選べます。",
+  "B 投票 / 矢印 移動 / 上 選択 / Z 出す / X パス・引く / C ダウト / V UNO。カード・色・ボタンは直接クリックできます。",
 ];
 function handleCommand(pid, text) {
   var parts = String(text).trim().replace(/^[!\/]/, "").split(/\s+/);
@@ -5209,6 +5279,8 @@ function aimCard(pid, b) {
     (v.backs || []).forEach(function (q) { if (q && q.inter === pid && !M.d.sc) add(q.body, cardRect(q.base || q.pos, d, R.cardW * q.k, R.cardH * q.k), (q.base || q.pos)[1] + R.cardT / 2, (q.base || q.pos)[1]); });
   }
   d = snapDir(T.seats[p.s].dir);
+  var mine = T.view.seatv[p.s];
+  if (mine) (mine.btns || []).forEach(function (q) { var m = q.id && MESH[q.id]; if (m) add(q.id, m.rect, m.y, 1000); });
   for (var k in T.view.centers) if (M.key === "uno" && T.view.centers[k].deck && k.replace("*", "") === d + "") add(T.view.centers[k].deck, cardRect(deckPos(T, d), d, DECK.w, R.cardH * 1.25), T.c[1] + 0.02, 0);
   return best;
 }
@@ -5238,10 +5310,10 @@ function hoverCard(pid) {
 function clickCard(pid, x, y, z, block, eId) {
   var h = aimCard(pid, x == null ? null : [x, y, z]), info = eId != null ? MESH[eId] : null, id = eId;
   if (h) {
-    var own = info && (info.type === "card" || info.type === "deck"), q = null;
+    var own = info && (info.type === "card" || info.type === "deck" || info.type === "btn"), q = null;
     if (own) try { q = api.getPosition(eId); } catch (e) {}
     var P = q && AIM.point(pid, h.y, x == null ? null : [x, y, z]);
-    id = AIM.choose(h.id, own ? eId : null, P, q && cardRect(q, snapDir(TABLES[PL[pid].t].seats[PL[pid].s].dir), CFG.render.cardW * (info.k0 || 1.25), CFG.render.cardH * (info.k0 || 1.25)), 0.3);
+    id = AIM.choose(h.id, own ? eId : null, P, q && info.rect || q && cardRect(q, snapDir(TABLES[PL[pid].t].seats[PL[pid].s].dir), CFG.render.cardW * (info.k0 || 1.25), CFG.render.cardH * (info.k0 || 1.25)), 0.3);
   }
   onAlt(pid, x, y, z, block, id);
 }

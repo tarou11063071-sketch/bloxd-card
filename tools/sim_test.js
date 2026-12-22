@@ -165,10 +165,13 @@ function lookCards(S, T, M, p) {
   for (const l of L) {
     if (own[l.id] || S.ctx.MESH[l.id] === undefined || S.ctx.MESH[l.id].t !== T.i) continue;
     if (hand.some((h) => over(l, h) > 3)) throw new Error("label over the hand (" + faces.length + "): " + l.txt);
-    if (!stage && mid.some((h) => over(l, h) > 3)) throw new Error("label over the centre card: " + l.txt);
-    if (l.id !== c.deckTag && deck.some((h) => over(l, h) > 6)) throw new Error("label over the deck: " + l.txt);
+    if (!stage && M.phase !== "color" && mid.some((h) => over(l, h) > 3)) throw new Error("label over the centre card: " + l.txt);
+    if (l.id !== c.deckTag && M.phase !== "color" && deck.some((h) => over(l, h) > 6)) throw new Error("label over the deck: " + l.txt);
     for (const q of L) if (q !== l && !own[q.id] && over(l, q) > 3) throw new Error("labels overlap: " + l.txt + " / " + q.txt);
   }
+  // 3D ボタンは、手札・ほかの名札に重ならない（色選びのボタンは中央のカードの上に出す）
+  const bt = (v.btns || []).map((b) => boxOnScreen(S, C, b.id)), tags = (v.btns || []).map((b) => b.tag);
+  bt.forEach((b, i) => { if (hand.some((h) => over(b, h) > 3)) throw new Error("button over the hand"); if (M.phase !== "color" && mid.some((h) => over(b, h) > 3)) throw new Error("button over the centre card"); const t = L.find((l) => l.id === tags[i]); if (!t) throw new Error("button without a label"); if (over(t, b) < 8 || Math.abs((t.x0 + t.x1 - b.x0 - b.x1) / 2) > 8 || Math.abs((t.y0 + t.y1 - b.y0 - b.y1) / 2) > 10) throw new Error("button label is off: " + t.txt); for (const l of L) if (tags.indexOf(l.id) < 0 && !own[l.id] && over(l, b) > 3) throw new Error("label over a button: " + l.txt); });
   if (hand.some((h) => mid.some((q) => over(h, q) > 0))) throw new Error("hand over the centre card");
 }
 // オセロ・将棋: 字は暗い駒の上の明るい字。盤のマスは全部、画面の中（体力バーより上）に入る
@@ -323,7 +326,7 @@ function CFGsec(S, k) { return S.ctx.CFG.timing[k]; }
 
 const games = ["daifugo", "oldmaid", "uno", "doubt"];
 const N = Number(process.argv[3] || 100);
-// ONLY=uno,om,look,brain,aim,othello,shogi,estate,draw,turns_board,turns_mono,turns_uno（ほかのカードも同じ形）のように、一部だけを動かせる（分けて同時に走らせる用）
+// ONLY=uno,om,look,click,brain,aim,othello,shogi,estate,draw,turns_board,turns_mono,turns_uno（ほかのカードも同じ形）のように、一部だけを動かせる（分けて同時に走らせる用）
 const ONLY = (process.env.ONLY || "").split(",").filter(Boolean), want = (k) => !ONLY.length || ONLY.indexOf(k) >= 0;
 for (const g of games.filter(want)) {
   let total = 0, maxT = 0;
@@ -1031,7 +1034,7 @@ function turnsCards(key, iter) {
     const mine = t === pi && !M.hold, b = snap(), a = pick(acts);
     // カードを直接クリックする操作も混ぜる
     if (Math.random() < 0.4) {
-      const ids = Object.keys(S.ctx.MESH).filter((id) => ["card", "deck"].indexOf(S.ctx.MESH[id].type) >= 0 && S.meshes.has(id));
+      const ids = Object.keys(S.ctx.MESH).filter((id) => ["card", "deck", "btn"].indexOf(S.ctx.MESH[id].type) >= 0 && S.ctx.MESH[id].act !== "doubt" && S.meshes.has(id));
       if (ids.length) S.ctx.onPlayerClick(pid, false, null, null, null, "", pick(ids));
     } else S.ctx.onPlayerPressedButton(pid, a);
     if (!mine) { off++; if (snap() !== b) throw new Error(key + " acted off turn with " + a); }
@@ -1139,6 +1142,19 @@ function runLook() {
       let id = 90000; M.players.forEach((p) => { if (p.pid || !extra) return; const add = p.hand.slice(0, 1); while (add[0] && p.hand.length < 10 + extra) p.hand.push(Object.assign({}, add[0], { id: id++ })); });
       S.ctx.renderTable(T);
       if (M.key === "oldmaid" && (T.view.stage || []).length) continue;
+      // 自分の番（ボタンが全部出ているとき）と、色を選ぶとき
+      const mi = M.players.indexOf(me), see = () => { S.ctx.renderTable(T); lookCards(S, T, M, me); n++; };
+      if (key !== "oldmaid") {
+        const keep = [M.turn, M.phase, me.hand.slice()];
+        try {
+          M.turn = mi; M.hold = false;
+          if (key === "daifugo") M.d.field = M.d.field || { n: 1, str: 1, cards: [M.players[(mi + 1) % M.players.length].hand[0]] };
+          if (key === "uno") { me.hand.length = 2; M.phase = "drawn"; see(); M.phase = "color"; see(); me.hand = keep[2].slice(); see(); while (me.hand.length < 14) me.hand.push(Object.assign({}, me.hand[0], { id: id++ })); see(); }
+          else see();
+          if (key === "doubt") { M.turn = (mi + 1) % M.players.length; M.phase = "doubt"; M.d.last = { pi: M.turn, rank: 3, cards: M.players[M.turn].hand.slice(0, 2) }; see(); M.d.last = null; }
+        } catch (e) { bad[key + " buttons, seat " + seat + " of " + M.players.length + ": " + e.message] = 1; }
+        [M.turn, M.phase, me.hand] = keep; S.ctx.renderTable(T);
+      }
       try { lookCards(S, T, M, me); n++; } catch (e) { const m = key + " seat " + seat + " of " + M.players.length + ": " + e.message; bad[m] = 1; }
     }
   }
@@ -1146,4 +1162,62 @@ function runLook() {
   console.log("look OK (" + n + " views)");
 }
 if (want("look")) runLook();
+// マウスだけで遊べる: UNO はカード 1 クリックで出る・4 色をクリックで選べる / 大富豪・ダウトは選んで「出す」
+function runClick() {
+  let n = 0;
+  const start = (key, seat) => {
+    const S = makeCtx(); S.adv(3500);
+    const T = S.ctx.TABLES[0]; S.join("p0", "Human0", [0.5, 5, 4]); S.join("p1", "Human1", [0.5, 5, 5]);
+    S.ctx.sit("p0", 0, seat); S.ctx.sit("p1", 0, (seat + 2) % 6); S.adv(300); S.ctx.startMatch(T, key);
+    let g = 0; while (T.state !== "play" && g++ < 60) S.adv(100);
+    const M = T.match, me = M.players.find((p) => p.pid === "p0"), mi = M.players.indexOf(me);
+    const mine = () => { M.turn = mi; S.ctx.setPhase(M, "turn"); S.ctx.markDirty(T); S.adv(700); };
+    const v = () => T.view.seatv[me.si];
+    const at = (P, how) => { const e = aimAt(S, "p0", P, how); S.adv(250); S.ctx.onPlayerClick("p0", false, null, null, null, "", e); n++; delete S.facing.p0; };
+    const card = (c, how) => { const g = v().faces[c.id]; at([g.goal[0] + 0.1, g.goal[1] + 0.03, g.goal[2] + 0.1], how); };
+    const press = (id, how) => { const b = v().btns.find((q) => S.ctx.MESH[q.id].act === id); if (!b) throw new Error(key + ": no button " + id); const m = S.ctx.MESH[b.id], r = m.rect; at([r[0] + (r[1] - r[0]) * 0.3, m.y, r[2] + (r[3] - r[2]) * 0.7], how); };
+    return { S, T, M, me, mi, mine, v, card, press };
+  };
+  const acts = (G) => G.v().btns.map((b) => G.S.ctx.MESH[b.id].act).join();
+  for (const how of ["eye", "none", "camera"]) for (const seat of [0, 1, 4]) {
+    for (const col of ["R", "B", "Y", "G"]) for (const val of ["W4", "W"]) {
+      const G = start("uno", seat), { S, M, me } = G;
+      const w = M.d.draw.find((c) => c.v === val); M.d.draw.splice(M.d.draw.indexOf(w), 1); M.d.draw.push(me.hand[0]); me.hand[0] = w;
+      G.mine(); G.card(w, how);
+      if (M.phase !== "color" || M.d.disc[M.d.disc.length - 1] !== w) throw new Error("one click did not play the wild (" + how + ")");
+      S.adv(300);
+      if (acts(G) !== "c_R,c_B,c_Y,c_G") throw new Error("no colour buttons: " + acts(G));
+      if (G.v().btns.some((b) => S.vis.get("p1|" + b.id) === true || S.meshes.get(b.id).set.canSee !== false)) throw new Error("colour buttons visible to others");
+      const id = G.v().btns[0].id; S.ctx.onPlayerClick("p1", false, null, null, null, "", id); if (M.phase !== "color") throw new Error("another player chose the colour");
+      G.press("c_" + col, how);
+      if (M.phase === "color" || M.d.color !== col) throw new Error("colour " + col + " -> " + M.d.color + " (" + how + ")");
+      S.adv(300); if (G.v().btns.length) throw new Error("colour buttons left");
+      if (S.errors.length || S.logs.length) throw new Error("click errors " + S.errors.concat(S.logs).slice(0, 3));
+    }
+    { // 数字のカードも 1 クリック。すぐ次のクリック（ダブルクリック）では 2 枚目が出ない。相手の番には出ない
+      const G = start("uno", seat), { S, M, me } = G, top = M.d.disc[M.d.disc.length - 1];
+      G.mine(); me.hand.forEach((c) => { c.c = top.c; }); M.d.color = top.c; S.ctx.markDirty(G.T); S.adv(300);
+      const n0 = me.hand.length; G.card(me.hand[1], how); if (me.hand.length !== n0 - 1) throw new Error("one click did not play");
+      M.turn = G.mi; M.phase = "turn"; G.card(me.hand[1], how); if (me.hand.length !== n0 - 1) throw new Error("double click played two cards");
+      S.adv(700); M.turn = (G.mi + 1) % M.players.length; M.botAt = 1e15; const c1 = me.hand[1]; G.card(c1, how); if (me.hand.indexOf(c1) < 0) throw new Error("played off turn");
+    }
+    {
+      const G = start("daifugo", seat), { M, me } = G; M.d.field = null; G.mine();
+      const c = me.hand[1], n0 = me.hand.length;
+      G.press("play", how); if (me.hand.length !== n0) throw new Error("played without a choice");
+      G.S.adv(300); G.card(c, how); G.S.adv(300); G.press("play", how);
+      if (me.hand.length !== n0 - 1 || me.hand.indexOf(c) >= 0) throw new Error("play button failed");
+      M.d.field = M.d.field || { n: 1, str: 1, cards: [c] }; G.mine(); G.press("pass", how); if (M.turn === G.mi) throw new Error("pass button failed");
+    }
+    {
+      const G = start("doubt", seat), { M, me } = G; G.mine(); const n0 = me.hand.length;
+      G.card(me.hand[0], how); G.S.adv(300); G.card(me.hand[1], how); G.S.adv(300); G.press("play", how);
+      if (me.hand.length !== n0 - 2 || M.phase !== "doubt") throw new Error("doubt play failed");
+      const o = (G.mi + 1) % M.players.length; M.d.last = { pi: o, rank: 3, cards: [M.players[o].hand[0]] }; M.d.bots = []; M.d.end = G.S.ctx.Date.now() + 9000; G.S.ctx.markDirty(G.T); G.S.adv(300);
+      G.press("doubt", how); if (M.phase === "doubt" && M.d.last) throw new Error("doubt button failed");
+    }
+  }
+  console.log("click OK (" + n + " clicks)");
+}
+if (want("click")) runClick();
 module.exports = { makeCtx, monoTools };
