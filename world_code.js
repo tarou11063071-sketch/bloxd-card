@@ -192,7 +192,10 @@ var CFG = {
     flatFront: 2.35, // 卓の中心から手札の手前の端までの距離
     flatFar: -0.75, // ババ抜きで引く相手のカードを並べる位置（中心より奥）
     flatLayer: 0.06, // 重ねるときの高さの差（ちらつき防止）
-    stackDist: 1.45,
+    drawMs: 450, // UNO でカードを引いたとき、山札から手札へ動く時間（ミリ秒。0 で演出なし）
+    drawGap: 160, // 2 枚以上引くとき、1 枚ごとにずらす時間（ミリ秒）
+    listV: -0.78, // 全員の枚数の一覧を置く位置（中心より手前がマイナス）
+    stackDist: 1.6,
     markerDist: 2.05, // 席の目印（名前の札）を置く、中心からの距離 // ほかの人の裏向きの束を置く、中心からの距離
     shortHandHud: true, // 右の HUD には手札の一覧を出さず、カーソルと選択中のカードだけ出す（カードは卓の上で見る）
     glow: 0.55, // カードの自己発光の強さ（0〜1）。屋内でカードが暗く見えるのを防ぐ
@@ -533,7 +536,7 @@ function initTables() {
       dirty: true,
       ver: 1,
       lastRender: 0,
-      view: { seatv: [], centers: {} },
+      view: { seatv: [], centers: {}, fly: [] },
       meshN: 0,
       errs: 0,
       owner: null, // ロビーオーナー（最初に座った人）
@@ -2663,6 +2666,7 @@ function unoDraw(M, pi, n) {
     var c = M.d.draw.pop();
     p.hand.push(c);
     got.push(c);
+    (M.fx = M.fx || []).push({ pi: pi, id: c.id, at: now() + Math.min(i, 7) * CFG.render.drawGap }); // 山札から手札へ飛ぶ演出（[9] で描く）
   }
   delete M.d.declared[pi];
   delete M.d.due[pi];
@@ -3314,12 +3318,12 @@ function renderSeats(T) {
     var isTurn = M && !M.over && pi >= 0 && M.turn === pi;
     var block = !name ? R.seatBlocks.empty : pl && pl.out ? R.seatBlocks.out : isTurn ? R.seatBlocks.turn : (pl && pl.bot) || (!pl && seat.bot) ? R.seatBlocks.bot : R.seatBlocks.human;
     var txt;
-    if (!name) txt = M ? null : [S((si + 1) + "番席 - 空き", "#555555", true)]; // 試合中の空席はラベルを出さない
+    if (pl && !pl.out) txt = null; // 試合中は、裏向きの束の上に名前と枚数を出す
+    else if (!name) txt = M ? null : [S((si + 1) + "番席 - 空き", "#555555", true)]; // 試合中の空席はラベルを出さない
     else {
       txt = [S(si + 1 + " ", "#777777", true), S(name, "#111111", true)];
       if (pl) {
-        if (pl.out) txt.push(S("  " + pl.place + "位", "#2e7d32", true));
-        else txt.push(S("  [" + pl.hand.length + "]", "#1d2b5c", true));
+        txt.push(S("  " + pl.place + "位", "#2e7d32", true));
       } else if (T.state === "vote" && T.votes[seat.pid]) txt.push(S("  投票済", "#2e7d32", true));
       if (isTurn) txt.unshift(S("> ", "#c62828", true));
     }
@@ -3585,6 +3589,67 @@ function moveCard(g, pos) {
     } catch (e) {}
   }
 }
+/* ---- 引いたカードの演出: 山札 → 手札。本人には表向きのカードが、ほかの人には裏向きのカードが飛ぶ ---- */
+function deckPos(T, d) { return vadd([T.c[0], T.c[1], T.c[2]], flatAxes(d), 0.18, 0.42, 0); }
+function flyAt(a, from, to) {
+  var k = clamp((now() - a.t0) / Math.max(1, CFG.render.drawMs), 0, 1),
+    e = 1 - (1 - k) * (1 - k); // 最後をゆっくり
+  return [from[0] + (to[0] - from[0]) * e, from[1] + (to[1] - from[1]) * e + Math.sin(k * Math.PI) * 0.35, from[2] + (to[2] - from[2]) * e];
+}
+function animTable(T) {
+  var V = T.view;
+  for (var i = V.fly.length - 1; i >= 0; i--) {
+    var f = V.fly[i],
+      p = flyAt(f, f.from, f.to);
+    if (now() >= f.t0 + CFG.render.drawMs) {
+      killMesh(f.id);
+      V.fly.splice(i, 1);
+    } else if (now() >= f.t0)
+      try {
+        api.setPosition(f.id, p[0], p[1], p[2]);
+      } catch (e) {}
+  }
+  for (var s = 0; s < V.seatv.length; s++) {
+    var v = V.seatv[s];
+    if (v && v.moving) {
+      v.moving = false;
+      for (var id in v.faces) {
+        var g = v.faces[id];
+        if (!g.anim) continue;
+        moveCard(g, flyAt(g.anim, g.anim.from, g.goal));
+        if (now() >= g.anim.t0 + CFG.render.drawMs) {
+          g.anim = null;
+          moveCard(g, g.goal);
+        } else v.moving = true;
+      }
+    }
+  }
+}
+// ほかの人から見える裏向きのカードを飛ばす（見る人の向きごとに山札の位置が違うので、向きごとに 1 枚）
+function renderFx(T, M) {
+  var R = CFG.render,
+    fx = M.fx || [];
+  M.fx = [];
+  if (!R.drawMs) return;
+  fx.forEach(function (f) {
+    var p = M.players[f.pi],
+      seat = p && T.seats[p.si];
+    if (!seat) return;
+    if (p.pid) sound(p.pid, "uiClick", 0.4, 1.5);
+    centerDirs(T, M).forEach(function (d, i) {
+      if (T.view.fly.length >= 12) return;
+      var from = deckPos(T, d),
+        bs = axisSize(flatAxes(d), R.cardW, R.cardH, 0.03);
+      var id = createMesh("Box", { width: bs[0], height: bs[1], depth: bs[2], diffuseColor: M.key === "uno" ? R.backUno : R.backTrump, hideDist: R.hideDist }, from, { type: "part", t: T.i, cd: d + "", c0: !i });
+      if (!id) return;
+      if (p.pid) {
+        VISBASE[id] = { hs: [p.pid] };
+        setFor(p.pid, id, "canSee", false);
+      }
+      T.view.fly.push({ id: id, from: from, to: [T.c[0] + seat.dir[0] * R.stackDist, T.c[1] + 0.12, T.c[2] + seat.dir[1] * R.stackDist], t0: f.at });
+    });
+  });
+}
 function killCard(g) {
   if (!g) return;
   for (var i = 0; i < g.parts.length; i++) killMesh(g.parts[i].id);
@@ -3609,6 +3674,8 @@ function clearTableView(T) {
   for (var si = 0; si < T.view.seatv.length; si++) killSeatHand(T, si);
   T.view.seatv = [];
   for (var k in T.view.centers) killCenter(T, k);
+  T.view.fly.forEach(function (f) { killMesh(f.id); });
+  T.view.fly = [];
 }
 
 function snapDir(d) {
@@ -3663,8 +3730,35 @@ function killCenter(T, k) {
   killCard(C.card);
   killMesh(C.pile);
   killMesh(C.tag);
+  killMesh(C.list);
   killMesh(C.deck);
   delete T.view.centers[k];
+}
+// 幅 w（ブロック）に収まるいちばん大きい文字にする（名札は 1 行だけ。文字 1px = 約 0.0105 ブロック）
+function fitToks(toks, w, max) {
+  var n = 0;
+  toks.forEach(function (t) {
+    for (var i = 0; i < t.str.length; i++) n += t.str[i] === " " ? 0.3 : t.str.charCodeAt(i) < 256 ? 0.62 : 1;
+  });
+  var px = Math.round(clamp((w - 0.3) / (Math.max(1, n) * 0.0105), 14, max)) + "px";
+  toks.forEach(function (t) { t.style.fontSize = px; });
+  return toks;
+}
+function tagName(name) { return name.slice(0, /^[\x00-\xff]*$/.test(name) ? 9 : 6); }
+function pl2key(p, turn) { return p.name + "|" + p.hand.length + "|" + turn; }
+function countTok(pl) {
+  var n = pl.hand.length;
+  return pl.out ? S(pl.place + "位", "#9ccc65", true) : S(n + "枚", n <= 1 ? "#ff5252" : n <= 3 ? "#ffb74d" : "#ffffff", true);
+}
+// 全員の残り枚数の一覧（順番どおり。手番の人は金色）
+function countList(M) {
+  var out = [];
+  M.players.forEach(function (pl, i) {
+    var turn = i === M.turn && !M.over;
+    if (i) out.push(S("   ", "#ffffff"));
+    out.push(S((turn ? "> " : "") + tagName(pl.name) + " ", turn ? "#ffd24a" : "#b0bec5", true), countTok(pl));
+  });
+  return fitToks(out, 8.2, 20);
 }
 // 試合中の人間の席の向き（重複なし）
 function centerDirs(T, M) {
@@ -3686,7 +3780,7 @@ function renderCenter(T, M) {
 }
 function renderCenterFor(T, M, key, cdir) {
   var R = CFG.render;
-  var C = T.view.centers[key] || (T.view.centers[key] = { card: null, key: "", pile: null, tag: null, labelKey: "", deck: null, deckKey: "" });
+  var C = T.view.centers[key] || (T.view.centers[key] = { card: null, key: "", pile: null, tag: null, list: null, listKey: "", labelKey: "", deck: null, deckKey: "" });
   var info = M.H.center(M);
   var mi = function (type) { return { type: type, t: T.i, cd: cdir + "", c0: key.indexOf("*") >= 0 }; };
   var cax = flatAxes(cdir);
@@ -3698,7 +3792,7 @@ function renderCenterFor(T, M, key, cdir) {
     C.key = ck;
     if (info.card)
       C.card = scaledRender(R.centerScale || 1, function () {
-        return buildCard(T, info.card, vadd(base, cax, R.cardT / 2 + 0.005, -0.25, 0), cax, { face: true, suits: true, info: mi("pile") });
+        return buildCard(T, info.card, vadd(base, cax, R.cardT / 2 + 0.005, info.deck ? -0.42 : -0.25, 0), cax, { face: true, suits: true, info: mi("pile") });
       });
   }
   // カードがないとき（ダウトの山・ババ抜きの捨て札）は箱で表示
@@ -3718,6 +3812,16 @@ function renderCenterFor(T, M, key, cdir) {
     C.tag = null;
     C.labelKey = "";
   }
+  if (!C.list) {
+    C.list = createMesh("Box", { width: 0.04, height: 0.02, depth: 0.04, diffuseColor: [20, 28, 34], hideDist: R.hideDist }, vadd(base, cax, 0.02, 0, R.listV), mi("part"));
+    C.listKey = "";
+  }
+  var list = countList(M),
+    listKey = JSON.stringify(list);
+  if (C.list && listKey !== C.listKey) {
+    C.listKey = listKey;
+    setAll(C.list, R.labelSetting, labelObj(list, "#141c22"));
+  }
   var target = info.card ? C.tag : C.pile;
   var lk = target + JSON.stringify(label) + info.bg;
   if (target && lk !== C.labelKey) {
@@ -3726,7 +3830,7 @@ function renderCenterFor(T, M, key, cdir) {
   }
   if (info.deck) {
     if (!C.deck) {
-      C.deck = createMesh("Box", { width: R.cardW, height: 0.14, depth: R.cardW, diffuseColor: R.backUno, hideDist: R.hideDist }, vadd(base, cax, 0.07, 0.62, 0), mi("deck")); // 山札は場のカードの右横
+      C.deck = createMesh("Box", { width: R.cardW, height: 0.14, depth: R.cardW, diffuseColor: R.backUno, hideDist: R.hideDist }, vadd(base, cax, 0.07, 0.42, 0), mi("deck")); // 山札は場のカードの右横
       if (C.deck) {
         setAll(C.deck, "interactable", true);
         setAll(C.deck, "interactionPrompt", "山札から引く");
@@ -3735,7 +3839,7 @@ function renderCenterFor(T, M, key, cdir) {
     }
     if (C.deck && C.deckKey !== info.deck) {
       C.deckKey = info.deck;
-      setAll(C.deck, R.labelSetting, labelObj([S(info.deck, "#ffffff", true)], "#222222"));
+      setAll(C.deck, R.labelSetting, labelObj(fitToks([S(info.deck, "#ffffff", true)], 1, 20), "#222222"));
     }
   } else if (C.deck) {
     killMesh(C.deck);
@@ -3766,7 +3870,7 @@ function renderHands(T, M) {
   var fair = Math.floor((R.lobbyMeshCap - markers) / Math.max(1, active)) + T.seats.length;
   var others = MESH_COUNT - (T.meshN || 0) + BG.meshCount() + MONO.meshCount(); // ボードゲーム・不動産王の分も差し引く
   var budget = Math.min(R.maxMeshesPerTable, fair, R.lobbyMeshCap - others);
-  var fixed = T.seats.length + 1 + centerDirs(T, M).length * (M.H.center(M).card ? 13 : 2);
+  var fixed = T.seats.length + 1 + centerDirs(T, M).length * (M.H.center(M).card ? 14 : 3);
   M.players.forEach(function (p, pi) {
     if (!p.out && p.hand.length) fixed += pi === omTi ? p.hand.length + 2 : 1;
   });
@@ -3818,18 +3922,25 @@ function renderHands(T, M) {
       var pos = fp.flat ? vadd(fp.pos, fp.ax, sel ? 0.07 : 0, 0, sel ? R.liftSelected * 1.6 : 0) : [fp.pos[0], fp.pos[1] + (sel ? R.liftSelected : 0), fp.pos[2]];
       var mode = plan[card.id];
       var g = v.faces[card.id];
+      var an = g ? g.anim : null;
+      if (!g && R.drawMs && R.handFlat) (M.fx || []).forEach(function (f) {
+        if (f.pi === pi && f.id === card.id) an = { from: deckPos(T, fp.d), t0: f.at };
+      });
       if (g && (g.mode !== mode || g.d + "" !== fp.d + "")) {
         killCard(g);
         g = null;
       }
       if (!g) {
-        g = buildCard(T, card, pos, fp.ax, { face: mode > 0, lite: mode === 1, tagFace: true, suits: mode === 3, owner: p.pid, info: { type: "card", t: T.i, s: si, cid: card.id } });
+        g = buildCard(T, card, an ? flyAt(an, an.from, pos) : pos, fp.ax, { face: mode > 0, lite: mode === 1, tagFace: true, suits: mode === 3, owner: p.pid, info: { type: "card", t: T.i, s: si, cid: card.id } });
         g.mode = mode;
         g.d = fp.d;
         g.inter = null;
         g.lbl = "";
+        g.anim = an;
         v.faces[card.id] = g;
-      } else moveCard(g, pos);
+      } else if (!g.anim) moveCard(g, pos);
+      g.goal = pos;
+      if (g.anim) v.moving = true;
       keep[card.id] = true;
       if (!g.body) continue;
       // 文字が描けなかったカードは名札ラベルで表示
@@ -3922,6 +4033,15 @@ function renderHands(T, M) {
           VISBASE[v.stack] = { hs: hideS };
           hideS.forEach(function (q) { setFor(q, v.stack, "canSee", false); });
         }
+        v.stackTag = "";
+      }
+      // 束の上に名前と残り枚数を大きく出す
+      var isT = pi === M.turn && !M.over;
+      var stk = pl2key(p, isT);
+      if (v.stack && v.stackTag !== stk) {
+        v.stackTag = stk;
+        setAll(v.stack, R.labelSetting, labelObj(fitToks([S((isT ? "> " : "") + tagName(p.name) + " ", isT ? "#ffd24a" : "#ffffff", true), countTok(p)], 1.45, 20), isT ? "#5d4300" : "#141c22"));
+        if (p.pid) setFor(p.pid, v.stack, R.labelSetting, null);
       }
     } else if (v.stack) {
       killMesh(v.stack);
@@ -3940,6 +4060,7 @@ function renderTable(T) {
   }
   renderCenter(T, M);
   renderHands(T, M);
+  renderFx(T, M);
 }
 
 /* ----- HUD (RightInfoText / middleTextLower / customButtons) ----- */
@@ -4061,6 +4182,7 @@ function midText(T, p) {
 }
 // どの状態でも G でランキング、B でメニュー（投票中は投票ボタンが B を使う）
 function buttonsFor(p) {
+  if (BG.isSeated(p.pid)) return BG.buttons(p.pid).concat(CFG.rank.enabled ? [btn("rank", "trophy", "KeyG", "ランキング")] : []);
   var b = MONO.isSeated(p.pid) || (p.t < 0 && p.watch < 0 && MONO.near(p.pid)) ? MONO.buttons(p.pid) : buttonsFor0(p);
   var hasB = b.some(function (x) {
     return x.keycode === "KeyB";
@@ -4075,7 +4197,7 @@ function buttonsFor0(p) {
       var W = TABLES[p.watch];
       if ((W.state === "idle" || W.state === "vote") && nearestFreeSeat(W, null) >= 0) return [btn("sit", "user", "KeyZ", W.name + " に座る")];
     }
-    return [];
+    return p.watch < 0 ? BG.buttons(p.pid) : [];
   }
   var T = TABLES[p.t],
     M = T.match;
@@ -4125,7 +4247,7 @@ function updateCamera(p) {
 function updateUi(p) {
   refreshCardVis(p);
   if (!BG.isSeated(p.pid) && !MONO.isSeated(p.pid)) updateCamera(p); // ボードゲーム卓・不動産王ではそちらのカメラを使う
-  var T = p.t >= 0 ? TABLES[p.t] : p.watch >= 0 ? TABLES[p.watch] : null;
+  var T = p.t >= 0 ? TABLES[p.t] : p.watch >= 0 && !BG.isSeated(p.pid) ? TABLES[p.watch] : null;
   if (p.lbUntil && now() >= p.lbUntil) {
     // リーダーボードを閉じたら、元の表示（カード / ボードゲーム）に戻す
     p.lbUntil = 0;
@@ -4250,8 +4372,9 @@ function onButton(pid, id) {
   }
   if (id === "leave") return leaveSeat(pid, false);
   if (id === "vote") return cycleVote(pid);
+  if (id.indexOf("bg_") === 0) return BG.button(pid, id);
   if (id.indexOf("mo_") === 0) return MONO.button(pid, id);
-  if (id === "menu") return MONO.isSeated(pid) ? undefined : openMenu(pid); // 不動産王は盤の上の 3D ボタンで操作する
+  if (id === "menu") return MONO.isSeated(pid) || BG.isSeated(pid) ? undefined : openMenu(pid); // 不動産王は盤の上の 3D ボタンで操作する
   if (id === "rank") return openRanking(pid);
   if (id.indexOf("v_") === 0) return castVote(pid, id.slice(2));
   if (id === "left") return moveCursor(p, -1);
@@ -4466,7 +4589,8 @@ var CFG = {
   meshYOffset: 0.2,
 
   // 着席中の固定カメラ（自分の側の斜め上から盤を見下ろす）
-  camera: { enabled: true, height: 11, back: 5.5, fov: 60, lookYaw: 35, lookPitch: 30, blendMs: 600 },
+  // look: 注視点を手前にずらす量（下の体力バーに枠のボタンが隠れないように）。facing: マウスカーソル（スマホはタップした所）で盤を直接選ぶ
+  camera: { enabled: true, height: 11, back: 5.5, look: 1.7, fov: 60, facing: "cursor", lookYaw: 0, lookPitch: 0, blendMs: 600 },
 
   // オセロの石: 平たい箱を十字に2枚重ねて、上から見ると丸（八角形）に見える形。メッシュが足りない時はブロックで代用
   disc: {
@@ -4480,7 +4604,7 @@ var CFG = {
     senteBody: [236, 200, 130], goteBody: [150, 100, 55],
     senteTag: { bg: "#fff3d6", fg: "#1b1b1b", prom: "#d50000" },
     goteTag:  { bg: "#3e2723", fg: "#ffe0b2", prom: "#ff8a80" },
-    font: "22px", handFont: "16px", glow: 0.35,
+    font: "44px", handFont: "30px", glow: 0.35,
   },
 
   reward: { winHuman: 30, winCpu: 10, draw: 5, lose: 2 }, // コイン報酬（カードと共通のコイン）
@@ -4510,7 +4634,8 @@ var CFG = {
   },
 };
 
-var BTN_LABELS = ["着席 / 退席", "オセロ", "将棋", "CPU対戦", "投了"];
+// 枠に置くボタン（番号は btnPos の位置）。ゲームの選択は盤の上の大きいボタン（menuOf）で行う
+var BTN_LABELS = { 0: "着席 / 退席", 4: "投了" };
 
 // ---------------------------------------------------------------------
 // 2. 共通ユーティリティ（dbAdd / dbGet はカード側 [5] STATS のものを使う）
@@ -4538,7 +4663,7 @@ function randPick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 var MESH_COUNT = 0;
 var MESH_HIT = {};
 // type: "Box" / "BloxdBlock"。tag: 名札 { content, backgroundColor }。T: その卓（見える人を決める）
-function mkMesh(type, opts, tag, prompt, pos, T) {
+function mkMesh(type, opts, tag, prompt, pos, T, noHit) {
   if (MESH_COUNT >= CFG.maxMeshes) return null;
   var id = null;
   try { id = api.attemptCreateMeshEntity(type, opts, ""); } catch (e) { id = null; }
@@ -4547,12 +4672,19 @@ function mkMesh(type, opts, tag, prompt, pos, T) {
   try {
     api.setPosition(id, pos[0], pos[1], pos[2]);
     api.setTargetedPlayerSettingForEveryone(id, "canAttack", false, true);
-    api.setTargetedPlayerSettingForEveryone(id, "interactable", true, true);
+    api.setTargetedPlayerSettingForEveryone(id, "interactable", !noHit, true);
     api.setTargetedPlayerSettingForEveryone(id, "interactionPrompt", prompt || "", true);
     if (tag) api.setTargetedPlayerSettingForEveryone(id, "nameTagInfo", tag, true);
   } catch (e) {}
   if (T) hideNew(id, T);
   return id;
+}
+// 幅 w（ブロック）に収まるいちばん大きい文字の名札（名札は 1 行だけ。文字 1px = 約 0.0105 ブロック）。parts: [[文字, 色], ...]
+function fitTag(parts, bg, w, max) {
+  var n = 0;
+  parts.forEach(function (p) { for (var i = 0; i < p[0].length; i++) { var c = p[0].charCodeAt(i); n += c === 32 ? 0.3 : c < 256 ? 0.62 : 1; } });
+  var px = Math.round(Math.max(14, Math.min(max || 36, (w - 0.3) / (Math.max(1, n) * 0.0105)))) + "px";
+  return { content: parts.map(function (p) { return { str: p[0], style: { color: p[1], fontSize: px, fontWeight: "700" } }; }), backgroundColor: bg };
 }
 function tagObj(text, fg, bg, size) {
   return { content: [{ str: text, style: { color: fg, fontSize: size, fontWeight: "900" } }], backgroundColor: bg };
@@ -5010,10 +5142,11 @@ function buildTable(T) {
   }
   for (var s = 0; s < 2; s++) for (var i = 0; i < 7; i++) { var hp = handPos(T, s, i); setB(T, hp[0], T.oy, hp[1], B.stand); }
   for (s = 0; s < 2; s++) for (i = 0; i < 5; i++) {
+    if (!BTN_LABELS[i]) continue;
     var bp = btnPos(T, s, i);
     setB(T, bp[0], T.oy, bp[1], B["btn" + i]);
     if (CFG.buttonLabels) {
-      var id = mkMesh("BloxdBlock", { blockName: B["btn" + i], size: 0.3 }, tagObj(BTN_LABELS[i], "#ffffff", "#263238", "13px"),
+      var id = mkMesh("BloxdBlock", { blockName: B["btn" + i], size: 0.3 }, fitTag([[BTN_LABELS[i], "#ffffff"]], "#263238", 1.9),
         BTN_LABELS[i] + "（" + (s === 0 ? "先手席" : "後手席") + "）", [bp[0] + 0.5, T.oy + 1 + CFG.meshYOffset, bp[1] + 0.5], T);
       if (id !== null) { MESH_HIT[id] = { T: T, hit: { t: "btn", s: s, i: i } }; T.labels.push(id); }
     }
@@ -5082,14 +5215,118 @@ function render(T) {
   G.draw(T, D);
 }
 
+// ---- 盤の上の大きいボタン（対局していないとき）----
+// 座っていない: 「ここに座って遊ぶ」 / 1 人: ゲームと相手を選ぶ / 相手待ち: すぐ始める・やめる / 2 人: ゲームを選ぶ
+//   u: 左から, v: 手前からのマス（両端を含む）
+var GREEN = [46, 125, 50], ORANGE = [214, 106, 20], BLUE = [38, 98, 190], GRAY = [105, 112, 120];
+function menuOf(T) {
+  var n = humans(T), G = gameOf(T);
+  if (T.phase === "play" || T.phase === "over") return null;
+  if (!n) return { title: "オセロ / 将棋", items: [{ a: "sit", label: "ここに座って遊ぶ", col: BLUE, u: [1, 7], v: [3, 5] }] };
+  if (T.phase === "wait") return {
+    title: G.name + "  相手を待っています", sub: "あと " + Math.max(0, Math.ceil((T.waitUntil - now()) / 1000)) + " 秒で CPU と始まります",
+    items: [{ a: "cpu", label: "今すぐ CPU と始める", col: GREEN, u: [1, 7], v: [3, 4] }, { a: "cancel", label: "やめて選び直す", col: GRAY, u: [1, 7], v: [1, 1] }],
+  };
+  if (n === 2) return { title: "2 人そろいました", sub: "遊ぶゲームをクリック（選ぶ人: " + pname(T.host) + "）", items: [
+    { a: "othello", label: "オセロを始める", col: GREEN, u: [0, 3], v: [2, 4] }, { a: "shogi", label: "将棋を始める", col: ORANGE, u: [5, 8], v: [2, 4] }] };
+  return { title: "遊びたい対戦をクリック", items: [
+    { a: "othello_cpu", label: "オセロ CPU と対戦", col: GREEN, u: [0, 3], v: [4, 5] }, { a: "shogi_cpu", label: "将棋 CPU と対戦", col: ORANGE, u: [5, 8], v: [4, 5] },
+    { a: "othello", label: "オセロ 友だちと対戦", col: GREEN, u: [0, 3], v: [1, 2] }, { a: "shogi", label: "将棋 友だちと対戦", col: ORANGE, u: [5, 8], v: [1, 2] }] };
+}
+function killMenu(T) { if (T.menu) T.menu.ids.forEach(delMesh); T.menu = null; }
+function drawMenu(T) {
+  var m = menuOf(T), flip = !(T.seats[0] && !T.seats[0].cpu) && !!T.seats[1]; // 奥の席の人だけなら、その人から見た向きに並べる
+  var sig = m ? JSON.stringify([m.items, flip, m.title]) : "";
+  if ((T.menu ? T.menu.sig : "") !== sig) {
+    killMenu(T);
+    if (!m) return;
+    var M = T.menu = { sig: sig, ids: [], zones: [], sub: null, subText: "" };
+    var pos = function (u, v) { return [T.ox + (flip ? 8 - u : u) + 0.5, T.oz + (flip ? 8 - v : v) + 0.5]; };
+    var line = function (v, tag) {
+      var p = pos(4, v), id = mkMesh("Box", boxOpts([0.04, 0.02, 0.04], [30, 40, 46]), tag, "", [p[0], T.oy + 1.02, p[1]], T, true);
+      if (id !== null) { MESH_HIT[id] = { T: T, hit: { t: "none" } }; M.ids.push(id); }
+      return id;
+    };
+    line(7.4, fitTag([[m.title, "#ffd54f"]], "#1b2a31", 9, 56));
+    if (m.sub) M.sub = line(6.3, null);
+    m.items.forEach(function (it) {
+      var a = pos(it.u[0], it.v[0]), b = pos(it.u[1], it.v[1]), w = Math.abs(a[0] - b[0]) + 1, d = Math.abs(a[1] - b[1]) + 1;
+      M.zones.push({ a: it.a, x0: Math.min(a[0], b[0]) - 0.5 - T.ox, x1: Math.max(a[0], b[0]) - 0.5 - T.ox, z0: Math.min(a[1], b[1]) - 0.5 - T.oz, z1: Math.max(a[1], b[1]) - 0.5 - T.oz });
+      var id = mkMesh("Box", boxOpts([w - 0.12, 0.3, d - 0.12], it.col), fitTag([[it.label, "#ffffff"]], "#10181c", w - 0.2, 52), it.label, [(a[0] + b[0]) / 2, meshY(T.oy + 1, 0.3), (a[1] + b[1]) / 2], T);
+      if (id !== null) { MESH_HIT[id] = { T: T, hit: { t: "menu", a: it.a } }; M.ids.push(id); }
+    });
+  }
+  if (m && T.menu.sub !== null && T.menu.subText !== m.sub) {
+    T.menu.subText = m.sub;
+    try { api.setTargetedPlayerSettingForEveryone(T.menu.sub, "nameTagInfo", fitTag([[m.sub, "#ffffff"]], "#1b2a31", 9, 34), true); } catch (e) {}
+  }
+}
+function freeSeat(T) { for (var s = 0; s < 2; s++) if (!T.seats[s] || T.seats[s].cpu) return s; return -1; }
+function menuAct(pid, T, a) {
+  var s = seatIndex(T, pid);
+  if (s < 0) {
+    var f = freeSeat(T);
+    if (f < 0) msg(pid, "この卓は 2 人とも座っています"); else sit(pid, T, f);
+    return;
+  }
+  if (a === "cancel") { if (T.phase === "wait") { T.phase = "idle"; T.gameId = null; } }
+  else if (a === "cpu") cpuStart(pid);
+  else if (a === "othello_cpu" || a === "shogi_cpu") { T.gameId = a.slice(0, -4); cpuStart(pid); }
+  else if (a === "othello" || a === "shogi") chooseGame(pid, a);
+}
+// 画面下の案内（座っている人だけ）。今すること 1 つだけを出す
+function guideText(T, s) {
+  var G = gameOf(T);
+  if (T.phase === "wait") return "友だちに空いている席へ座ってもらうと始まります";
+  if (T.phase === "over") return "対局終了。まもなく次のゲームを選べます";
+  if (T.phase !== "play") return humans(T) === 2 && T.host !== T.seats[s].pid ? pname(T.host) + " がゲームを選んでいます" : "盤の上のボタンをクリック（数字キーでも選べます）";
+  if (G.turn(T.st) !== s) return "相手が考えています";
+  if (T.pending) return "成るか、成らないかを選んでください";
+  if (G.id === "othello") return "あなたの番（" + G.sideNames[s] + "）  色の明るいマスをクリックして石を置く";
+  return "あなたの番（" + G.sideNames[s] + "）  " + (T.sel !== null && T.sel !== undefined ? "黄色のマスをクリックして動かす" : "動かす駒をクリック");
+}
+var MID = {};
+function updateMid() {
+  for (var i = 0; i < TABLES.length; i++) for (var s = 0; s < 2; s++) {
+    var st = TABLES[i].seats[s];
+    if (!st || st.cpu) continue;
+    var t = guideText(TABLES[i], s);
+    if (MID[st.pid] === t) continue;
+    MID[st.pid] = t;
+    try { api.setClientOption(st.pid, "middleTextLower", [{ str: t, style: { color: t.indexOf("あなたの番") === 0 ? "#ffd54f" : "#ffffff", fontWeight: "700" } }]); } catch (e) {}
+  }
+  for (var pid in MID) if (!findSeat(pid)) { delete MID[pid]; try { api.setClientOption(pid, "middleTextLower", ""); } catch (e2) {} }
+}
+// 画面のボタンとキー（[9] の buttonsFor から）
+function keyButtons(pid) {
+  var f = findSeat(pid), mk = function (id, icon, key, d) { return { id: id, icon: icon, keycode: key, description: d }; };
+  if (!f) {
+    var N = nearestTable(pid, 8);
+    return N && N.phase !== "over" && freeSeat(N) >= 0 ? [mk("bg_sit", "user", "KeyZ", "オセロ / 将棋の卓に座る")] : [];
+  }
+  var m = menuOf(f.T), out = m ? m.items.map(function (it, i) { return mk("bg_" + it.a, "play", "Digit" + (i + 1), it.label); }) : [];
+  return out.concat([mk("bg_leave", "door-open", "KeyX", "席を立つ")]);
+}
+function keyPress(pid, id) {
+  var f = findSeat(pid), a = id.slice(3);
+  if (a === "leave") return stand(pid, "退席");
+  if (f) { var m = menuOf(f.T); if (m && m.items.some(function (it) { return it.a === a; })) menuAct(pid, f.T, a); return; }
+  var N = nearestTable(pid, 8);
+  if (a === "sit" && N) menuAct(pid, N, "sit");
+}
+
 function hitAt(T, x, y, z) {
   if (!T.built || (y !== T.oy && y !== T.oy + 1)) return null;
   var N = boardN(T), c = x - T.ox, rr = z - T.oz;
+  if (T.menu && T.phase !== "play") for (var i = 0; i < T.menu.zones.length; i++) {
+    var q = T.menu.zones[i];
+    if (c >= q.x0 && c <= q.x1 && rr >= q.z0 && rr <= q.z1) return { t: "menu", a: q.a };
+  }
   if (c >= 0 && c < N && rr >= 0 && rr < N) return { t: "sq", r: N - 1 - rr, c: c };
   if (x === T.ox + 10 && rr >= 0 && rr < 7) return { t: "hand", s: 0, i: rr };
   if (x === T.ox - 2 && 8 - rr >= 0 && 8 - rr < 7) return { t: "hand", s: 1, i: 8 - rr };
-  if (rr === -1 && c - 2 >= 0 && c - 2 < 5) return { t: "btn", s: 0, i: c - 2 };
-  if (rr === 9 && 6 - c >= 0 && 6 - c < 5) return { t: "btn", s: 1, i: 6 - c };
+  if (rr === -1 && BTN_LABELS[c - 2]) return { t: "btn", s: 0, i: c - 2 };
+  if (rr === 9 && BTN_LABELS[6 - c]) return { t: "btn", s: 1, i: 6 - c };
   return null;
 }
 function rayHit(pid) {
@@ -5175,9 +5412,7 @@ function sit(pid, T, s) {
   sayT(T, pname(pid) + " が" + (s === 0 ? "先手席" : "後手席") + "に着席しました", "#80cbc4");
   if (T.phase === "wait" && humans(T) === 2) { startGame(T); return; }
   if (T.phase === "idle") {
-    msg(pid, T.host === pid
-      ? "あなたがホストです。枠のボタンでゲームを選んでください（緑=オセロ 橙=将棋 青=CPU対戦）。/othello /shogi /cpu でも可"
-      : "ホストのゲーム選択を待っています", "#ffee58");
+    msg(pid, T.host === pid ? "盤の上の大きいボタンで、遊びたい対戦をクリックしてください（数字キーでも選べます）" : "ホストのゲーム選択を待っています", "#ffee58");
   }
 }
 
@@ -5206,14 +5441,14 @@ function stand(pid, reason) {
 
 function chooseGame(pid, gameId) {
   var f = findSeat(pid);
-  if (!f) { msg(pid, "先にボードゲーム卓の着席ボタン（白）を押すか /bgsit で座ってください", "#ff8a80"); return; }
+  if (!f) { msg(pid, "先に盤の上の「ここに座って遊ぶ」をクリックしてください", "#ff8a80"); return; }
   var T = f.T;
   if (T.phase === "play" || T.phase === "over") { msg(pid, "対局中です"); return; }
   if (T.host !== pid && humans(T) === 2) { msg(pid, "ゲームはホスト（" + pname(T.host) + "）が選びます"); return; }
   T.gameId = gameId;
   if (humans(T) === 2) { startGame(T); return; }
   T.phase = "wait"; T.waitUntil = now() + CFG.waitCpuMs;
-  sayT(T, BOARD_GAMES[gameId].name + " を選択。相手を待っています（" + Math.round(CFG.waitCpuMs / 1000) + "秒後にCPU対戦。CPUボタン/青 で今すぐ開始）", "#ffee58");
+  sayT(T, BOARD_GAMES[gameId].name + " を選択。相手を待っています（" + Math.round(CFG.waitCpuMs / 1000) + "秒後にCPU対戦。「今すぐ CPU と始める」ですぐ開始）", "#ffee58");
 }
 function cpuStart(pid) {
   var f = findSeat(pid);
@@ -5245,7 +5480,6 @@ function beginTurn(T) {
   T.turnEnd = now() + CFG.turnTimeMs;
   G.onTurn(T, !seat.cpu);
   if (seat.cpu) T.cpuAt = now() + CFG.cpuDelayMs;
-  else try { api.queueMiddleTextLower(seat.pid, "あなたの番です（" + G.sideNames[s] + "）", 1500); } catch (e) {}
   render(T);
 }
 function commit(T, mv) {
@@ -5286,7 +5520,7 @@ function resetTable(T) {
   fixHost(T);
   paintBase(T);
   render(T);
-  if (T.host !== null) msg(T.host, "[卓" + T.id + "] 次のゲームを選べます（緑=オセロ 橙=将棋 青=CPU対戦）", "#ffee58");
+  if (T.host !== null) msg(T.host, "[卓" + T.id + "] 次のゲームを盤の上のボタンで選べます", "#ffee58");
 }
 
 function askChoice(T, side, r) {
@@ -5304,15 +5538,14 @@ function resolvePending(T, k) {
 
 var lastAct = {};
 function handleHit(pid, T, hit) {
+  if (hit.t === "none") return;
+  if (hit.t === "menu") { if (T.phase !== "play" && T.phase !== "over") menuAct(pid, T, hit.a); return; }
   if (hit.t === "btn") {
     if (hit.i === 0) { var f = findSeat(pid); if (f && f.T === T && f.s === hit.s) stand(pid, "退席ボタン"); else sit(pid, T, hit.s); }
-    else if (hit.i === 1) chooseGame(pid, "othello");
-    else if (hit.i === 2) chooseGame(pid, "shogi");
-    else if (hit.i === 3) cpuStart(pid);
     else if (hit.i === 4) resign(pid);
     return;
   }
-  if (T.phase !== "play") { msg(pid, "対局していません。枠の白ボタンで着席し、ゲームを選んでください"); return; }
+  if (T.phase !== "play") { msg(pid, T.phase === "over" ? "対局は終わりました。少し待つと次を選べます" : seatIndex(T, pid) < 0 ? "盤の上の「ここに座って遊ぶ」をクリックしてください" : "盤の上の大きいボタンで、遊びたい対戦を選んでください"); return; }
   var s = seatIndex(T, pid);
   if (s < 0) { msg(pid, "観戦中です（着席すると対局できます）"); return; }
   var G = gameOf(T);
@@ -5354,10 +5587,10 @@ function buildInfo(T, pid) {
     line = "手番: " + G.sideNames[ts] + "（" + seatName(T, ts) + "）" + (T.seats[ts].cpu ? "" : " 残り " + left + "秒");
   } else if (T.phase === "wait") line = "相手待ち: あと " + Math.max(0, Math.ceil((T.waitUntil - now()) / 1000)) + "秒でCPU対戦";
   else if (T.phase === "over") line = "終局";
-  else line = "待機中（白ボタンで着席）";
+  else line = s >= 0 ? "遊びたい対戦を選んでください" : "席が空いています";
   out.push({ str: line + (s >= 0 ? "  [あなた: " + sideLabel(T, s) + "]" : "  [観戦]") + "\n", style: { color: "#80cbc4" } });
   if (G && T.st) out = out.concat(G.text(T, s));
-  out.push({ str: "マスを 右クリック / E / タップ で操作\n枠のボタン: 白=着席 緑=オセロ 橙=将棋 青=CPU 赤=投了\n/bg でヘルプ", style: { color: "#9e9e9e", fontSize: "11px" } });
+  out.push({ str: (s < 0 ? "Z: 座る" : T.phase === "play" ? "マスをクリックして操作\n赤いボタン: 投了   X: 席を立つ" : "盤の上のボタンをクリック\nX: 席を立つ") + "\n!bg: ヘルプ", style: { color: "#9e9e9e", fontSize: "11px" } });
   return out;
 }
 function hudTable(pid) {
@@ -5422,10 +5655,10 @@ function tableTick(T) {
 // ---------------------------------------------------------------------
 var HELP = [
   "--- ボードゲーム卓（オセロ / 将棋）ヘルプ ---",
-  "着席: 卓の枠にある白ボタンを右クリック / E / タップ（手前の白=先手席、奥の白=後手席）",
-  "ゲーム選択: 緑ボタン=オセロ、橙ボタン=将棋（ホストが選択）。1人なら待ち時間後にCPU対戦",
-  "青ボタン=今すぐCPU対戦、赤ボタン=投了",
-  "対局: 盤のマスを右クリック。遠くからでも視線の先のマスを選べます",
+  "1. 盤に近づいて Z、または盤の上の「ここに座って遊ぶ」をクリック",
+  "2. 盤の上の大きいボタンで「オセロ / 将棋」と「CPU / 友だち」を選ぶ（数字キー 1〜4 でも可）",
+  "3. 友だちと対戦は、もう 1 人が反対側の席に座ると始まる（" + Math.round(CFG.waitCpuMs / 1000) + " 秒来なければ CPU と開始）",
+  "対局: 盤のマスを左クリックか右クリック（スマホはタップ）。赤いボタン=投了、X=席を立つ",
   "将棋: 自分の駒 -> 黄色のマス。持ち駒は駒台を選んでから打つ。成りは承認=成る/拒否=成らない",
   "コマンド: /bgsit [1|2]  /bgstand  /othello  /shogi  /cpu  /resign  /nari  /narazu  /bgstats  /bgreset",
 ];
@@ -5480,11 +5713,15 @@ function setCamera(pid) {
   var cam = {
     mode: "fixed",
     position: [c[0], T.oy + K.height, c[2] + dz * K.back],
-    lookAt: [c[0], T.oy + 1, c[2] + dz * 0.5],
+    lookAt: [c[0], T.oy + 1, c[2] + dz * K.look],
     fov: K.fov, blendInMs: K.blendMs,
   };
   if (K.lookYaw || K.lookPitch) cam.playerLook = { maxYaw: K.lookYaw, maxPitch: K.lookPitch };
-  try { api.setClientOption(pid, "gameCamera", cam); } catch (e) {}
+  if (K.facing) cam.playerFacing = K.facing;
+  try { api.setClientOption(pid, "gameCamera", cam); } catch (e) {
+    delete cam.playerFacing;
+    try { api.setClientOption(pid, "gameCamera", cam); } catch (e2) {}
+  }
 }
 var standCleanup = [];
 function afterStand() {
@@ -5507,6 +5744,8 @@ function tick(ms) {
     if (!T.built) { if (tickAcc >= 1000) buildTable(T); continue; }
     try { tableTick(T); } catch (e) { try { api.log("board table " + T.id + " error: " + e); } catch (e2) {} }
   }
+  for (i = 0; i < TABLES.length; i++) if (TABLES[i].built) drawMenu(TABLES[i]);
+  updateMid();
   if (tickAcc >= 1000) {
     for (var j = 0; j < TABLES.length; j++) if (TABLES[j].built) checkAway(TABLES[j], tickAcc);
     afterStand();
@@ -5531,7 +5770,7 @@ function protects(x, y, z) {
 function leave(pid) {
   if (READY) stand(pid, "ログアウト");
   afterStand();
-  delete infoCache[pid]; delete lastAct[pid]; delete VISKEY[pid]; delete CAMAT[pid];
+  delete infoCache[pid]; delete lastAct[pid]; delete VISKEY[pid]; delete CAMAT[pid]; delete MID[pid];
 }
 function close() {
   for (var id in MESH_HIT) { try { api.deleteMeshEntity(id); } catch (e) {} }
@@ -5547,6 +5786,8 @@ return {
   leave: leave,
   close: close,
   standUp: function (pid, reason) { if (READY && findSeat(pid)) stand(pid, reason || "カード卓へ移動"); },
+  buttons: keyButtons,
+  button: keyPress,
   isSeated: function (pid) { return READY && !!findSeat(pid); },
   ownsHud: function (pid) { return !!infoCache[pid]; },
   dirtyHud: function (pid) { if (infoCache[pid]) infoCache[pid] = "dirty"; },
@@ -7476,6 +7717,7 @@ tick = function (ms) {
     var T = TABLES[i];
     try {
       tickTable(T, t);
+      animTable(T);
     } catch (e) {
       T.errs++;
       logErr("table" + i, e);
@@ -7556,10 +7798,11 @@ onPlayerAltAction = function (pid, x, y, z, block, targetEId) {
   });
 };
 
-// 左クリック / タップ: 座っている人だけ、手札・山札や、不動産王の盤の上の 3D ボタン・土地を押せる（右クリックは onPlayerAltAction）
+// 左クリック / タップ: 座っている人だけ、手札・山札や、オセロ / 将棋の盤、不動産王の盤の上の 3D ボタン・土地を押せる（右クリックは onPlayerAltAction）
 onPlayerClick = function (pid, wasAltClick, x, y, z, block, targetEId) {
   safe("click", function () {
     if (MONO.isSeated(pid)) MONO.interact(pid, x, y, z, targetEId);
+    else if (BG.isSeated(pid) || (targetEId != null && BG.owns(targetEId))) BG.interact(pid, x, y, z, targetEId); // オセロ / 将棋: 盤の上のボタン・マス・駒
     else if (PL[pid] && PL[pid].t >= 0 && targetEId != null && MESH[targetEId] && MESH[targetEId].type !== "seat") onAlt(pid, x, y, z, block, targetEId); // カード卓: 手札・山札を左クリック
   });
 };

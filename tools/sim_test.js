@@ -97,18 +97,20 @@ function checkHands(S, T, M) {
     if (cam.playerFacing !== "cursor") throw new Error("card camera without cursor");
     const box = (id) => { const m = S.meshes.get(id); return m.type === "Box" ? [m.pos, m.o.width, m.o.depth] : [m.pos, 0.3, 0.3]; };
     const hits = (a, b) => Math.abs(a[0][0] - b[0][0]) < (a[1] + b[1]) / 2 - 1e-6 && Math.abs(a[0][2] - b[0][2]) < (a[2] + b[2]) / 2 - 1e-6;
-    const hand = Object.values(v.faces).filter((g) => g.body).map((g) => box(g.body));
+    const hand = Object.values(v.faces).filter((g) => g.body && !g.anim).map((g) => box(g.body));
     if (!hand.length && !p.out && p.hand.length) throw new Error("no hand meshes");
     if (hand.length <= 20) hand.forEach((a, i) => hand.forEach((b, j) => { if (i < j && hits(a, b)) throw new Error("hand cards overlap (" + hand.length + ")"); }));
     // 場のカード・山は 1 組だけ、自分の向きのものが見える
     const sees = (id) => S.vis.get(p.pid + "|" + id) !== false;
     const cs = Object.keys(T.view.centers).filter((k) => { const C = T.view.centers[k]; return (C.card ? C.card.parts.map((q) => q.id) : [C.pile]).concat(C.deck || [], C.tag || []).some(sees); });
+    const lt = S.meshes.get(T.view.centers[cs[0]].list).set.nameTagInfo.content.map((c) => c.str).join("");
+    M.players.forEach((q) => { if (!q.out && lt.indexOf(q.hand.length + "枚") < 0) throw new Error("count list wrong: " + lt); });
     if (cs.length !== 1 || cs[0].replace("*", "") !== String(S.ctx.snapDir(T.seats[p.si].dir))) throw new Error("center not upright for " + p.pid + ": " + cs);
     for (const [id, m] of S.meshes) {
       const sv = S.vis.get(p.pid + "|" + id);
       if (sv === false || (sv === undefined && (m.set || {}).canSee === false) || !S.ctx.MESH[id] || S.ctx.MESH[id].t !== T.i) continue;
       const g = Object.values(v.faces).find((q) => q.parts.some((x) => x.id === id));
-      if (g || id === v.cursor || !m.pos) continue;
+      if (g || id === v.cursor || !m.pos || T.view.fly.some((f) => f.id === id)) continue;
       if (hand.some((h) => hits(h, box(id)) )) throw new Error("something overlaps the hand of " + p.pid + ": " + JSON.stringify(S.ctx.MESH[id]));
     }
   }
@@ -222,6 +224,32 @@ for (const g of games) {
   console.log(g, "OK x" + N, "avg sim min", (total / N / 60000).toFixed(1), "max", (maxT / 60000).toFixed(1));
 }
 
+// UNO で引いたカードは山札から手札へ動き、ほかの人には裏向きのカードだけが見える
+if (N) {
+  const S = makeCtx();
+  S.adv(4000);
+  const T = S.ctx.TABLES[0];
+  for (let h = 0; h < 2; h++) { S.join("p" + h, "Human" + h, [0.5, 5, 4 + h]); S.ctx.onPlayerChat("p" + h, "!sit 1"); }
+  S.adv(3500);
+  ["p0", "p1"].forEach((p) => S.ctx.onPlayerPressedButton(p, "v_uno"));
+  S.adv(9000);
+  const M = T.match, me = M.players.findIndex((p) => p.pid === "p1");
+  M.players.forEach((p) => { if (p.pid !== "p1") p.auto = true; });
+  let g = 0;
+  while ((M.turn !== me || M.phase !== "turn") && g++ < 900) S.adv(100);
+  const n = M.players[me].hand.length;
+  S.ctx.onPlayerPressedButton("p1", "draw");
+  S.adv(200);
+  const v = T.view.seatv[M.players[me].si], a = Object.values(v.faces).filter((f) => f.anim), fly = T.view.fly.map((f) => f.id);
+  if (M.players[me].hand.length !== n + 1 || a.length !== 1 || !fly.length) throw new Error("no draw animation");
+  if (fly.some((id) => S.vis.get("p1|" + id) !== false)) throw new Error("drawer sees the back card");
+  if (a[0].parts.some((q) => S.vis.get("p0|" + q.id) === true)) throw new Error("drawn card leaked");
+  S.adv(1000);
+  if (a[0].anim || a[0].pos.join() !== a[0].goal.join() || fly.some((id) => S.meshes.has(id))) throw new Error("draw animation did not finish");
+  if (S.errors.length || S.logs.length) throw new Error("draw errors " + S.errors.concat(S.logs).slice(0, 3));
+  console.log("uno draw animation OK");
+}
+
 // ボードゲーム卓（オセロ / 将棋）: 人間が1手指してから CPU 同士で終局まで
 function runBoard(gameId, iter) {
   const S = makeCtx();
@@ -254,9 +282,28 @@ function runBoard(gameId, iter) {
   S.adv(1200);
   const anyBoard = [...S.meshes.keys()].find((id) => !S.ctx.MESH[id]);
   if (S.vis.get("p1|" + anyBoard) !== false) throw new Error("board mesh visible to card player");
-  S.ctx.onPlayerChat("p0", "!" + gameId);
-  S.ctx.onPlayerChat("p0", "!cpu");
-  if (T.phase !== "play") throw new Error("board game not started");
+  // 開始: 盤の上のボタン（メッシュ / 視線）か数字キーで選ぶ
+  const label = (id) => (((S.meshes.get(id).set || {}).nameTagInfo || {}).content || []).map((c) => c.str).join("");
+  const menuId = (txt) => { const id = (T.menu ? T.menu.ids : []).find((q) => label(q).indexOf(txt) >= 0); if (!id) throw new Error("no board menu: " + txt); return id; };
+  const name = BG._test.games[gameId].name;
+  if (S.opts.p0.gameCamera.playerFacing !== "cursor") throw new Error("board camera without cursor");
+  if (JSON.stringify(S.opts.p0.middleTextLower).indexOf("クリック") < 0) throw new Error("no board guide");
+  S.ctx.onPlayerClick("p0", false, null, null, null, "", menuId(name + " 友だち")); S.adv(400);
+  if (T.phase !== "wait") throw new Error("friend button did not wait");
+  S.ctx.onPlayerClick("p0", false, null, null, null, "", menuId("やめて")); S.adv(400);
+  if (T.phase !== "idle") throw new Error("cancel failed");
+  const way = iter % 3, cpuId = menuId(name + " CPU");
+  if (way === 0) S.ctx.onPlayerClick("p0", false, null, null, null, "", cpuId);
+  else if (way === 1) S.ctx.onPlayerPressedButton("p0", S.opts.p0.customButtons.find((b) => b.keycode === (gameId === "othello" ? "Digit1" : "Digit2")).id);
+  else {
+    const c = S.opts.p0.gameCamera.position, q = S.meshes.get(cpuId).pos, d = q.map((v, i) => v - c[i]), l = Math.hypot(...d);
+    S.facing.p0 = { camPos: c, dir: d.map((v) => v / l) };
+    S.ctx.onPlayerClick("p0", false, null, null, null, "", null);
+    delete S.facing.p0;
+  }
+  if (T.phase !== "play" || T.gameId !== gameId) throw new Error("board game not started");
+  S.adv(400);
+  if (T.menu) throw new Error("board menu left while playing");
   // 人間の1手: 黄色ヒント（将棋は先に駒を選ぶ）を右クリック
   const N = BG._test.games[gameId].N, cell = (r, c) => [T.ox + c, T.oy, T.oz + (N - 1 - r)];
   const click = (r, c) => { const p = cell(r, c); S.ctx.onPlayerAltAction("p0", p[0], p[1], p[2], "", null); S.adv(400); };
@@ -282,7 +329,7 @@ function runBoard(gameId, iter) {
   S.ctx.onPlayerChat("p0", "!bgstand");
   S.adv(1200);
   if (S.opts.p0.gameCamera.mode !== "default") throw new Error("camera not restored after board");
-  if (S.meshes.size !== Object.keys(S.ctx.MESH).length + BG.meshCount() + S.ctx.MONO.meshCount() || BG.meshCount() !== 20) throw new Error("board mesh leak " + S.meshes.size + " / " + BG.meshCount());
+  if (S.meshes.size !== Object.keys(S.ctx.MESH).length + BG.meshCount() + S.ctx.MONO.meshCount() || BG.meshCount() !== 12) throw new Error("board mesh leak " + S.meshes.size + " / " + BG.meshCount());
   if (S.errors.length) throw new Error("api errors: " + S.errors.slice(0, 5).join(", "));
   if (S.logs.length) throw new Error("logs: " + S.logs.slice(0, 3).join("\n"));
 }
