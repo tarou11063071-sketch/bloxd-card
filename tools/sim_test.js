@@ -25,6 +25,10 @@ function makeCtx() {
     },
     updateMeshEntity(id, type, o) { if (!meshes.has(id)) return void errors.push("update missing " + id); if (meshes.get(id).type !== type) errors.push("update type " + id); meshes.get(id).o = o; },
     getPlayerFacingInfo(pid) { return facing[pid] || null; },
+    getEntitiesInRect(a, b) {
+      const inR = (q) => q && q.every((v, i) => v >= a[i] && v <= b[i]);
+      return [...[...meshes].filter(([, m]) => inR(m.pos)).map(([id]) => id), ...[...players].filter(([, p]) => inR(p.pos)).map(([id]) => id)];
+    },
     deleteMeshEntity(id) { if (!meshes.has(id)) errors.push("delete missing " + id); meshes.delete(id); return true; },
     setPosition(id, x, y, z) {
       if (players.has(id)) players.get(id).pos = [x, y, z];
@@ -83,6 +87,33 @@ function cardTotal(M) {
   return n;
 }
 
+// 手札: 画面に対してまっすぐ、20 枚までは重ならず、ほかの人の束や席の目印とも重ならない
+function checkHands(S, T, M) {
+  const R = S.ctx.CFG.render;
+  for (const p of M.players) {
+    if (!p.pid) continue;
+    const v = T.view.seatv[p.si], cam = S.opts[p.pid].gameCamera, c = cam.position.map((q, i) => q - cam.lookAt[i]);
+    if (Math.abs(c[0]) > 1e-6 && Math.abs(c[2]) > 1e-6) throw new Error("card camera is slanted");
+    if (cam.playerFacing !== "cursor") throw new Error("card camera without cursor");
+    const box = (id) => { const m = S.meshes.get(id); return m.type === "Box" ? [m.pos, m.o.width, m.o.depth] : [m.pos, 0.3, 0.3]; };
+    const hits = (a, b) => Math.abs(a[0][0] - b[0][0]) < (a[1] + b[1]) / 2 - 1e-6 && Math.abs(a[0][2] - b[0][2]) < (a[2] + b[2]) / 2 - 1e-6;
+    const hand = Object.values(v.faces).filter((g) => g.body).map((g) => box(g.body));
+    if (!hand.length && !p.out && p.hand.length) throw new Error("no hand meshes");
+    if (hand.length <= 20) hand.forEach((a, i) => hand.forEach((b, j) => { if (i < j && hits(a, b)) throw new Error("hand cards overlap (" + hand.length + ")"); }));
+    // 場のカード・山は 1 組だけ、自分の向きのものが見える
+    const sees = (id) => S.vis.get(p.pid + "|" + id) !== false;
+    const cs = Object.keys(T.view.centers).filter((k) => { const C = T.view.centers[k]; return (C.card ? C.card.parts.map((q) => q.id) : [C.pile]).concat(C.deck || [], C.tag || []).some(sees); });
+    if (cs.length !== 1 || cs[0].replace("*", "") !== String(S.ctx.snapDir(T.seats[p.si].dir))) throw new Error("center not upright for " + p.pid + ": " + cs);
+    for (const [id, m] of S.meshes) {
+      const sv = S.vis.get(p.pid + "|" + id);
+      if (sv === false || (sv === undefined && (m.set || {}).canSee === false) || !S.ctx.MESH[id] || S.ctx.MESH[id].t !== T.i) continue;
+      const g = Object.values(v.faces).find((q) => q.parts.some((x) => x.id === id));
+      if (g || id === v.cursor || !m.pos) continue;
+      if (hand.some((h) => hits(h, box(id)) )) throw new Error("something overlaps the hand of " + p.pid + ": " + JSON.stringify(S.ctx.MESH[id]));
+    }
+  }
+}
+
 function runGame(key, humans, iter) {
   const S = makeCtx();
   const vote = Object.keys(S.ctx.GAME_HANDLERS).indexOf(key) + 1;
@@ -129,11 +160,13 @@ function runGame(key, humans, iter) {
   if (T.state !== "play" || T.match.key !== key) throw new Error("did not start " + key + " state=" + T.state);
   const M = T.match;
   for (const p of M.players) if (p.pid) p.auto = true; // humans let the CPU play
+  checkHands(S, T, M);
   let maxMs = 30 * 60 * 1000, ms = 0;
   let prevTotal = cardTotal(M);
   while (T.state === "play" && ms < maxMs) {
     S.adv(250);
     ms += 250;
+    if (ms === 20000 && T.match && !T.match.over) checkHands(S, T, T.match);
     if (T.match && !T.match.over) {
       const tot = cardTotal(T.match);
       if (key !== "daifugo" && tot !== DECK[key]) throw new Error(key + " card total " + tot);
@@ -287,10 +320,16 @@ function monoTools(S, M, pid) {
 }
 function runMono(iter) {
   const S = makeCtx();
+  // 前のコードが残したメッシュは起動時に消える
+  const old = [S.api.attemptCreateMeshEntity("Box", {}, ""), S.api.attemptCreateMeshEntity("Box", {}, "")];
+  S.api.setPosition(old[0], 8, 6, 40); S.api.setPosition(old[1], 500, 6, 40);
   // 前のバージョンの低い天井が残っているワールドでも、カメラの前が空くこと
   S.adv(4000);
   const MO = S.ctx.MONO, M = MO._test();
   if (!M || !M.built) throw new Error("estate board not built");
+  if (S.meshes.has(old[0])) throw new Error("old mesh not swept");
+  if (!S.meshes.has(old[1])) throw new Error("mesh outside the hall was swept");
+  S.api.deleteMeshEntity(old[1]);
   if (M.oy !== S.ctx.TABLES[0].c[1] - 2) throw new Error("estate board not at floor level " + M.oy);
   const oldRoof = S.ctx.TABLES[0].c[1] - 1 + S.ctx.CFG.hall.height;
   S.blocks.set((M.ox + 9) + "," + oldRoof + "," + (M.oz + 9), "Cherry Wood Planks");
@@ -358,7 +397,7 @@ function runMono(iter) {
       if (ray) U.aim(S.meshes.get(M.decks[M.drawKind]).pos); else U.hitMesh(M.decks[M.drawKind]);
       if (M.sub !== "read") throw new Error("deck click ignored");
       S.adv(600);
-      if (U.label(M.cardM).indexOf(M.card.name) < 0) throw new Error("card text missing");
+      if (U.label(M.cardC.L[0]).indexOf(M.card.name) < 0 || M.cardC.L.length < 2) throw new Error("card text missing");
     } else if (sub === "read") U.hitMesh(M.cardM);
     else if (sub === "debt") U.pressBtn("自動で売って払う", ray);
     else if (sub === "post") U.pressBtn("ターン終了", ray);
@@ -380,8 +419,8 @@ function runMono(iter) {
     U.pressBtn("戻る");
     // 権利書を見る
     U.tile(t0);
-    if (!M.inspect.p0 || U.label(M.inspect.p0.id).indexOf("持ち主") < 0) throw new Error("no deed on tile click");
-    if (S.vis.get("p1|" + M.inspect.p0.id) !== false) throw new Error("private deed visible to others");
+    if (!M.inspect.p0 || M.inspect.p0.C.L.map(U.label).join().indexOf("持ち主") < 0) throw new Error("no deed on tile click");
+    if ([M.inspect.p0.C.id, ...M.inspect.p0.C.L].some((q) => S.vis.get("p1|" + q) !== false)) throw new Error("private deed visible to others");
     S.adv(8000);
     if (M.inspect.p0) throw new Error("deed not closed");
     // 建設 → 売却（同じ色をそろえた状態を作る。家は均等に建つ）
@@ -400,7 +439,7 @@ function runMono(iter) {
     // 交渉: 自分の土地 + 現金 を Bot に渡す（Bot は得なので承諾するはず）
     const qi = M.players.findIndex((P) => P !== me && !P.out && P.bot);
     U.pressBtn("交渉する"); U.pressBtn(M.players[qi].name); U.tile(t0, true);
-    if (me.cash >= 50) U.pressBtn("渡す現金\n+$50");
+    if (me.cash >= 50) U.pressBtn("渡す現金 +$50");
     U.pressBtn("提案を送る");
     if (!M.trade) throw new Error("trade not proposed");
     if (U.btns().length) throw new Error("panel usable while waiting for trade");
