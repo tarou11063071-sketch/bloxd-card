@@ -106,6 +106,91 @@ function cardTotal(M) {
   return n;
 }
 
+/* ---- 見やすさ: 座っている人のカメラで画面（1600x900）に写し、名札の大きさ・色・重なりを調べる ----
+ *   実機の名札は、文字に黒いふちが付き、メッシュの位置より 0.82 ブロック上・0.086 奥に出る。文字 1px は 0.0088〜0.0105 ブロック */
+function camera(S, pid) {
+  const K = S.opts[pid].gameCamera, a = K.position, n = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l); };
+  const f = n(K.lookAt.map((v, i) => v - a[i])), rt = n([f[2], 0, -f[0]]), up = [f[1] * rt[2] - f[2] * rt[1], f[2] * rt[0] - f[0] * rt[2], f[0] * rt[1] - f[1] * rt[0]];
+  const F = 450 / Math.tan((K.fov * Math.PI) / 360), dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+  const away = n([f[0], 0, f[2]]);
+  return { away, at: (p) => { const d = p.map((v, i) => v - a[i]), z = dot(d, f); return { x: 800 + (F * dot(d, rt)) / z, y: 450 - (F * dot(d, up)) / z, k: F / z }; } };
+}
+const rgbOf = (c) => (Array.isArray(c) ? c : c[0] === "#" ? [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)) : (c.match(/[\d.]+/g) || [0, 0, 0]).slice(0, 3).map(Number));
+const lum = (c) => { const v = rgbOf(c).map((x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4); }); return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; };
+const seen = (S, pid, id) => { const v = S.vis.get(pid + "|" + id), m = S.meshes.get(id); return v !== undefined ? v : (m.set || {}).canSee !== false; };
+// 見えている名札の一覧 { id, txt, px: 一番小さい文字, x0, x1, y0, y1 }。色もここで調べる
+function labelsOf(S, pid, min, onBody) {
+  const C = camera(S, pid), out = [];
+  for (const [id, m] of S.meshes) {
+    if (!seen(S, pid, id) || !m.pos) continue;
+    const tag = m.per && pid in m.per ? m.per[pid] : (m.set || {}).nameTagInfo;
+    if (!tag || !tag.content || !tag.content.length) continue;
+    const q = C.at([m.pos[0] + C.away[0] * 0.086, m.pos[1] + 0.82, m.pos[2] + C.away[2] * 0.086]);
+    if (q.y < -20 || q.y > 920 || q.x < -50 || q.x > 1650 || q.k < 20) continue; // 画面の外・別の卓
+    let w = 0, px = 1e9, big = 0; const txt = tag.content.map((t) => t.str).join("");
+    for (const t of tag.content) {
+      const s = parseFloat(t.style.fontSize || 20);
+      for (const ch of t.str) w += s * (ch === " " ? 0.3 : ch.charCodeAt(0) < 256 ? 0.6 : 1);
+      if (!t.str.trim()) continue;
+      px = Math.min(px, s); big = Math.max(big, s);
+      const clear = /^rgba\(.*, ?0\)$/.test(tag.backgroundColor || ""), bg = clear ? onBody && onBody(id) : tag.backgroundColor;
+      const a = lum(t.style.color || "#ffffff"), b = bg ? lum(bg) : 0;
+      if (a < 0.3 || (a + 0.05) / (b + 0.05) < 3.5) throw new Error("hard to read: \"" + t.str + "\" " + t.style.color + " on " + bg);
+    }
+    const u = q.k * 0.0105, l = { id, txt, px: px * q.k * 0.0088, x0: q.x - (w * u) / 2, x1: q.x + (w * u) / 2, y0: q.y - (big * u) / 2, y1: q.y + (big * u) / 2 };
+    if (l.px < min) throw new Error("label too small: \"" + txt + "\" " + l.px.toFixed(1) + " px");
+    out.push(l);
+  }
+  return out;
+}
+// メッシュ（箱）の上の面が画面で占める範囲
+function boxOnScreen(S, C, id) {
+  const m = S.meshes.get(id), o = m.o, z = o.size ? (Array.isArray(o.size) ? o.size : [o.size, o.size, o.size]) : [o.width, o.height, o.depth];
+  const q = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map((s) => C.at([m.pos[0] + (s[0] * z[0]) / 2, m.pos[1] + z[1] / 2, m.pos[2] + (s[1] * z[2]) / 2]));
+  return { x0: Math.min(...q.map((v) => v.x)), x1: Math.max(...q.map((v) => v.x)), y0: Math.min(...q.map((v) => v.y)), y1: Math.max(...q.map((v) => v.y)) };
+}
+const over = (a, b) => Math.min(Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0), Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0)); // 重なりの深さ（px）
+const BAR = 792; // これより下は体力バーと持ち物欄に隠れる
+function lookCards(S, T, M, p) {
+  const C = camera(S, p.pid), L = labelsOf(S, p.pid, 17), v = T.view.seatv[p.si], up = [M.d.push, M.d.hov].map(String);
+  const faces = Object.entries(v.faces).filter(([id, g]) => g.body && !g.anim && up.indexOf(id) < 0 && PLsel(S, p.pid).indexOf(id) < 0).map(([, g]) => g), hand = faces.map((g) => boxOnScreen(S, C, g.body));
+  const own = {}; faces.forEach((g) => g.parts.forEach((q) => (own[q.id] = 1)));
+  hand.forEach((h) => { if (h.y1 > BAR || h.x0 < 0 || h.x1 > 1600) throw new Error("hand under the bar: " + JSON.stringify(h)); if (faces.length <= 20 && h.x1 - h.x0 < 60) throw new Error("hand cards too small"); });
+  const c = Object.keys(T.view.centers).map((k) => T.view.centers[k]).filter((q) => Object.keys(q.names).some((k) => q.names[k].id && seen(S, p.pid, q.names[k].id)))[0];
+  if (!c) throw new Error("no names for " + p.pid);
+  const mid = c.cards.filter((g) => g.body).map((g) => boxOnScreen(S, C, g.body)), deck = c.deck ? [boxOnScreen(S, C, c.deck)] : [];
+  const stage = (T.view.stage || []).length > 0;
+  for (const l of L) {
+    if (own[l.id] || S.ctx.MESH[l.id] === undefined || S.ctx.MESH[l.id].t !== T.i) continue;
+    if (hand.some((h) => over(l, h) > 3)) throw new Error("label over the hand (" + faces.length + "): " + l.txt);
+    if (!stage && mid.some((h) => over(l, h) > 3)) throw new Error("label over the centre card: " + l.txt);
+    if (l.id !== c.deckTag && deck.some((h) => over(l, h) > 6)) throw new Error("label over the deck: " + l.txt);
+    for (const q of L) if (q !== l && !own[q.id] && over(l, q) > 3) throw new Error("labels overlap: " + l.txt + " / " + q.txt);
+  }
+  if (hand.some((h) => mid.some((q) => over(h, q) > 0))) throw new Error("hand over the centre card");
+}
+// オセロ・将棋: 字は暗い駒の上の明るい字。盤のマスは全部、画面の中（体力バーより上）に入る
+function lookBoard(S, T, pid) {
+  const body = {}, C = camera(S, pid), N = T.st && T.gameId === "othello" ? 8 : 9;
+  for (const k in T.slots) T.slots[k].eids.forEach((id) => (body[id] = S.meshes.get(T.slots[k].eids[0])));
+  const L = labelsOf(S, pid, 17, (id) => body[id] && body[id].o.diffuseColor);
+  for (const q of [[0, 0], [N, 0], [0, N], [N, N]]) { const p = C.at([T.ox + q[0], T.oy + 1, T.oz + q[1]]); if (p.y < 5 || p.y > BAR - 100 || p.x < 0 || p.x > 1200) throw new Error("board square off screen " + JSON.stringify(p)); }
+  if (T.menu) L.forEach((l) => L.forEach((q) => { if (q !== l && over(l, q) > 3) throw new Error("board labels overlap: " + l.txt + " / " + q.txt); }));
+  if (T.phase === "play" && T.gameId === "othello") {
+    const B = S.ctx.BG._test.blocks(), lines = [...S.meshes].filter(([id, m]) => m.o.blockName === B.othelloLine && Math.min(...m.o.size) === 0.02 && seen(S, pid, id));
+    if (lines.length !== 14) throw new Error("othello grid lines " + lines.length);
+  }
+  return L.length;
+}
+// モノポリー: 札の文字どうしが重ならない。全部のマスと、押せるボタンが画面の中に入る
+function lookMono(S, M, pid) {
+  const L = labelsOf(S, pid, 12.5), C = camera(S, pid), tok = M.players.map((P) => P.tag);
+  M.plates.concat(M.btnM.map((b) => b.id)).forEach((id) => { const q = boxOnScreen(S, C, id); if (q.y0 < 0 || q.y1 > BAR) throw new Error("estate part off screen " + JSON.stringify(q)); });
+  for (const l of L) for (const q of L) if (q !== l && tok.indexOf(l.id) < 0 && tok.indexOf(q.id) < 0 && over(l, q) > 3) throw new Error("estate labels overlap: " + l.txt + " / " + q.txt + " " + over(l, q).toFixed(1));
+  return L.length;
+}
+const PLsel = (S, pid) => ((S.ctx.PL[pid] || {}).sel || []).map(String);
+
 // 手札: 画面に対してまっすぐ、20 枚までは重ならず、ほかの人の束や席の目印とも重ならない
 function checkHands(S, T, M) {
   const R = S.ctx.CFG.render;
@@ -122,15 +207,17 @@ function checkHands(S, T, M) {
     if (hand.length <= 20) hand.forEach((a, i) => hand.forEach((b, j) => { if (i < j && hits(a, b)) throw new Error("hand cards overlap (" + hand.length + ")"); }));
     // 場のカード・山は 1 組だけ、自分の向きのものが見える
     const sees = (id) => S.vis.get(p.pid + "|" + id) !== false;
-    const cs = Object.keys(T.view.centers).filter((k) => { const C = T.view.centers[k]; return (C.card ? C.card.parts.map((q) => q.id) : [C.pile]).concat(C.deck || [], C.tag || []).some(sees); });
-    const lt = S.meshes.get(T.view.centers[cs[0]].list).set.nameTagInfo.content.map((c) => c.str).join("");
-    M.players.forEach((q) => { if (!q.out && lt.indexOf(q.hand.length + "枚") < 0) throw new Error("count list wrong: " + lt); });
+    const text = (id) => S.meshes.get(id).set.nameTagInfo.content.map((c) => c.str).join("");
+    const cs = Object.keys(T.view.centers).filter((k) => { const C = T.view.centers[k]; return C.cards.reduce((a, g) => a.concat(g.parts.map((q) => q.id)), []).concat(C.deck || [], C.tag || [], Object.values(C.names).map((q) => q.id)).some(sees); });
+    if (M.d.show == null) M.players.forEach((q, qi) => { const N = T.view.centers[cs[0]].names[qi]; if (!N || !N.id) throw new Error("no name tag for " + q.name); const lt = text(N.id); if (!q.out && lt.indexOf("「") < 0 && lt.indexOf(q.hand.length + "枚") < 0) throw new Error("count wrong: " + lt + " / " + q.hand.length); });
+    lookCards(S, T, M, p);
     if (cs.length !== 1 || cs[0].replace("*", "") !== String(S.ctx.snapDir(T.seats[p.si].dir))) throw new Error("center not upright for " + p.pid + ": " + cs);
     for (const [id, m] of S.meshes) {
       const sv = S.vis.get(p.pid + "|" + id);
       if (sv === false || (sv === undefined && (m.set || {}).canSee === false) || !S.ctx.MESH[id] || S.ctx.MESH[id].t !== T.i) continue;
       const g = Object.values(v.faces).find((q) => q.parts.some((x) => x.id === id));
-      if (g || id === v.cursor || !m.pos || T.view.fly.some((f) => f.id === id) || (T.view.stage || []).some((q) => q.g.parts.some((x) => x.id === id))) continue;
+      if (g || id === v.cursor || id === v.tray || id === v.rim || // 枠と、下に敷く板
+         !m.pos || T.view.fly.some((f) => f.id === id) || (T.view.stage || []).some((q) => q.g.parts.some((x) => x.id === id))) continue;
       if (hand.some((h) => hits(h, box(id)) )) throw new Error("something overlaps the hand of " + p.pid + ": " + JSON.stringify(S.ctx.MESH[id]));
     }
   }
@@ -498,6 +585,7 @@ function runBoard(gameId, iter) {
   if (T.phase !== "wait") throw new Error("friend button did not wait");
   S.ctx.onPlayerClick("p0", false, null, null, null, "", menuId("やめて")); S.adv(400);
   if (T.phase !== "idle") throw new Error("cancel failed");
+  lookBoard(S, T, "p0");
   const way = iter % 3, cpuId = menuId(name + " CPU");
   if (way === 0) S.ctx.onPlayerClick("p0", false, null, null, null, "", cpuId);
   else if (way === 1) S.ctx.onPlayerPressedButton("p0", S.opts.p0.customButtons.find((b) => b.keycode === (gameId === "othello" ? "Digit1" : "Digit2")).id);
@@ -510,6 +598,7 @@ function runBoard(gameId, iter) {
   if (T.phase !== "play" || T.gameId !== gameId) throw new Error("board game not started");
   S.adv(400);
   if (T.menu) throw new Error("board menu left while playing");
+  lookBoard(S, T, "p0");
   // 人間の1手: 黄色ヒント（将棋は先に駒を選ぶ）を右クリック
   const N = BG._test.games[gameId].N, cell = (r, c) => [T.ox + c, T.oy, T.oz + (N - 1 - r)];
   const click = (r, c) => { const p = cell(r, c); S.ctx.onPlayerAltAction("p0", p[0], p[1], p[2], "", null); S.adv(400); };
@@ -681,6 +770,7 @@ function runMono(iter) {
   S.join("p1", "Human1", [M.ox + 6.5, M.oy + 1, M.oz - 3.5]);
   S.adv(600);
   if (M.btnM.some((b) => S.vis.get("p1|" + b.id) !== false)) throw new Error("panel visible to others");
+  lookMono(S, M, "p0");
   // ルール変更（ホスト）
   for (let k = 0; k < (iter % 4) + 1; k++) U.pressBtn("合計人数", k % 2);
   U.pressBtn("制限時間");
@@ -693,12 +783,13 @@ function runMono(iter) {
   if (M.players.length !== Math.max(2, M.rules.players)) throw new Error("player count " + M.players.length);
   const me = M.players.find((P) => P.pid === "p0"), mi = M.players.indexOf(me);
   const myTurn = () => M.players[M.turn] === me && !M.q.length && M.rolling <= S.ctx.Date.now() && M.sub !== "moving";
-  const seen = {};
+  const been = {};
   const mineAll = () => Object.keys(M.own).map(Number).filter((i) => M.own[i].o === mi);
   // 1 手進める。土地は買い、カードは山札を押して引く
   const play1 = () => {
     const ray = Math.random() < 0.5, sub = M.sub;
-    seen[sub] = (seen[sub] || 0) + 1;
+    been[sub] = (been[sub] || 0) + 1;
+    if (been[sub] < 4) { S.adv(500); if (M.sub === sub && myTurn()) lookMono(S, M, "p0"); }
     if (sub === "roll") { if (ray) U.aim(S.meshes.get(M.dice[0]).pos); else U.hitMesh(M.dice[1]); if (M.sub === "roll") throw new Error("dice click ignored"); }
     else if (sub === "jail") U.pressBtn(me.cash > 100 ? "保釈金" : "ゾロ目", ray);
     else if (sub === "buy") { S.adv(200); if (!M.cardM) throw new Error("no deed card"); U.pressBtn("買う", ray); }
@@ -741,6 +832,7 @@ function runMono(iter) {
     if (M.own[1].h !== 1) throw new Error("uneven build " + M.own[1].h);
     U.tile(3, true); for (let k = 0; k < 4; k++) { U.tile(1); U.tile(3); }
     if (M.own[1].h !== 5 || M.own[3].h !== 5) throw new Error("hotel not built");
+    S.adv(300); lookMono(S, M, "p0");
     U.pressBtn("戻る"); U.pressBtn("建物を売る");
     for (let k = 0; k < 6; k++) { U.tile(1); U.tile(3); }
     if (M.own[1].h || M.own[3].h) throw new Error("not sold");
@@ -751,6 +843,7 @@ function runMono(iter) {
     const qi = M.players.findIndex((P) => P !== me && !P.out && P.bot);
     U.pressBtn("交渉する"); U.pressBtn(M.players[qi].name); U.tile(t0, true);
     if (me.cash >= 50) U.pressBtn("渡す現金 +$50");
+    S.adv(300); lookMono(S, M, "p0");
     U.pressBtn("提案を送る");
     if (!M.trade) throw new Error("trade not proposed");
     if (U.btns().length) throw new Error("panel usable while waiting for trade");
@@ -768,7 +861,7 @@ function runMono(iter) {
     }
   }
   const hud = JSON.stringify(S.opts.p0.RightInfoText);
-  if (M.phase === "play" && (hud.indexOf("モノポリー") < 0 || hud.indexOf("手番") < 0)) throw new Error("estate hud");
+  if (M.phase === "play" && (hud.indexOf("モノポリー") < 0 || hud.indexOf(" の番") < 0)) throw new Error("estate hud");
   if (Object.keys(S.shop.items).some((k) => k.indexOf("|mo_") >= 0)) throw new Error("estate still uses shop menu");
   // 半分はそのままクリックで最後まで、半分は Bot に任せる
   if (iter % 2) { me.bot = true; me.name += "(Bot)"; }
@@ -802,7 +895,7 @@ function runMono(iter) {
   if (S.opts.p0.gameCamera.mode !== "default") throw new Error("camera not restored after estate");
   if (S.errors.length) throw new Error("api errors: " + S.errors.slice(0, 5).join(", "));
   if (S.logs.length) throw new Error("logs: " + S.logs.slice(0, 3).join("\n"));
-  return { tested, seen, maxM };
+  return { tested, seen: been, maxM };
 }
 if (want("estate")) {
   const n = Math.max(1, Math.floor(N / 5)), seen = {};
@@ -830,6 +923,7 @@ function turnsBoard(gameId, two) {
   const raw = (pid, r, c) => S.ctx.onPlayerAltAction(pid, ...P(r, c), "", null);
   for (let step = 0; step < 260 && T.phase === "play"; step++) {
     const s = T.st.turn, pid = two ? "p" + s : "p0", other = two ? "p" + (1 - s) : "p0";
+    if (step % 15 === 0) { lookBoard(S, T, "p0"); if (two) lookBoard(S, T, "p1"); }
     // 番ではない人がでたらめに押しても、盤も選択も変わらない
     if (two || s === 1) {
       for (let k = 0; k < 4 && T.phase === "play" && T.st.turn === s; k++) {
