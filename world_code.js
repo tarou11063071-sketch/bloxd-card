@@ -19,6 +19,7 @@
  *    [9] RENDER          3D メッシュ・HUD・ボタン
  *    [10] INPUT          ボタン・右クリック・チャットコマンド
  *    [10.5] BOARD GAMES  2人用ボードゲーム卓（オセロ / 将棋）
+ *    [10.6] ESTATE       不動産王（2〜6人の不動産ボードゲーム）
  *    [11] CALLBACKS      Bloxd のコールバック登録
  * ========================================================================= */
 
@@ -578,6 +579,12 @@ function annexLayout() {
   for (var k = 0; k < n; k++) boards.push([h.x1 + 6 + ANNEX_GAP * k, h.top, oz]);
   return { x0: h.x1, x1: h.x1 + 6 + ANNEX_GAP * Math.max(0, n - 1) + 14, z0: h.cz - 10, z1: h.cz + 10, top: h.top, cx: 0, cz: h.cz, boards: boards };
 }
+// 不動産王の別館: ホールの南の壁に接し、入口どうしがつながる。盤（20x20）は床の上に直接置く
+function monoAnnex() {
+  for (var i = 0; i < TABLES.length; i++) if (!TABLES[i].ready) return null;
+  var h = hallBounds();
+  return { x0: h.cx - 15, x1: h.cx + 15, z0: h.z1, z1: h.z1 + 30, top: h.top, cx: h.cx, cz: h.z1 + 15, origin: [h.cx - 9, h.top, h.z1 + 5] };
+}
 function hallPlan() {
   var h = hallBounds();
   var B = CFG.tableBuild;
@@ -597,6 +604,13 @@ function hallPlan() {
         if (x >= o[0] - 2 && x <= o[0] + 10 && z >= o[2] - 1 && z <= o[2] + 9) return true;
       }
       return false;
+    }, "shelves"));
+  }
+  var mb = MONO.usesAnnex() ? monoAnnex() : null;
+  if (mb) {
+    var o = mb.origin;
+    ops = ops.concat(boxPlan(mb, ["n", "s"], function (x, z) {
+      return x >= o[0] - 1 && x <= o[0] + 20 && z >= o[2] - 1 && z <= o[2] + 20;
     }, "shelves"));
   }
   return ops;
@@ -856,6 +870,7 @@ function sit(pid, ti, si) {
   if (T.state === "play" || T.state === "result") return msg(pid, T.name + " は試合中です。近くで観戦できます（試合後に席が空きます）。", CFG.colors.warn);
   if (p.t === ti && (si == null || si === p.s)) return msg(pid, "すでに着席しています。Xキーで離席できます。", CFG.colors.dim);
   if (typeof BG !== "undefined") BG.standUp(pid, "カード卓へ移動");
+  if (typeof MONO !== "undefined") MONO.standUp(pid, "カード卓へ移動");
   if (p.t >= 0 && !leaveSeat(pid, false, true)) return;
   if (si == null || !T.seats[si] || !seatFree(T.seats[si])) si = nearestFreeSeat(T, posOf(pid));
   if (si < 0) return msg(pid, T.name + " は満席です。", CFG.colors.warn);
@@ -1258,6 +1273,7 @@ function lbHud(p) {
   return out;
 }
 function onShopBuy(pid, cat, item, input) {
+  if (MONO.shopBuy(pid, cat, item)) return;
   if (cat === "settings" || String(cat).indexOf("rules_") === 0) {
     if (item === "start") ownerStart(pid);
     else if (/^o[0-9]+$/.test(item)) changeOpt(pid, Number(item.slice(1)), input);
@@ -3186,7 +3202,7 @@ function setAll(id, key, val) {
  *   VISBASE[id] = { own: 本人だけ見える, hf: この人には見せない }（手札など、もともと見える人が決まっているメッシュ） */
 var VISBASE = {};
 function seatHides(pid, t) {
-  if (BG.isSeated(pid)) return true;
+  if (BG.isSeated(pid) || MONO.isSeated(pid)) return true;
   var p = PL[pid];
   return !!p && p.t >= 0 && p.t !== t;
 }
@@ -3201,7 +3217,7 @@ function hideFromOthers(id, t) {
 }
 // 着席状態が変わった人だけ付け直す（updateUi から呼ぶ）
 function refreshCardVis(p) {
-  var key = p.t + "|" + (BG.isSeated(p.pid) ? "b" : "");
+  var key = p.t + "|" + (BG.isSeated(p.pid) ? "b" : "") + (MONO.isSeated(p.pid) ? "m" : "");
   if (key === p.visKey) return;
   p.visKey = key;
   for (var id in MESH) setFor(p.pid, id, "canSee", !seatHides(p.pid, MESH[id].t) && baseSee(id, p.pid));
@@ -3680,7 +3696,7 @@ function renderHands(T, M) {
     markers += t2.seats.length;
   });
   var fair = Math.floor((R.lobbyMeshCap - markers) / Math.max(1, active)) + T.seats.length;
-  var others = MESH_COUNT - (T.meshN || 0) + BG.meshCount(); // ボードゲームの分も差し引く
+  var others = MESH_COUNT - (T.meshN || 0) + BG.meshCount() + MONO.meshCount(); // ボードゲーム・不動産王の分も差し引く
   var budget = Math.min(R.maxMeshesPerTable, fair, R.lobbyMeshCap - others);
   var fixed = T.seats.length + 1 + (M.H.center(M).card ? 16 : 2);
   M.players.forEach(function (p, pi) {
@@ -3968,7 +3984,7 @@ function midText(T, p) {
 }
 // どの状態でも G でランキング、B でメニュー（投票中は投票ボタンが B を使う）
 function buttonsFor(p) {
-  var b = buttonsFor0(p);
+  var b = MONO.isSeated(p.pid) || (p.t < 0 && p.watch < 0 && MONO.near(p.pid)) ? MONO.buttons(p.pid) : buttonsFor0(p);
   var hasB = b.some(function (x) {
     return x.keycode === "KeyB";
   });
@@ -4027,13 +4043,14 @@ function updateCamera(p) {
 
 function updateUi(p) {
   refreshCardVis(p);
-  if (!BG.isSeated(p.pid)) updateCamera(p); // ボードゲーム卓ではそちらのカメラを使う
+  if (!BG.isSeated(p.pid) && !MONO.isSeated(p.pid)) updateCamera(p); // ボードゲーム卓・不動産王ではそちらのカメラを使う
   var T = p.t >= 0 ? TABLES[p.t] : p.watch >= 0 ? TABLES[p.watch] : null;
   if (p.lbUntil && now() >= p.lbUntil) {
     // リーダーボードを閉じたら、元の表示（カード / ボードゲーム）に戻す
     p.lbUntil = 0;
     p.hudKey = "lbclosed";
     BG.dirtyHud(p.pid);
+    MONO.dirtyHud(p.pid);
   }
   if (p.lbUntil) {
     var lk = "lb" + LB_VER;
@@ -4042,7 +4059,7 @@ function updateUi(p) {
       setOpt(p.pid, "RightInfoText", compactToks(lbHud(p)));
     }
   } else if (!T) {
-    if ((p.hudKey || p.midKey) && !BG.ownsHud(p.pid)) clearHud(p); // ボードゲーム卓の表示中は消さない
+    if ((p.hudKey || p.midKey) && !BG.ownsHud(p.pid) && !MONO.ownsHud(p.pid)) clearHud(p); // ボードゲーム卓・不動産王の表示中は消さない
   } else {
     var hk = T.i + ":" + T.ver + ":" + p.ver + ":" + p.t + ":" + (T.state === "vote" ? secsLeft(T.voteEnd) : "") + (T.match && T.match.phase === "doubt" ? secsLeft(T.match.d.end) : "");
     if (hk !== p.hudKey) {
@@ -4152,7 +4169,8 @@ function onButton(pid, id) {
   }
   if (id === "leave") return leaveSeat(pid, false);
   if (id === "vote") return cycleVote(pid);
-  if (id === "menu") return openMenu(pid);
+  if (id.indexOf("mo_") === 0) return MONO.button(pid, id);
+  if (id === "menu") return MONO.isSeated(pid) ? MONO.openMenu(pid) : openMenu(pid);
   if (id === "rank") return openRanking(pid);
   if (id.indexOf("v_") === 0) return castVote(pid, id.slice(2));
   if (id === "left") return moveCursor(p, -1);
@@ -4233,7 +4251,7 @@ var HELP = [
   "カードラウンジ - コマンド一覧（画面のボタンでも操作できます）:",
   "!sit [卓番号] 着席  !leave 離席  !vote 1-4 投票  !tables 卓一覧  !stats 戦績",
   "!play 1 3 5（手札の番号）  !pass  !draw  !doubt  !uno  !color r|b|y|g  !pick 番号",
-  "ボードゲーム卓（オセロ / 将棋）: !bg でヘルプ",
+  "ボードゲーム卓（オセロ / 将棋）: !bg でヘルプ   不動産王: !mono でヘルプ",
   "B 投票 / 矢印 移動 / 上 選択 / Z 出す / X パス・引く / C ダウト / V UNO。自分のカードを右クリックでも選べます。",
 ];
 function handleCommand(pid, text) {
@@ -5463,6 +5481,1506 @@ return {
 })();
 
 /* =========================================================================
+ * [10.6] ESTATE  不動産王（2〜6人の不動産ボードゲーム。足りない分は Bot）
+ *   名前空間 MONO に閉じ込めてあり、[11] CALLBACKS から MONO.tick などを呼ぶ。
+ *   盤は 1 辺 9 マス（全 32 マス）、20x20 ブロック。CFG.boardOrigin が null なら
+ *   ホールの南に建てる別館の中に自動で置く。コインはカードと共通（"coins"）。
+ * ========================================================================= */
+var MONO = (function () {
+// ---------------------------------------------------------------------
+// 1. 設定
+// ---------------------------------------------------------------------
+var CFG = {
+  // 盤の左下隅（x, z が一番小さい角）のブロック座標 [x, y, z]。盤は x, z とも +0〜+19 に作られ、y の高さに置かれる。
+  //   null = ホールの南の壁につながる別館の中に自動で置く（床の上に直接）
+  //   例: boardOrigin: [100, 5, 100]（周囲 4 ブロックは空けておく。座席は盤の外側 2〜3 ブロック）
+  boardOrigin: null,
+
+  title: "不動産王",
+  turnTimeMs: 45000,     // サイコロ前・行動後の持ち時間
+  buyTimeMs: 25000,      // 購入するかどうか
+  debtTimeMs: 45000,     // 支払いが足りないとき、売却・抵当で資金を作る時間
+  tradeTimeMs: 30000,    // 交渉の返事を待つ時間
+  maxTimeouts: 3,        // 時間切れがこの回数に達したら Bot に交代
+  botDelayMs: 1000,
+  stepMs: 200,           // コマが 1 マス進む時間
+  diceMs: 900,           // サイコロを転がす演出の時間
+  awayDist: 34,          // 盤の中心からこれ以上離れると離席あつかい
+  awayGraceMs: 15000,
+  viewDist: 30,          // この距離以内なら観戦の HUD を出す
+  resultShowMs: 15000,
+  maxMeshes: 100,        // 不動産王が使うメッシュの上限（1 人の視界 100 体まで。カード側はこの分を差し引く）
+  jailFine: 50,
+  bankHouses: 32, bankHotels: 12,
+  reward: { win: 60, play: 10 },   // コイン（カードと共通）
+
+  // ホストが変えられるルール [キー, 名前, 値の候補, 初期値]
+  ruleOpts: [
+    ["startCash", "初期所持金", [1500, 2000, 3000, 5000], 1500],
+    ["goal", "勝利目標金額（所持金）", [0, 3000, 5000, 10000], 0],
+    ["timeLimit", "制限時間（分）", [0, 15, 20, 30], 0],
+    ["goBonus", "スタート通過ボーナス", [200, 300, 400], 200],
+    ["pot", "休憩所の積立", [true, false], true],
+    ["players", "合計人数（足りない分は Bot）", [2, 3, 4, 5, 6], 4],
+  ],
+
+  camera: { enabled: true, height: 25, back: 7, fov: 62, lookYaw: 0, lookPitch: 0, blendMs: 700 },
+
+  // プレイヤーの色 [名前, 文字色, メッシュ RGB]
+  colors: [
+    ["赤", "#ff5252", [230, 60, 60]], ["青", "#448aff", [60, 110, 235]], ["緑", "#69f0ae", [50, 190, 100]],
+    ["黄", "#ffd740", [240, 200, 40]], ["紫", "#e040fb", [170, 70, 210]], ["橙", "#ffab40", [245, 140, 40]],
+  ],
+  // コマの形（箱の組み合わせ）[名前, [[幅, 高さ, 奥行き, 下からの高さ], ...]]
+  tokens: [
+    ["ポーン", [[0.5, 0.3, 0.5, 0], [0.3, 0.3, 0.3, 0.3]]],
+    ["塔", [[0.34, 0.75, 0.34, 0], [0.5, 0.12, 0.5, 0.75]]],
+    ["車", [[0.72, 0.22, 0.42, 0], [0.4, 0.2, 0.34, 0.22]]],
+    ["舟", [[0.78, 0.18, 0.36, 0], [0.08, 0.55, 0.08, 0.18]]],
+    ["ブロック", [[0.46, 0.46, 0.46, 0], [0.22, 0.22, 0.22, 0.46]]],
+    ["ピン", [[0.6, 0.1, 0.6, 0], [0.2, 0.55, 0.2, 0.1]]],
+  ],
+  glow: 0.35,
+
+  blocks: {
+    tileA: ["White Concrete", "White Wool", "Smooth Quartz"],
+    tileB: ["White Wool", "White Concrete", "Smooth Quartz"],
+    corner: ["Light Gray Concrete", "Light Gray Wool", "Stone"],
+    center: ["Lime Wool", "Lime Concrete", "Green Wool", "Grass Block"],
+    ring: ["Black Concrete", "Black Wool", "Coal Block"],
+    g0: ["Brown Concrete", "Brown Wool", "Dark Oak Planks"],
+    g1: ["Light Blue Concrete", "Light Blue Wool", "Cyan Concrete"],
+    g2: ["Pink Concrete", "Pink Wool", "Magenta Concrete"],
+    g3: ["Orange Concrete", "Orange Wool"],
+    g4: ["Red Concrete", "Red Wool"],
+    g5: ["Yellow Concrete", "Yellow Wool"],
+    g6: ["Green Concrete", "Green Wool"],
+    g7: ["Blue Concrete", "Blue Wool"],
+  },
+};
+
+// ---------------------------------------------------------------------
+// 2. 盤のデータ（32 マス）
+// ---------------------------------------------------------------------
+// カラーグループ [名前, 文字色, メッシュ RGB, 家の値段]
+var GROUPS = [
+  ["茶", "#a1887f", [120, 80, 50], 50], ["水色", "#81d4fa", [120, 200, 240], 50],
+  ["ピンク", "#f48fb1", [230, 110, 170], 100], ["オレンジ", "#ffb74d", [245, 150, 50], 100],
+  ["赤", "#ef5350", [220, 50, 50], 150], ["黄", "#fff176", [240, 220, 60], 150],
+  ["緑", "#66bb6a", [60, 160, 80], 200], ["紺", "#5c6bc0", [40, 60, 160], 200],
+];
+function P_(name, g, price, rent) { return { t: "prop", name: name, g: g, price: price, rent: rent }; }
+function S_(name) { return { t: "station", name: name, price: 200 }; }
+function U_(name) { return { t: "util", name: name, price: 150 }; }
+var TILES = [
+  { t: "go", name: "スタート" },
+  P_("さくら通り", 0, 60, [2, 10, 30, 90, 160, 250]),
+  { t: "chest", name: "町内会" },
+  P_("もみじ通り", 0, 60, [4, 20, 60, 180, 320, 450]),
+  S_("北駅"),
+  P_("みなと町", 1, 100, [6, 30, 90, 270, 400, 550]),
+  { t: "tax", name: "所得税", tax: 200 },
+  P_("しおかぜ町", 1, 120, [8, 40, 100, 300, 450, 600]),
+  { t: "jail", name: "刑務所" },
+  P_("はなぞの台", 2, 140, [10, 50, 150, 450, 625, 750]),
+  U_("電力会社"),
+  P_("ゆりが丘", 2, 160, [12, 60, 180, 500, 700, 900]),
+  S_("西駅"),
+  P_("ひまわり坂", 3, 180, [14, 70, 200, 550, 750, 950]),
+  { t: "chance", name: "チャンス" },
+  P_("たいよう坂", 3, 200, [16, 80, 220, 600, 800, 1000]),
+  { t: "park", name: "休憩所" },
+  P_("ほのお通り", 4, 220, [18, 90, 250, 700, 875, 1050]),
+  { t: "chest", name: "町内会" },
+  P_("れんが通り", 4, 240, [20, 100, 300, 750, 925, 1100]),
+  S_("南駅"),
+  P_("こがね町", 5, 260, [22, 110, 330, 800, 975, 1150]),
+  U_("水道局"),
+  P_("ひかり町", 5, 280, [24, 120, 360, 850, 1025, 1200]),
+  { t: "gojail", name: "逮捕" },
+  P_("もりの丘", 6, 300, [26, 130, 390, 900, 1100, 1275]),
+  { t: "chance", name: "チャンス" },
+  P_("みどり丘", 6, 320, [28, 150, 450, 1000, 1200, 1400]),
+  S_("東駅"),
+  P_("せいらん台", 7, 350, [35, 175, 500, 1100, 1300, 1500]),
+  { t: "tax", name: "高級品税", tax: 100 },
+  P_("ほしぞら台", 7, 400, [50, 200, 600, 1400, 1700, 2000]),
+];
+var JAIL = 8, GOJAIL = 24;
+function buyable(i) { var t = TILES[i].t; return t === "prop" || t === "station" || t === "util"; }
+var BUYABLE = [];
+for (var _i = 0; _i < 32; _i++) if (buyable(_i)) BUYABLE.push(_i);
+function groupTiles(g) { var out = []; for (var i = 0; i < 32; i++) if (TILES[i].t === "prop" && TILES[i].g === g) out.push(i); return out; }
+var TILE_COLOR = { go: [255, 235, 140], jail: [200, 200, 200], park: [170, 225, 255], gojail: [255, 170, 170], chance: [255, 214, 150], chest: [180, 210, 255], tax: [215, 215, 215], station: [235, 235, 235], util: [235, 235, 235], prop: [252, 248, 236] };
+
+// チャンス / 町内会のカード（各 13 枚）。fn(M, P, done) は処理のあと必ず done() を呼ぶ
+var CHANCE = [
+  ["スタートへ進む", function (M, P, d) { moveTo(M, P, 0, d); }],
+  ["ほしぞら台へ進む", function (M, P, d) { moveTo(M, P, 31, d); }],
+  ["ほのお通りへ進む（スタートを通過したらボーナス）", function (M, P, d) { moveTo(M, P, 17, d); }],
+  ["いちばん近い駅へ進む（持ち主がいれば通行料 2 倍）", function (M, P, d) { moveTo(M, P, nextOf(P.pos, "station"), d, { stationX2: true }); }],
+  ["いちばん近い公共会社へ進む（持ち主がいればサイコロの 10 倍）", function (M, P, d) { moveTo(M, P, nextOf(P.pos, "util"), d, { util10: true }); }],
+  ["3 マス戻る", function (M, P, d) { moveSteps(M, P, -3, function () { landOn(P, {}, d); }); }],
+  ["刑務所へ行く（スタートは通過しない）", function (M, P, d) { toJail(M, P); d(); }],
+  ["釈放カード（持っておける）", function (M, P, d) { P.jailCards++; d(); }],
+  ["銀行から配当金 $50", function (M, P, d) { gain(M, P, 50); d(); }],
+  ["ローン満期 $150 を受け取る", function (M, P, d) { gain(M, P, 150); d(); }],
+  ["スピード違反の罰金 $15", function (M, P, d) { pay(M, P, 15, "pot", "罰金", d); }],
+  ["建物の修理: 家 1 軒 $25 / ホテル 1 軒 $100", function (M, P, d) { pay(M, P, repairCost(M, P, 25, 100), "pot", "修理費", d); }],
+  ["町内会長に選ばれた: 全員に $50 ずつ払う", function (M, P, d) { payEach(M, P, 50, d); }],
+];
+var CHEST = [
+  ["スタートへ進む", function (M, P, d) { moveTo(M, P, 0, d); }],
+  ["銀行の計算ミス: $200 を受け取る", function (M, P, d) { gain(M, P, 200); d(); }],
+  ["医療費 $50 を払う", function (M, P, d) { pay(M, P, 50, "pot", "医療費", d); }],
+  ["株を売って $50 を受け取る", function (M, P, d) { gain(M, P, 50); d(); }],
+  ["釈放カード（持っておける）", function (M, P, d) { P.jailCards++; d(); }],
+  ["刑務所へ行く（スタートは通過しない）", function (M, P, d) { toJail(M, P); d(); }],
+  ["誕生日: 全員から $10 ずつもらう", function (M, P, d) { collectEach(M, P, 10, d); }],
+  ["税金の還付 $20 を受け取る", function (M, P, d) { gain(M, P, 20); d(); }],
+  ["保険の満期 $100 を受け取る", function (M, P, d) { gain(M, P, 100); d(); }],
+  ["入院費 $100 を払う", function (M, P, d) { pay(M, P, 100, "pot", "入院費", d); }],
+  ["学費 $50 を払う", function (M, P, d) { pay(M, P, 50, "pot", "学費", d); }],
+  ["道路の修理: 家 1 軒 $40 / ホテル 1 軒 $115", function (M, P, d) { pay(M, P, repairCost(M, P, 40, 115), "pot", "修理費", d); }],
+  ["遺産 $100 を相続する", function (M, P, d) { gain(M, P, 100); d(); }],
+];
+
+// ---------------------------------------------------------------------
+// 3. 共通ユーティリティ
+// ---------------------------------------------------------------------
+function now() { try { return api.now(); } catch (e) { return Date.now(); } }
+function msg(pid, text, color) { try { api.sendMessage(pid, text, { color: color || "#e0e0e0" }); } catch (e) {} }
+function pname(pid) { try { return api.getEntityName(pid) || "Player"; } catch (e) { return "Player"; } }
+function ppos(pid) { try { return api.getPosition(pid); } catch (e) { return null; } }
+function dist2(a, b) { var dx = a[0] - b[0], dz = a[2] - b[2]; return dx * dx + dz * dz; }
+function rnd(n) { return Math.floor(Math.random() * n); }
+function money(n) { return "$" + n; }
+function S(str, color, bold, size) { var st = { color: color || "#e0e0e0" }; if (bold) st.fontWeight = "700"; if (size) st.fontSize = size; return { str: str, style: st }; }
+function shuffle(a) { for (var i = a.length - 1; i > 0; i--) { var j = rnd(i + 1), t = a[i]; a[i] = a[j]; a[j] = t; } return a; }
+function btn(id, icon, key, desc) { return { id: id, icon: icon, keycode: key, description: desc }; }
+
+var B = {};
+function resolveBlocks() {
+  for (var key in CFG.blocks) {
+    var list = CFG.blocks[key], pick = list[list.length - 1];
+    for (var i = 0; i < list.length; i++) {
+      var ok = false;
+      try { ok = api.blockNameToBlockId(list[i], true) != null; } catch (e) { ok = false; }
+      if (ok) { pick = list[i]; break; }
+    }
+    B[key] = pick;
+  }
+}
+
+// フック（カード側から渡される）
+var H = { onSit: null, otherSeated: null, layout: null, anchor: null, hudBusy: null, onHudRelease: null, rank: null };
+
+// ---------------------------------------------------------------------
+// 4. メッシュ（上限管理・見える人の制御）
+// ---------------------------------------------------------------------
+var MESH_COUNT = 0;
+var MESHES = {}; // eid -> true
+var VISKEY = {};
+function boxOpts(w, h, d, col) {
+  var g = CFG.glow;
+  return { width: w, height: h, depth: d, diffuseColor: col, emissiveColor: col.map(function (c) { return Math.round(c * g); }) };
+}
+function meshY(baseY, h) { return H.anchor === "bottom" ? baseY : baseY + h / 2; }
+function mkBox(w, h, d, col, pos, prompt) {
+  if (MESH_COUNT >= CFG.maxMeshes) return null;
+  var id = null;
+  try { id = api.attemptCreateMeshEntity("Box", boxOpts(w, h, d, col), ""); } catch (e) { id = null; }
+  if (id === null || id === undefined) return null;
+  MESH_COUNT++;
+  MESHES[id] = true;
+  try {
+    api.setPosition(id, pos[0], meshY(pos[1], h), pos[2]);
+    api.setTargetedPlayerSettingForEveryone(id, "canAttack", false, true);
+    if (prompt) {
+      api.setTargetedPlayerSettingForEveryone(id, "interactable", true, true);
+      api.setTargetedPlayerSettingForEveryone(id, "interactionPrompt", prompt, true);
+    }
+  } catch (e) {}
+  hideNew(id);
+  return id;
+}
+function delMesh(id) {
+  if (id === null || id === undefined || !MESHES[id]) return;
+  try { api.deleteMeshEntity(id); } catch (e) {}
+  delete MESHES[id];
+  delete TAGKEY[id];
+  MESH_COUNT = Math.max(0, MESH_COUNT - 1);
+}
+function movMesh(id, x, y, z, h) { try { api.setPosition(id, x, meshY(y, h), z); } catch (e) {} }
+var TAGKEY = {};
+function setTag(id, content, bg) {
+  if (id === null || id === undefined) return;
+  var o = content ? { content: content, backgroundColor: bg || "#263238" } : null;
+  var k = JSON.stringify(o);
+  if (TAGKEY[id] === k) return;
+  TAGKEY[id] = k;
+  try { api.setTargetedPlayerSettingForEveryone(id, "nameTagInfo", o, true); } catch (e) {}
+}
+// 席についている人には、自分のゲームのメッシュだけを見せる
+function canSee(pid) {
+  if (seatOf(pid) >= 0) return true;
+  return !(H.otherSeated && H.otherSeated(pid));
+}
+function setSee(pid, id, v) { try { api.setOtherEntitySetting(pid, id, "canSee", v); } catch (e) {} }
+function hideNew(id) {
+  var ids = api.getPlayerIds();
+  for (var i = 0; i < ids.length; i++) if (!canSee(ids[i])) setSee(ids[i], id, false);
+}
+function refreshVis() {
+  var ids = api.getPlayerIds();
+  for (var i = 0; i < ids.length; i++) {
+    var pid = ids[i], v = canSee(pid), key = v ? "1" : "0";
+    if (VISKEY[pid] === key) continue;
+    VISKEY[pid] = key;
+    for (var id in MESHES) setSee(pid, id, v);
+  }
+}
+
+// ---------------------------------------------------------------------
+// 5. 盤の形（マスの範囲・向き）
+// ---------------------------------------------------------------------
+var M = null; // 卓（1 つ）
+// マス i の範囲 { x0, x1, z0, z1, cx, cz, inw: 内向き, al: 辺に沿う向き, corner }
+function rect(i) {
+  var ox = M.ox, oz = M.oz, r;
+  if (i === 0) r = [ox + 17, ox + 19, oz, oz + 2];
+  else if (i < 8) { var a = ox + 17 - 2 * i; r = [a, a + 1, oz, oz + 2]; }
+  else if (i === 8) r = [ox, ox + 2, oz, oz + 2];
+  else if (i < 16) { var b = oz + 3 + 2 * (i - 9); r = [ox, ox + 2, b, b + 1]; }
+  else if (i === 16) r = [ox, ox + 2, oz + 17, oz + 19];
+  else if (i < 24) { var c = ox + 3 + 2 * (i - 17); r = [c, c + 1, oz + 17, oz + 19]; }
+  else if (i === 24) r = [ox + 17, ox + 19, oz + 17, oz + 19];
+  else { var d = oz + 17 - 2 * (i - 24); r = [ox + 17, ox + 19, d, d + 1]; }
+  var side = i < 8 ? 0 : i < 16 ? 1 : i < 24 ? 2 : 3;
+  var inw = [[0, 1], [1, 0], [0, -1], [-1, 0]][side], al = [[1, 0], [0, 1], [1, 0], [0, 1]][side];
+  return { x0: r[0], x1: r[1], z0: r[2], z1: r[3], cx: (r[0] + r[1] + 1) / 2, cz: (r[2] + r[3] + 1) / 2, inw: inw, al: al, corner: i % 8 === 0 };
+}
+// マスの中の点（a: 辺に沿う方向, d: 内向き方向。中心からのずれ）
+function pt(i, a, d) { var R = rect(i); return [R.cx + R.al[0] * a + R.inw[0] * d, M.oy + 1, R.cz + R.al[1] * a + R.inw[1] * d]; }
+// コマの置き場所（同じマスに最大 6 個）
+function tokenSpot(i, slot, jailed) {
+  var R = rect(i);
+  if (R.corner) {
+    if (i === JAIL && jailed) return pt(i, -0.7 + (slot % 3) * 0.7, 0.9);
+    return pt(i, -0.8 + (slot % 3) * 0.8, slot < 3 ? -0.9 : -0.1);
+  }
+  return pt(i, slot % 2 ? 0.48 : -0.48, -1.15 + Math.floor(slot / 2) * 0.62);
+}
+
+// ---------------------------------------------------------------------
+// 6. 卓の生成と描画
+// ---------------------------------------------------------------------
+var BC = {};
+function setB(x, y, z, name) {
+  var k = x + "," + y + "," + z;
+  if (BC[k] === name) return;
+  try { api.setBlock(x, y, z, name); BC[k] = name; } catch (e) {}
+}
+function initTable() {
+  var o = CFG.boardOrigin;
+  if (!o) { o = H.layout ? H.layout() : null; if (!o) return false; }
+  resolveBlocks();
+  M = {
+    ox: o[0], oy: o[1], oz: o[2], center: [o[0] + 10, o[1], o[2] + 10],
+    seats: [null, null, null, null, null, null], host: null, phase: "idle", rules: defaultRules(),
+    built: false, plates: [], plateCol: [], dice: [], status: null, houseM: {},
+    players: [], turn: 0, own: {}, pot: 0, diceV: [1, 1], doubles: 0, q: [], log: [],
+    deadline: 0, botAt: 0, trade: null, debt: null, startAt: 0, endAt: 0, rolled: false, rolling: 0,
+  };
+  M.seatPos = [
+    [M.ox + 6.5, M.oy, M.oz - 2.5], [M.ox + 13.5, M.oy, M.oz - 2.5], [M.ox + 22.5, M.oy, M.oz + 10],
+    [M.ox + 13.5, M.oy, M.oz + 22.5], [M.ox + 6.5, M.oy, M.oz + 22.5], [M.ox - 2.5, M.oy, M.oz + 10],
+  ];
+  return true;
+}
+function defaultRules() { var r = {}; CFG.ruleOpts.forEach(function (o) { r[o[0]] = o[3]; }); return r; }
+function buildBoard() {
+  var b;
+  try { b = api.getBlock(M.ox, M.oy, M.oz); } catch (e) { return; }
+  if (b === "Unloaded") return;
+  var x, z, y;
+  // 盤のまわり 1 マスは黒い縁取り、盤の上は空ける
+  for (x = M.ox - 1; x <= M.ox + 20; x++) for (z = M.oz - 1; z <= M.oz + 20; z++) {
+    for (y = M.oy + 1; y <= M.oy + 3; y++) setB(x, y, z, "Air");
+    var on = x >= M.ox && x <= M.ox + 19 && z >= M.oz && z <= M.oz + 19;
+    if (!on) setB(x, M.oy, z, B.ring);
+    else if (x >= M.ox + 3 && x <= M.ox + 16 && z >= M.oz + 3 && z <= M.oz + 16) setB(x, M.oy, z, B.center);
+  }
+  for (var i = 0; i < 32; i++) {
+    var R = rect(i), T = TILES[i];
+    for (x = R.x0; x <= R.x1; x++) for (z = R.z0; z <= R.z1; z++) {
+      var band = T.t === "prop" && ((R.inw[1] === 1 && z === R.z1) || (R.inw[1] === -1 && z === R.z0) || (R.inw[0] === 1 && x === R.x1) || (R.inw[0] === -1 && x === R.x0));
+      setB(x, M.oy, z, band ? B["g" + T.g] : R.corner ? B.corner : (i % 2 ? B.tileA : B.tileB));
+    }
+  }
+  // マスの札（名前・値段・持ち主）
+  for (i = 0; i < 32; i++) {
+    var Rr = rect(i), w = Rr.corner ? 2.2 : 1.7, dp = Rr.corner ? 2.2 : 0.62;
+    var sx = Rr.corner ? w : (Rr.al[0] ? w : dp), sz = Rr.corner ? w : (Rr.al[0] ? dp : w);
+    var p = Rr.corner ? pt(i, 0, 0) : pt(i, 0, 0.05);
+    M.plates[i] = mkBox(sx, 0.05, sz, TILE_COLOR[TILES[i].t], [p[0], p[1] + 0.01, p[2]], TILES[i].name);
+    M.plateCol[i] = TILE_COLOR[TILES[i].t];
+  }
+  // 中央: サイコロ 2 個と状況ボード
+  for (var k = 0; k < 2; k++) M.dice[k] = mkBox(0.9, 0.9, 0.9, [250, 250, 250], [M.center[0] - 0.9 + 1.8 * k, M.oy + 1.05, M.center[2] + 1.5], "サイコロ");
+  M.status = mkBox(5, 0.08, 1.6, [30, 70, 40], [M.center[0], M.oy + 1.02, M.center[2] - 2], CFG.title);
+  M.built = true;
+  M.plateKey = [];
+  render();
+}
+
+function ownerOf(i) { var o = M.own[i]; return o ? o.o : -1; }
+function render() {
+  if (!M.built) return;
+  var i, P;
+  // 札: 持ち主の色、抵当は灰色。名札に名前・値段・持ち主・家の数
+  for (i = 0; i < 32; i++) {
+    var T = TILES[i], o = M.own[i], own = o && o.o >= 0 ? M.players[o.o] : null, lines;
+    var col = TILE_COLOR[T.t], bg = "#37474f", fg = "#ffffff";
+    if (buyable(i)) {
+      if (own) {
+        col = o.m ? [120, 120, 120] : CFG.colors[own.c][2];
+        bg = o.m ? "#616161" : "#1b1b1b"; fg = o.m ? "#e0e0e0" : CFG.colors[own.c][1];
+        lines = [S(T.name + "\n", "#ffffff", true, "12px"), S(own.name + (o.m ? " 抵当中" : o.h === 5 ? " ホテル" : o.h ? " 家" + o.h : ""), fg, true, "11px")];
+      } else {
+        lines = [S(T.name + "\n", T.t === "prop" ? GROUPS[T.g][1] : "#ffffff", true, "12px"), S(money(T.price), "#ffd54f", true, "11px")];
+        bg = "#263238";
+      }
+    } else {
+      var sub = T.t === "tax" ? money(T.tax) : T.t === "park" && M.rules.pot ? "積立 " + money(M.pot) : T.t === "go" ? "+" + money(M.rules.goBonus) : "";
+      lines = [S(T.name + (sub ? "\n" : ""), "#ffffff", true, "12px")];
+      if (sub) lines.push(S(sub, "#ffd54f", true, "11px"));
+    }
+    var key = JSON.stringify([col, lines]);
+    if (M.plateKey[i] !== key) {
+      if (JSON.stringify(col) !== JSON.stringify(M.plateCol[i])) {
+        // 色が変わったら作り直す（メッシュの色は作るときにしか決められない）
+        var Rr = rect(i), w = Rr.corner ? 2.2 : 1.7, dp = Rr.corner ? 2.2 : 0.62;
+        var sx = Rr.corner ? w : (Rr.al[0] ? w : dp), sz = Rr.corner ? w : (Rr.al[0] ? dp : w), p = Rr.corner ? pt(i, 0, 0) : pt(i, 0, 0.05);
+        delMesh(M.plates[i]);
+        M.plates[i] = mkBox(sx, 0.05, sz, col, [p[0], p[1] + 0.01, p[2]], T.name);
+        M.plateCol[i] = col;
+      }
+      M.plateKey[i] = key;
+      setTag(M.plates[i], lines, bg);
+    }
+  }
+  // 家・ホテル
+  for (i = 0; i < 32; i++) {
+    if (TILES[i].t !== "prop") continue;
+    var h = M.own[i] && M.own[i].o >= 0 ? M.own[i].h : 0, cur = M.houseM[i];
+    if (cur && cur.h === h) continue;
+    if (cur) cur.ids.forEach(delMesh);
+    var ids = [];
+    if (h === 5) {
+      var hp = pt(i, 0, 1), al = rect(i).al;
+      var hb = mkBox(al[0] ? 1.4 : 0.6, 0.55, al[0] ? 0.6 : 1.4, [200, 30, 30], hp, "ホテル");
+      var hr = mkBox(al[0] ? 1.5 : 0.7, 0.12, al[0] ? 0.7 : 1.5, [120, 15, 15], [hp[0], hp[1] + 0.55, hp[2]], "ホテル");
+      if (hb !== null) ids.push(hb);
+      if (hr !== null) ids.push(hr);
+    } else for (var k = 0; k < h; k++) {
+      var p2 = pt(i, -0.72 + k * 0.48, 1);
+      var body = mkBox(0.36, 0.24, 0.36, [245, 240, 225], p2, "家");
+      var roof = mkBox(0.42, 0.14, 0.42, [40, 150, 60], [p2[0], p2[1] + 0.24, p2[2]], "家");
+      if (body !== null) ids.push(body);
+      if (roof !== null) ids.push(roof);
+    }
+    M.houseM[i] = { h: h, ids: ids };
+  }
+  // コマの名札
+  for (var pi = 0; pi < M.players.length; pi++) {
+    P = M.players[pi];
+    if (P.tok.length) setTag(P.tok[P.tok.length - 1], [S(P.name, CFG.colors[P.c][1], true, "11px")], "#111111");
+  }
+  renderCenter();
+}
+function renderCenter() {
+  if (!M.built) return;
+  var cur = M.phase === "play" ? M.players[M.turn] : null;
+  var lines = [S(CFG.title + "\n", "#ffd54f", true, "20px")];
+  if (M.phase === "play") {
+    lines.push(S("手番: ", "#ffffff", true, "13px"), S(cur.name + "\n", CFG.colors[cur.c][1], true, "13px"));
+    if (M.rules.pot) lines.push(S("休憩所の積立 " + money(M.pot) + "\n", "#ffd54f", false, "12px"));
+    if (M.rules.timeLimit) lines.push(S("残り " + clock(M.startAt + M.rules.timeLimit * 60000 - now()) + "\n", "#80cbc4", false, "12px"));
+    if (M.rules.goal) lines.push(S("目標 " + money(M.rules.goal), "#80cbc4", false, "12px"));
+  } else if (M.phase === "lobby") lines.push(S("参加者を募集中（" + humansSeated() + " 人）", "#80cbc4", true, "13px"));
+  else if (M.phase === "over") lines.push(S("ゲーム終了", "#ffd54f", true, "13px"));
+  else lines.push(S("Z キーまたは !mosit で参加", "#b0bec5", true, "12px"));
+  setTag(M.status, lines, "#1b3a24");
+  for (var k = 0; k < 2; k++) {
+    var v = M.rolling > now() ? 1 + rnd(6) : M.diceV[k];
+    setTag(M.dice[k], [S(String(v), "#111111", true, "26px")], "#fafafa");
+  }
+}
+function clock(ms) { ms = Math.max(0, ms); var s = Math.ceil(ms / 1000); return Math.floor(s / 60) + ":" + ("0" + (s % 60)).slice(-2); }
+
+// コマ
+function makeToken(P) {
+  var shape = CFG.tokens[P.c][1], col = CFG.colors[P.c][2], p = spotOf(P);
+  P.tok = []; P.tokOff = [];
+  for (var k = 0; k < shape.length; k++) {
+    var s = shape[k], id = mkBox(s[0], s[1], s[2], col, [p[0], p[1] + s[3], p[2]], P.name + " のコマ");
+    if (id !== null) { P.tok.push(id); P.tokOff.push(s); }
+  }
+  P.at = p.slice();
+}
+function killToken(P) { (P.tok || []).forEach(delMesh); P.tok = []; P.tokOff = []; P.anim = null; }
+function slotOf(P) {
+  var n = 0;
+  for (var i = 0; i < M.players.length; i++) { var Q = M.players[i]; if (Q === P) break; if (!Q.out && Q.pos === P.pos) n++; }
+  return n;
+}
+function spotOf(P) { return tokenSpot(P.pos, slotOf(P), P.jail > 0); }
+function placeToken(P, p) {
+  P.at = p.slice();
+  for (var k = 0; k < P.tok.length; k++) movMesh(P.tok[k], p[0], p[1] + P.tokOff[k][3], p[2], P.tokOff[k][1]);
+}
+// なめらかに次の位置へ（tick で補間）
+function glide(P, dur) { P.anim = { from: P.at.slice(), to: spotOf(P), t0: now(), dur: dur }; }
+function animTokens() {
+  var t = now();
+  for (var i = 0; i < M.players.length; i++) {
+    var P = M.players[i];
+    if (!P.anim || !P.tok.length) continue;
+    var a = P.anim, k = Math.min(1, (t - a.t0) / a.dur), hop = Math.sin(k * Math.PI) * 0.35;
+    placeToken(P, [a.from[0] + (a.to[0] - a.from[0]) * k, a.from[1] + (a.to[1] - a.from[1]) * k + hop, a.from[2] + (a.to[2] - a.from[2]) * k]);
+    if (k >= 1) { placeToken(P, a.to); P.anim = null; }
+  }
+}
+// 同じマスのコマを並べ直す
+function settleTokens() { M.players.forEach(function (P) { if (!P.out && P.tok.length && !P.anim) glide(P, 150); }); }
+
+// ---------------------------------------------------------------------
+// 7. 座席・参加
+// ---------------------------------------------------------------------
+function seatOf(pid) {
+  if (!M) return -1;
+  for (var s = 0; s < 6; s++) if (M.seats[s] && M.seats[s].pid === pid) return s;
+  return -1;
+}
+function playerOf(pid) {
+  if (!M || M.phase !== "play") return null;
+  for (var i = 0; i < M.players.length; i++) if (M.players[i].pid === pid && !M.players[i].bot) return M.players[i];
+  return null;
+}
+function humansSeated() { var n = 0; for (var s = 0; s < 6; s++) if (M.seats[s]) n++; return n; }
+function viewers() {
+  var ids = api.getPlayerIds(), out = [], d2 = CFG.viewDist * CFG.viewDist;
+  for (var i = 0; i < ids.length; i++) {
+    var p = ppos(ids[i]);
+    if (seatOf(ids[i]) >= 0 || (p && dist2(p, M.center) <= d2)) out.push(ids[i]);
+  }
+  return out;
+}
+function say(text, color) {
+  M.log.push([text, color || "#e0e0e0"]);
+  if (M.log.length > 5) M.log.shift();
+  var v = viewers();
+  for (var i = 0; i < v.length; i++) msg(v[i], "[" + CFG.title + "] " + text, color);
+}
+function near(pid, d) { var p = ppos(pid); return !!(M && M.built && p && dist2(p, M.center) <= d * d); }
+
+function sit(pid) {
+  if (!M || !M.built) { msg(pid, "盤の準備中です"); return; }
+  if (seatOf(pid) >= 0) { msg(pid, "すでに参加しています"); return; }
+  var free = -1;
+  for (var s = 0; s < 6; s++) if (!M.seats[s]) { free = s; break; }
+  if (M.phase === "over") { msg(pid, "結果表示中です。少し待ってください"); return; }
+  if (M.phase === "play") {
+    // 試合中は Bot の代わりに入れる
+    var bi = -1;
+    for (var i = 0; i < M.players.length; i++) if (M.players[i].bot && !M.players[i].out && M.players[i].si < 0) { bi = i; break; }
+    if (bi < 0 || free < 0) { msg(pid, "対局中です。観戦してください（空いている Bot 枠がありません）"); return; }
+    if (H.onSit) try { H.onSit(pid); } catch (e) {}
+    M.seats[free] = { pid: pid, name: pname(pid) };
+    var P = M.players[bi];
+    P.bot = false; P.pid = pid; P.si = free; P.name = pname(pid); P.timeouts = 0;
+    seatPlayer(pid, free);
+    say(P.name + " が Bot から " + CFG.colors[P.c][0] + " のコマを引き継ぎました", "#80cbc4");
+    render();
+    return;
+  }
+  if (free < 0) { msg(pid, "満席です"); return; }
+  if (H.onSit) try { H.onSit(pid); } catch (e) {}
+  M.seats[free] = { pid: pid, name: pname(pid) };
+  if (M.host === null) M.host = pid;
+  M.phase = "lobby";
+  seatPlayer(pid, free);
+  say(pname(pid) + " が参加しました（" + humansSeated() + " 人）", "#80cbc4");
+  msg(pid, M.host === pid ? "あなたがホストです。B キーのメニューでルールを決め、Z キーで開始できます" : "ホストの開始を待っています", "#ffee58");
+  renderCenter();
+}
+function seatPlayer(pid, s) {
+  var sp = M.seatPos[s];
+  try { api.setPosition(pid, sp[0], sp[1], sp[2]); } catch (e) {}
+  setCamera(pid);
+  refreshVis();
+}
+function stand(pid, reason) {
+  var s = seatOf(pid); if (s < 0) return;
+  var name = M.seats[s].name;
+  M.seats[s] = null;
+  standCleanup.push(pid);
+  if (M.phase === "play") {
+    var P = null;
+    for (var i = 0; i < M.players.length; i++) if (M.players[i].pid === pid && !M.players[i].bot) P = M.players[i];
+    if (P) {
+      P.bot = true; P.si = -1; P.name = name + "(Bot)";
+      say(name + " が退席（" + reason + "）。Bot が引き継ぎます", "#ffcc80");
+      if (M.trade && (M.trade.to === M.players.indexOf(P))) botAnswerTrade();
+      M.botAt = now() + CFG.botDelayMs;
+    }
+    if (humansSeated() === 0) { say("参加者がいなくなったためゲームを終了しました"); resetGame(); }
+  } else {
+    say(name + " が退席しました（" + reason + "）");
+    if (humansSeated() === 0) { M.phase = "idle"; M.host = null; M.rules = defaultRules(); }
+  }
+  if (M.host === pid) { M.host = null; for (var k = 0; k < 6; k++) if (M.seats[k]) { M.host = M.seats[k].pid; msg(M.host, "あなたが新しいホストです", "#ffee58"); break; } }
+  render();
+}
+
+// ---------------------------------------------------------------------
+// 8. 試合の進行
+// ---------------------------------------------------------------------
+function startGame(pid) {
+  if (M.phase !== "lobby") { msg(pid, "開始できる状態ではありません"); return; }
+  if (pid !== M.host) { msg(pid, "開始できるのはホストだけです"); return; }
+  var list = [];
+  for (var s = 0; s < 6; s++) if (M.seats[s]) list.push({ pid: M.seats[s].pid, name: M.seats[s].name, si: s, bot: false });
+  var total = Math.max(list.length, Math.max(2, M.rules.players));
+  var bn = 1;
+  while (list.length < total && list.length < 6) list.push({ pid: null, name: "Bot" + bn++, si: -1, bot: true });
+  shuffle(list);
+  M.players = list.map(function (x, i) {
+    return { pid: x.pid, name: x.name, si: x.si, bot: x.bot, c: i, cash: M.rules.startCash, pos: 0, jail: 0, jailCards: 0, out: false, outAt: 0, timeouts: 0, tok: [], tokOff: [], at: null, anim: null };
+  });
+  M.own = {};
+  BUYABLE.forEach(function (i) { M.own[i] = { o: -1, h: 0, m: false }; });
+  M.bankH = CFG.bankHouses; M.bankHotel = CFG.bankHotels;
+  M.pot = 0; M.q = []; M.trade = null; M.debt = null; M.log = []; M.drafts = {};
+  M.decks = { chance: shuffle(CHANCE.slice()), chest: shuffle(CHEST.slice()) };
+  M.phase = "play"; M.turn = 0; M.startAt = now();
+  M.players.forEach(makeToken);
+  say("ゲーム開始！ 順番: " + M.players.map(function (P) { return P.name + "(" + CFG.colors[P.c][0] + ")"; }).join(" → "), "#a5d6a7");
+  say("ルール: " + rulesText(), "#b0bec5");
+  beginTurn();
+}
+function rulesText() {
+  var r = M.rules;
+  return "初期 " + money(r.startCash) + " / 目標 " + (r.goal ? money(r.goal) : "なし") + " / 時間 " + (r.timeLimit ? r.timeLimit + "分" : "なし") +
+    " / スタート +" + money(r.goBonus) + " / 積立 " + (r.pot ? "ON" : "OFF");
+}
+function cur() { return M.players[M.turn]; }
+function live() { return M.players.filter(function (P) { return !P.out; }); }
+function setPhase(ph, ms) {
+  M.sub = ph;
+  M.deadline = now() + (ms || CFG.turnTimeMs);
+  M.botAt = now() + CFG.botDelayMs;
+}
+function beginTurn() {
+  var P = cur();
+  M.doubles = 0; M.rolled = false;
+  setPhase(P.jail ? "jail" : "roll");
+  if (!P.bot) { try { api.queueMiddleTextLower(P.pid, "あなたの番です", 1500); } catch (e) {} }
+  render();
+}
+function busy() { return M.q.length > 0 || M.rolling > now(); }
+function later(ms, fn) {
+  var last = M.q.length ? M.q[M.q.length - 1].at : now();
+  M.q.push({ at: Math.max(last, now()) + ms, fn: fn });
+}
+function runQueue() {
+  while (M.q.length && M.q[0].at <= now()) {
+    var it = M.q.shift();
+    it.fn();
+    if (M.phase !== "play") { M.q = []; return; }
+  }
+}
+
+// サイコロ
+function rollDice(cb) {
+  var a = 1 + rnd(6), b = 1 + rnd(6);
+  M.rolling = now() + CFG.diceMs;
+  M.diceV = [a, b];
+  later(CFG.diceMs, function () { renderCenter(); cb(a, b); });
+}
+function actRoll() {
+  var P = cur();
+  if (M.sub !== "roll" || busy()) return;
+  M.rolled = true;
+  M.sub = "moving";
+  rollDice(function (a, b) {
+    var dbl = a === b;
+    say(P.name + " のサイコロ: " + a + " と " + b + (dbl ? "（ゾロ目）" : ""), "#e0e0e0");
+    if (dbl) {
+      M.doubles++;
+      if (M.doubles >= 3) { say(P.name + " はゾロ目が 3 回続いたので刑務所へ", "#ff8a80"); toJail(M, P); endAction(); return; }
+    }
+    M.lastDice = a + b;
+    moveSteps(M, P, a + b, function () { landOn(P, {}, endAction); }, true);
+  });
+}
+// 刑務所での行動: k = "roll" / "pay" / "card"
+function actJail(k) {
+  var P = cur();
+  if (M.sub !== "jail" || busy()) return;
+  if (k === "pay") {
+    if (P.cash < CFG.jailFine) { msg(P.pid, "所持金が足りません"); return; }
+    P.cash -= CFG.jailFine; addPot(CFG.jailFine);
+    P.jail = 0; say(P.name + " は保釈金 " + money(CFG.jailFine) + " を払って出所", "#80cbc4");
+    settleTokens(); setPhase("roll"); render(); return;
+  }
+  if (k === "card") {
+    if (!P.jailCards) { msg(P.pid, "釈放カードを持っていません"); return; }
+    P.jailCards--; P.jail = 0; say(P.name + " は釈放カードを使って出所", "#80cbc4");
+    settleTokens(); setPhase("roll"); render(); return;
+  }
+  M.sub = "moving";
+  rollDice(function (a, b) {
+    say(P.name + " のサイコロ: " + a + " と " + b, "#e0e0e0");
+    if (a === b) {
+      P.jail = 0; say(P.name + " はゾロ目で出所", "#80cbc4");
+      M.rolled = true; M.doubles = 3; // 出所のゾロ目では振り直さない
+      M.lastDice = a + b;
+      moveSteps(M, P, a + b, function () { landOn(P, {}, endAction); }, true);
+      return;
+    }
+    P.jail++;
+    if (P.jail > 3) {
+      say(P.name + " は 3 回失敗したので保釈金 " + money(CFG.jailFine) + " を払って出所", "#ffcc80");
+      pay(M, P, CFG.jailFine, "pot", "保釈金", function () {
+        if (P.out) return endAction();
+        P.jail = 0; M.rolled = true; M.doubles = 3; M.lastDice = a + b;
+        moveSteps(M, P, a + b, function () { landOn(P, {}, endAction); }, true);
+      });
+      return;
+    }
+    M.rolled = true; M.doubles = 3;
+    endAction();
+  });
+}
+// 行動が終わったら: ゾロ目ならもう一度、そうでなければ「ターン終了」待ち
+function endAction() {
+  if (M.phase !== "play") return;
+  var P = cur();
+  if (P.out) { nextTurn(); return; }
+  if (checkGoal()) return;
+  if (M.doubles > 0 && M.doubles < 3 && !P.jail) { setPhase("roll"); render(); return; }
+  setPhase("post"); render();
+}
+function actEnd() {
+  if (M.sub !== "post" || busy()) return;
+  nextTurn();
+}
+function nextTurn() {
+  if (M.phase !== "play") return;
+  if (live().length <= 1) { finish(live()[0] || null, "最後の 1 人になりました"); return; }
+  if (M.trade) cancelTrade("ターンが変わったため");
+  do { M.turn = (M.turn + 1) % M.players.length; } while (M.players[M.turn].out);
+  beginTurn();
+}
+
+// 移動
+function moveSteps(M_, P, n, done, fromDice) {
+  var dir = n < 0 ? -1 : 1, cnt = Math.abs(n);
+  for (var k = 0; k < cnt; k++) {
+    later(CFG.stepMs, function () {
+      P.pos = (P.pos + dir + 32) % 32;
+      if (dir > 0 && P.pos === 0) { gain(M, P, M.rules.goBonus); say(P.name + " がスタートを通過: +" + money(M.rules.goBonus), "#a5d6a7"); }
+      glide(P, CFG.stepMs);
+    });
+  }
+  later(CFG.stepMs + 60, function () { settleTokens(); done(); });
+}
+function moveTo(M_, P, target, done, opt) {
+  var n = (target - P.pos + 32) % 32;
+  if (n === 0) n = 32;
+  moveSteps(M, P, n, function () { landOn(P, opt || {}, done); });
+}
+function nextOf(pos, type) { for (var k = 1; k <= 32; k++) { var i = (pos + k) % 32; if (TILES[i].t === type) return i; } return pos; }
+function toJail(M_, P) {
+  P.pos = JAIL; P.jail = 1; M.doubles = 3;
+  glide(P, 500);
+  say(P.name + " は刑務所に入りました", "#ff8a80");
+}
+
+// 止まったマスの処理
+function landOn(P, opt, done) {
+  var i = P.pos, T = TILES[i];
+  if (buyable(i)) {
+    var o = M.own[i];
+    if (o.o < 0) {
+      if (P.cash >= T.price) { M.offer = i; setPhase("buy", CFG.buyTimeMs); M.buyDone = done; render(); return; }
+      say(P.name + " は " + T.name + "（" + money(T.price) + "）を買うお金がありません", "#b0bec5");
+      return done();
+    }
+    if (o.o === M.players.indexOf(P)) return done();
+    if (o.m) { say(T.name + " は抵当中なので通行料はありません", "#b0bec5"); return done(); }
+    var r = rentOf(i, opt);
+    var owner = M.players[o.o];
+    say(P.name + " は " + owner.name + " の " + T.name + " に止まり、通行料 " + money(r) + " を払います", "#ffcc80");
+    return pay(M, P, r, o.o, "通行料", done);
+  }
+  if (T.t === "tax") { say(P.name + " は " + T.name + " " + money(T.tax) + " を払います", "#ffcc80"); return pay(M, P, T.tax, "pot", T.name, done); }
+  if (T.t === "chance" || T.t === "chest") {
+    var deck = M.decks[T.t];
+    var card = deck.shift(); deck.push(card);
+    say(P.name + " の" + T.name + "カード: " + card[0], T.t === "chance" ? "#ffcc80" : "#90caf9");
+    if (!P.bot) try { api.queueMiddleTextUpper(P.pid, T.name + ": " + card[0], 3500); } catch (e) {}
+    return later(700, function () { card[1](M, P, done); });
+  }
+  if (T.t === "gojail") { toJail(M, P); return done(); }
+  if (T.t === "park" && M.rules.pot && M.pot > 0) {
+    var amt = M.pot; M.pot = 0; gain(M, P, amt);
+    say(P.name + " が休憩所の積立 " + money(amt) + " を手に入れました", "#ffd54f");
+  }
+  done();
+}
+function countOwned(pi, type) { var n = 0; BUYABLE.forEach(function (i) { if (TILES[i].t === type && M.own[i].o === pi) n++; }); return n; }
+function hasGroup(pi, g) { return groupTiles(g).every(function (i) { return M.own[i].o === pi; }); }
+function rentOf(i, opt) {
+  var T = TILES[i], o = M.own[i];
+  opt = opt || {};
+  if (T.t === "station") { var r = 25 * Math.pow(2, countOwned(o.o, "station") - 1); return opt.stationX2 ? r * 2 : r; }
+  if (T.t === "util") { var d = M.lastDice || 7; return d * (opt.util10 || countOwned(o.o, "util") === 2 ? 10 : 4); }
+  if (o.h > 0) return T.rent[o.h];
+  return T.rent[0] * (hasGroup(o.o, T.g) ? 2 : 1);
+}
+
+// お金
+function gain(M_, P, n) { P.cash += n; }
+function addPot(n) { if (M.rules.pot) M.pot += n; }
+function repairCost(M_, P, house, hotel) {
+  var pi = M.players.indexOf(P), sum = 0;
+  BUYABLE.forEach(function (i) { var o = M.own[i]; if (o.o === pi) sum += o.h === 5 ? hotel : o.h * house; });
+  return sum;
+}
+function payEach(M_, P, n, done) {
+  var others = live().filter(function (Q) { return Q !== P; }), k = 0;
+  (function nx() {
+    if (k >= others.length || P.out) return done();
+    pay(M, P, n, M.players.indexOf(others[k++]), "支払い", nx);
+  })();
+}
+function collectEach(M_, P, n, done) {
+  var pi = M.players.indexOf(P);
+  live().forEach(function (Q) {
+    if (Q === P) return;
+    // ほかの人の支払いは、足りなければ自動で売却・抵当（それでも足りなければ破産）
+    if (Q.cash < n) autoRaise(Q, n);
+    if (Q.cash >= n) { Q.cash -= n; P.cash += n; }
+    else bankrupt(Q, pi);
+  });
+  done();
+}
+// to: プレイヤー番号 / "bank" / "pot"
+function pay(M_, P, n, to, reason, done) {
+  if (n <= 0) return done();
+  if (P.cash >= n) { transfer(P, n, to); render(); return done(); }
+  if (P !== cur() || P.bot) {
+    autoRaise(P, n);
+    if (P.cash >= n) { transfer(P, n, to); render(); return done(); }
+    bankrupt(P, typeof to === "number" ? to : -1);
+    return done();
+  }
+  // 自分の番の人間: 売却・抵当で資金を作る時間をあげる
+  M.debt = { n: n, to: to, reason: reason, done: done };
+  setPhase("debt", CFG.debtTimeMs);
+  msg(P.pid, reason + " " + money(n) + " が払えません。B キーのメニューで家を売るか土地を抵当に入れてから Z で支払ってください（X で自動、C で破産）", "#ff8a80");
+  render();
+}
+function transfer(P, n, to) {
+  P.cash -= n;
+  if (typeof to === "number" && M.players[to]) M.players[to].cash += n;
+  else if (to === "pot") addPot(n);
+}
+function actPayDebt(auto) {
+  var P = cur(), D = M.debt;
+  if (M.sub !== "debt" || !D) return;
+  if (auto) autoRaise(P, D.n);
+  if (P.cash < D.n) {
+    if (auto) { bankrupt(P, typeof D.to === "number" ? D.to : -1); M.debt = null; M.sub = "moving"; return D.done(); }
+    msg(P.pid, "まだ " + money(D.n - P.cash) + " 足りません", "#ff8a80"); return;
+  }
+  transfer(P, D.n, D.to);
+  M.debt = null; M.sub = "moving";
+  say(P.name + " は " + D.reason + " " + money(D.n) + " を支払いました", "#e0e0e0");
+  render();
+  D.done();
+}
+function actBankrupt() {
+  var P = cur(), D = M.debt;
+  if (M.sub !== "debt" || !D) return;
+  bankrupt(P, typeof D.to === "number" ? D.to : -1);
+  M.debt = null; M.sub = "moving";
+  D.done();
+}
+// 足りない分を、家の売却 → 抵当 の順で自動で作る
+function autoRaise(P, need) {
+  var pi = M.players.indexOf(P), guard = 0;
+  while (P.cash < need && guard++ < 200) {
+    var best = -1, bh = 0;
+    BUYABLE.forEach(function (i) { var o = M.own[i]; if (o.o === pi && o.h > bh && canSell(pi, i)) { bh = o.h; best = i; } });
+    if (best >= 0) { doSell(pi, best, true); continue; }
+    var mi = -1, mp = 1e9;
+    BUYABLE.forEach(function (i) { if (canMortgage(pi, i) && TILES[i].price < mp) { mp = TILES[i].price; mi = i; } });
+    if (mi >= 0) { doMortgage(pi, mi, true); continue; }
+    break;
+  }
+  render();
+}
+function bankrupt(P, toIdx) {
+  if (P.out) return;
+  var pi = M.players.indexOf(P), cred = toIdx >= 0 ? M.players[toIdx] : null;
+  // 建物は銀行へ（半額）、土地は債権者へ（いなければ銀行へ戻る）
+  BUYABLE.forEach(function (i) {
+    var o = M.own[i];
+    if (o.o !== pi) return;
+    if (o.h) { if (o.h === 5) M.bankHotel++; else M.bankH += o.h; P.cash += Math.floor((o.h * GROUPS[TILES[i].g][3]) / 2); o.h = 0; }
+    if (cred) o.o = toIdx;
+    else { o.o = -1; o.m = false; }
+  });
+  if (cred) cred.cash += Math.max(0, P.cash);
+  P.cash = 0; P.out = true; P.outAt = now();
+  killToken(P);
+  say(P.name + " は破産しました" + (cred ? "（資産は " + cred.name + " へ）" : ""), "#ff5252");
+  if (M.trade && (M.trade.from === pi || M.trade.to === pi)) cancelTrade("破産のため");
+  render();
+  if (live().length <= 1) later(300, function () { finish(live()[0] || null, "ほかの全員が破産しました"); });
+}
+
+// 購入
+function actBuy(yes) {
+  var P = cur(), i = M.offer;
+  if (M.sub !== "buy") return;
+  var done = M.buyDone;
+  M.offer = null; M.buyDone = null; M.sub = "moving";
+  if (yes && P.cash >= TILES[i].price) {
+    P.cash -= TILES[i].price;
+    M.own[i].o = M.players.indexOf(P);
+    say(P.name + " が " + TILES[i].name + " を " + money(TILES[i].price) + " で購入しました", "#a5d6a7");
+    if (TILES[i].t === "prop" && hasGroup(M.players.indexOf(P), TILES[i].g)) say(P.name + " が " + GROUPS[TILES[i].g][0] + " グループを独占しました（通行料 2 倍・建設できます）", "#ffd54f");
+  } else say(P.name + " は " + TILES[i].name + " を見送りました", "#b0bec5");
+  render();
+  done();
+}
+
+// 建設・売却・抵当（pi = プレイヤー番号）
+function groupBusy(g) { return groupTiles(g).some(function (i) { return M.own[i].h > 0; }); }
+function canBuild(pi, i) {
+  var T = TILES[i], o = M.own[i];
+  if (T.t !== "prop" || o.o !== pi || o.h >= 5 || !hasGroup(pi, T.g)) return false;
+  var gt = groupTiles(T.g);
+  if (gt.some(function (k) { return M.own[k].m; })) return false;
+  var min = Math.min.apply(null, gt.map(function (k) { return M.own[k].h; }));
+  if (o.h !== min) return false; // 均等に建てる
+  if (o.h === 4 ? M.bankHotel <= 0 : M.bankH <= 0) return false;
+  return M.players[pi].cash >= GROUPS[T.g][3];
+}
+function canSell(pi, i) {
+  var T = TILES[i], o = M.own[i];
+  if (T.t !== "prop" || o.o !== pi || o.h <= 0) return false;
+  var max = Math.max.apply(null, groupTiles(T.g).map(function (k) { return M.own[k].h; }));
+  if (o.h !== max) return false;
+  return true;
+}
+function canMortgage(pi, i) { var o = M.own[i]; return o.o === pi && !o.m && !(TILES[i].t === "prop" && groupBusy(TILES[i].g)); }
+function unmortCost(i) { return Math.ceil((TILES[i].price / 2) * 1.1); }
+function canUnmortgage(pi, i) { var o = M.own[i]; return o.o === pi && o.m && M.players[pi].cash >= unmortCost(i); }
+function doBuild(pi, i) {
+  var o = M.own[i], c = GROUPS[TILES[i].g][3], P = M.players[pi];
+  P.cash -= c;
+  if (o.h === 4) { M.bankHotel--; M.bankH += 4; } else M.bankH--;
+  o.h++;
+  say(P.name + " が " + TILES[i].name + " に" + (o.h === 5 ? "ホテル" : "家（" + o.h + " 軒目）") + "を建てました（" + money(c) + "）", "#a5d6a7");
+}
+function doSell(pi, i, quiet) {
+  var o = M.own[i], c = GROUPS[TILES[i].g][3], P = M.players[pi];
+  if (o.h === 5) {
+    M.bankHotel++;
+    if (M.bankH >= 4) { M.bankH -= 4; o.h = 4; P.cash += Math.floor(c / 2); }
+    else { o.h = 0; P.cash += Math.floor((c * 5) / 2); } // 家が足りないときは全部売る
+  } else { o.h--; M.bankH++; P.cash += Math.floor(c / 2); }
+  say(P.name + " が " + TILES[i].name + " の建物を売りました", "#b0bec5");
+}
+function doMortgage(pi, i) {
+  var P = M.players[pi];
+  M.own[i].m = true; P.cash += TILES[i].price / 2;
+  say(P.name + " が " + TILES[i].name + " を抵当に入れました（+" + money(TILES[i].price / 2) + "）", "#b0bec5");
+}
+function doUnmortgage(pi, i) {
+  var P = M.players[pi], c = unmortCost(i);
+  M.own[i].m = false; P.cash -= c;
+  say(P.name + " が " + TILES[i].name + " の抵当を解除しました（" + money(c) + "）", "#b0bec5");
+}
+// 管理の操作ができるか（自分の番で、サイコロ前・行動後・支払い中）
+function canManage(P) { return P && P === cur() && !busy() && (M.sub === "roll" || M.sub === "post" || M.sub === "debt" || M.sub === "jail"); }
+
+// ---------------------------------------------------------------------
+// 9. 交渉（トレード）
+// ---------------------------------------------------------------------
+function draftOf(pid) { return (M.drafts[pid] = M.drafts[pid] || { to: -1, give: {}, get: {}, giveCash: 0, getCash: 0 }); }
+function tradable(i) { return !(TILES[i].t === "prop" && groupBusy(TILES[i].g)); }
+function propVal(i, forPi) {
+  var v = TILES[i].price * (M.own[i].m ? 0.5 : 1);
+  // 独占が完成する土地は価値を高く見る
+  if (TILES[i].t === "prop" && forPi >= 0) {
+    var g = TILES[i].g, others = groupTiles(g).filter(function (k) { return k !== i; });
+    if (others.every(function (k) { return M.own[k].o === forPi; })) v *= 2;
+  }
+  return v;
+}
+function proposeTrade(P) {
+  var pi = M.players.indexOf(P), d = draftOf(P.pid);
+  if (!canManage(P) || M.sub === "debt") { msg(P.pid, "交渉できるのは自分の番（サイコロの前か行動の後）です"); return; }
+  if (M.trade) { msg(P.pid, "返事待ちの提案があります"); return; }
+  var Q = M.players[d.to];
+  if (!Q || Q.out || d.to === pi) { msg(P.pid, "交渉相手を選んでください"); return; }
+  var give = Object.keys(d.give).map(Number).filter(function (i) { return M.own[i].o === pi && tradable(i); });
+  var get = Object.keys(d.get).map(Number).filter(function (i) { return M.own[i].o === d.to && tradable(i); });
+  if (!give.length && !get.length && !d.giveCash && !d.getCash) { msg(P.pid, "渡すもの・もらうものを選んでください"); return; }
+  if (d.giveCash > P.cash) { msg(P.pid, "渡す現金が所持金より多いです"); return; }
+  if (d.getCash > Q.cash) { msg(P.pid, Q.name + " の所持金が足りません"); return; }
+  M.trade = { from: pi, to: d.to, give: give, get: get, giveCash: d.giveCash, getCash: d.getCash, until: now() + CFG.tradeTimeMs, botAt: now() + CFG.botDelayMs * 1.5 };
+  say(P.name + " が " + Q.name + " に交渉を申し込みました: " + tradeText(M.trade), "#ffd54f");
+  if (!Q.bot) {
+    msg(Q.pid, "交渉の提案が届きました。Z で承諾、X で拒否（" + Math.round(CFG.tradeTimeMs / 1000) + " 秒）", "#ffee58");
+    try { api.queueMiddleTextUpper(Q.pid, P.name + " から交渉の提案", 2500); } catch (e) {}
+  }
+  M.drafts[P.pid] = null;
+  render();
+}
+function tradeText(t) {
+  var a = t.give.map(function (i) { return TILES[i].name; }), b = t.get.map(function (i) { return TILES[i].name; });
+  if (t.giveCash) a.push(money(t.giveCash));
+  if (t.getCash) b.push(money(t.getCash));
+  return "渡す [" + (a.join("、") || "なし") + "] / もらう [" + (b.join("、") || "なし") + "]";
+}
+function answerTrade(ok) {
+  var t = M.trade; if (!t) return;
+  var A = M.players[t.from], Bp = M.players[t.to];
+  M.trade = null;
+  if (!ok) { say(Bp.name + " が交渉を断りました", "#b0bec5"); render(); return; }
+  // 承諾時にもう一度確かめる
+  var valid = t.give.every(function (i) { return M.own[i].o === t.from && tradable(i); }) && t.get.every(function (i) { return M.own[i].o === t.to && tradable(i); }) &&
+    A.cash >= t.giveCash && Bp.cash >= t.getCash;
+  if (!valid) { say("状況が変わったため交渉は成立しませんでした", "#ff8a80"); render(); return; }
+  t.give.forEach(function (i) { M.own[i].o = t.to; });
+  t.get.forEach(function (i) { M.own[i].o = t.from; });
+  A.cash += t.getCash - t.giveCash; Bp.cash += t.giveCash - t.getCash;
+  say("交渉成立: " + A.name + " と " + Bp.name + "（" + tradeText(t) + "）", "#a5d6a7");
+  render();
+}
+function cancelTrade(why) { if (!M.trade) return; M.trade = null; say("交渉は取り消されました（" + why + "）", "#b0bec5"); }
+// Bot: もらう価値 >= 渡す価値 x 1.1 なら承諾
+function botAnswerTrade() {
+  var t = M.trade; if (!t) return;
+  var gain_ = t.giveCash, lose = t.getCash;
+  t.give.forEach(function (i) { gain_ += propVal(i, t.to); });
+  t.get.forEach(function (i) { lose += propVal(i, t.from) * 1.2; }); // 相手の独占につながる土地は渡したくない
+  answerTrade(gain_ >= lose * 1.1 && (M.players[t.to].cash - t.getCash) >= 0);
+}
+
+// ---------------------------------------------------------------------
+// 10. Bot と時間切れ
+// ---------------------------------------------------------------------
+var BOT_RESERVE = 150;
+function botManage(P) {
+  var pi = M.players.indexOf(P), guard = 0;
+  // 余裕があれば抵当を解除し、家を建てる
+  BUYABLE.forEach(function (i) { if (canUnmortgage(pi, i) && P.cash - unmortCost(i) > BOT_RESERVE * 2) doUnmortgage(pi, i); });
+  while (guard++ < 30) {
+    var best = -1;
+    BUYABLE.forEach(function (i) { if (canBuild(pi, i) && P.cash - GROUPS[TILES[i].g][3] > BOT_RESERVE && (best < 0 || M.own[i].h < M.own[best].h)) best = i; });
+    if (best < 0) break;
+    doBuild(pi, best);
+  }
+  render();
+}
+function autoAct(P, isBot) {
+  var pi = M.players.indexOf(P);
+  switch (M.sub) {
+    case "jail":
+      if (P.jailCards) return actJail("card");
+      if (isBot && P.cash > 400) return actJail("pay");
+      return actJail("roll");
+    case "roll":
+      if (isBot) botManage(P);
+      return actRoll();
+    case "buy": {
+      var i = M.offer, T = TILES[i];
+      var completes = T.t === "prop" && groupTiles(T.g).every(function (k) { return k === i || M.own[k].o === pi; });
+      return actBuy(isBot && (P.cash - T.price >= BOT_RESERVE || (completes && P.cash >= T.price)));
+    }
+    case "post":
+      if (isBot) botManage(P);
+      return actEnd();
+    case "debt":
+      return actPayDebt(true);
+  }
+}
+function timers() {
+  var t = now(), P = cur();
+  if (M.trade) {
+    var Q = M.players[M.trade.to];
+    if (Q.bot && t >= M.trade.botAt) botAnswerTrade();
+    else if (t >= M.trade.until) { say(Q.name + " が返事をしなかったので交渉は取り消されました", "#b0bec5"); M.trade = null; render(); }
+  }
+  if (busy() || M.sub === "moving") return;
+  if (P.bot) { if (t >= M.botAt) autoAct(P, true); return; }
+  if (t >= M.deadline) {
+    P.timeouts++;
+    if (P.timeouts >= CFG.maxTimeouts) {
+      say(P.name + " は時間切れが続いたので Bot に交代します", "#ffcc80");
+      var s = P.si; P.bot = true; P.name += "(Bot)";
+      if (s >= 0 && M.seats[s] && M.seats[s].pid === P.pid) { M.seats[s] = null; standCleanup.push(P.pid); }
+      P.si = -1;
+      if (humansSeated() === 0) { say("参加者がいなくなったためゲームを終了しました"); resetGame(); return; }
+    } else msg(P.pid, "時間切れのため自動で進めました（あと " + (CFG.maxTimeouts - P.timeouts) + " 回で Bot に交代）", "#ffcc80");
+    autoAct(P, false);
+  }
+}
+
+// ---------------------------------------------------------------------
+// 11. 勝敗
+// ---------------------------------------------------------------------
+function assets(P) {
+  var pi = M.players.indexOf(P), v = P.cash;
+  BUYABLE.forEach(function (i) {
+    var o = M.own[i];
+    if (o.o !== pi) return;
+    v += o.m ? TILES[i].price / 2 : TILES[i].price;
+    if (TILES[i].t === "prop") v += o.h * GROUPS[TILES[i].g][3];
+  });
+  return v;
+}
+function checkGoal() {
+  if (!M.rules.goal) return false;
+  var w = live().filter(function (P) { return P.cash >= M.rules.goal; })[0];
+  if (w) { finish(w, "所持金が目標の " + money(M.rules.goal) + " に達しました"); return true; }
+  return false;
+}
+function finish(winner, reason) {
+  if (M.phase !== "play") return;
+  M.phase = "over"; M.endAt = now() + CFG.resultShowMs; M.q = []; M.trade = null; M.debt = null;
+  // 順位: 生き残りは総資産の多い順、そのあと破産が遅い順
+  var order = M.players.slice().sort(function (a, b) {
+    if (a === winner) return -1;
+    if (b === winner) return 1;
+    if (a.out !== b.out) return a.out ? 1 : -1;
+    if (!a.out) return assets(b) - assets(a);
+    return b.outAt - a.outAt;
+  });
+  say("ゲーム終了: " + (winner ? winner.name + " の勝ち" : "勝者なし") + "（" + reason + "）", "#ffd54f");
+  say("順位: " + order.map(function (P, k) { return k + 1 + "位 " + P.name + "（資産 " + money(assets(P)) + "）"; }).join("  "), "#ffd54f");
+  order.forEach(function (P, k) {
+    if (P.bot || !P.pid) return;
+    var coin = CFG.reward.play + (k === 0 ? CFG.reward.win : 0);
+    dbAdd(P.pid, "mono_play", 1);
+    if (k === 0) dbAdd(P.pid, "mono_win", 1);
+    var total = dbAdd(P.pid, "coins", coin);
+    msg(P.pid, "コイン +" + coin + "（所持 " + total + "）", "#ffd54f");
+    try { api.queueMiddleTextUpper(P.pid, k === 0 ? "勝利" : k + 1 + "位", 3000); } catch (e) {}
+    if (H.rank) try { H.rank(P.pid, k, order.length); } catch (e) {}
+  });
+  M.sub = "over";
+  render();
+}
+function resetGame() {
+  M.players.forEach(killToken);
+  M.players = []; M.own = {}; M.q = []; M.trade = null; M.debt = null; M.pot = 0; M.log = [];
+  M.phase = humansSeated() ? "lobby" : "idle";
+  if (!humansSeated()) { M.host = null; M.rules = defaultRules(); }
+  render();
+}
+
+// ---------------------------------------------------------------------
+// 12. ボタン・メニュー・HUD
+// ---------------------------------------------------------------------
+function buttons(pid) {
+  var b = [];
+  if (seatOf(pid) < 0) return near(pid, 14) ? [btn("mo_join", "user", "KeyZ", CFG.title + " に参加する")] : [];
+  if (M.phase === "lobby") {
+    if (M.host === pid) b.push(btn("mo_start", "play", "KeyZ", "ゲーム開始（" + Math.max(humansSeated(), M.rules.players) + " 人）"));
+    b.push(btn("mo_leave", "door-open", "KeyV", "退席"));
+    return b;
+  }
+  if (M.phase !== "play") return [btn("mo_leave", "door-open", "KeyV", "退席")];
+  var P = playerOf(pid);
+  if (M.trade && P && M.players[M.trade.to] === P) {
+    return [btn("mo_tyes", "check", "KeyZ", "交渉を承諾"), btn("mo_tno", "xmark", "KeyX", "交渉を拒否"), btn("mo_leave", "door-open", "KeyV", "退席")];
+  }
+  if (P && P === cur() && !busy()) {
+    if (M.sub === "roll") b.push(btn("mo_roll", "dice", "KeyZ", M.doubles ? "もう一度サイコロを振る（ゾロ目）" : "サイコロを振る"));
+    if (M.sub === "jail") {
+      b.push(btn("mo_jroll", "dice", "KeyZ", "ゾロ目に挑戦（" + P.jail + " 回目）"));
+      b.push(btn("mo_jpay", "coins", "KeyX", "保釈金 " + money(CFG.jailFine) + " を払う"));
+      if (P.jailCards) b.push(btn("mo_jcard", "id-card", "KeyC", "釈放カードを使う（" + P.jailCards + " 枚）"));
+    }
+    if (M.sub === "buy") {
+      b.push(btn("mo_buy", "house", "KeyZ", TILES[M.offer].name + " を " + money(TILES[M.offer].price) + " で買う"));
+      b.push(btn("mo_pass", "forward", "KeyX", "見送る"));
+    }
+    if (M.sub === "post") b.push(btn("mo_end", "check", "KeyZ", "ターン終了"));
+    if (M.sub === "debt") {
+      b.push(btn("mo_dpay", "coins", "KeyZ", "支払う（" + money(M.debt.n) + "）"));
+      b.push(btn("mo_dauto", "wand-magic-sparkles", "KeyX", "自動で売却・抵当して払う"));
+      b.push(btn("mo_dbk", "skull", "KeyC", "破産する"));
+    }
+  }
+  b.push(btn("mo_leave", "door-open", "KeyV", "退席（Bot に交代）"));
+  return b;
+}
+function button(pid, id) {
+  if (!M) return;
+  if (id === "mo_join") return sit(pid);
+  if (id === "mo_leave") return stand(pid, "退席ボタン");
+  if (id === "mo_start") return startGame(pid);
+  var P = playerOf(pid);
+  if (!P) return;
+  if (id === "mo_tyes" || id === "mo_tno") { if (M.trade && M.players[M.trade.to] === P) answerTrade(id === "mo_tyes"); return; }
+  if (P !== cur()) { msg(pid, "あなたの番ではありません"); return; }
+  P.timeouts = 0;
+  if (id === "mo_roll") actRoll();
+  else if (id === "mo_jroll") actJail("roll");
+  else if (id === "mo_jpay") actJail("pay");
+  else if (id === "mo_jcard") actJail("card");
+  else if (id === "mo_buy") actBuy(true);
+  else if (id === "mo_pass") actBuy(false);
+  else if (id === "mo_end") actEnd();
+  else if (id === "mo_dpay") actPayDebt(false);
+  else if (id === "mo_dauto") actPayDebt(true);
+  else if (id === "mo_dbk") actBankrupt();
+}
+
+// B キーのメニュー（Bloxd のショップ画面）
+var CATS = [["mo_rules", "ルール設定", 60], ["mo_build", "建設・売却", 59], ["mo_mort", "抵当", 58], ["mo_trade", "交渉", 57], ["mo_list", "土地一覧", 56]];
+var catDone = {};
+function shopCall(fn, args) { if (typeof api[fn] !== "function") return false; try { api[fn].apply(api, args); return true; } catch (e) { return false; } }
+function T2(str, color, size, bold) { return S(str, color, bold, size); }
+function item(title, tc, desc, buyText, canBuy, prio, image, sel) {
+  return { image: image || "Book", customTitle: [T2(title, tc || "#ffffff", "15px", true)], description: desc, buyButtonText: buyText, canBuy: !!canBuy, isSelected: !!sel, sortPriority: prio };
+}
+function tileImage(i) { var T = TILES[i]; return T.t === "prop" ? B["g" + T.g] : T.t === "station" ? "Block of Iron" : T.t === "util" ? "Block of Gold" : "Book"; }
+function ruleVal(v) { return v === true ? "ON" : v === false ? "OFF" : v === 0 ? "なし" : String(v); }
+// ルールの値の表示（お金は $ 付き、0 は「なし」）
+function fmtRule(key, v) {
+  if (typeof v === "boolean" || v === 0) return ruleVal(v);
+  if (key === "timeLimit") return v + " 分";
+  if (key === "players") return v + " 人";
+  return money(v);
+}
+function menuItems(pid) {
+  var items = [], P = playerOf(pid), pi = P ? M.players.indexOf(P) : -1, host = M.host === pid && M.phase === "lobby";
+  // ルール
+  CFG.ruleOpts.forEach(function (o, k) {
+    var v = M.rules[o[0]], nx = o[2][(o[2].indexOf(v) + 1) % o[2].length];
+    items.push(["mo_rules", "r" + k, item(o[1] + ": " + fmtRule(o[0], v), "#ffd54f", [T2("候補: " + o[2].map(function (x) { return fmtRule(o[0], x); }).join(" / "), "#b0bec5", "12px")],
+      host ? fmtRule(o[0], nx) + " にする" : M.phase === "lobby" ? "ホストのみ" : "対局中は変更不可", host, 100 - k, "Book")]);
+  });
+  items.push(["mo_rules", "start", item("ゲームを開始する", "#a5d6a7", [T2("現在の設定: " + rulesText(), "#e0e0e0", "12px")], host ? "開始" : "ホストのみ", host, 200, "Block of Gold")]);
+  // 建設・売却 / 抵当（全マスぶん固定のキーで作り、自分の土地でなければ押せない表示にする）
+  BUYABLE.forEach(function (i, k) {
+    var T = TILES[i], o = M.own && M.own[i], mine = !!(o && pi >= 0 && o.o === pi), tc = T.t === "prop" ? GROUPS[T.g][1] : "#ffffff";
+    var mg = mine && canManage(P), cb = mg && canBuild(pi, i), cs = mg && canSell(pi, i), cm = mg && (o.m ? canUnmortgage(pi, i) : canMortgage(pi, i));
+    if (T.t === "prop") {
+      var hc = GROUPS[T.g][3];
+      var st = mine ? (o.h === 5 ? "ホテル" : "家 " + o.h + " 軒") + "  通行料 " + money(rentOf(i)) : "あなたの土地ではありません";
+      items.push(["mo_build", "b" + i, item(T.name + "  に建てる", mine ? tc : "#757575", [T2(st + "\n", mine ? "#ffffff" : "#757575", "12px"), T2("家 " + money(hc) + "（4 軒の次はホテル。同じ色に均等に建てる）", "#b0bec5", "11px")],
+        cb ? "建てる " + money(hc) : "建てられない", cb, mine ? 90 - k : 10 - k, tileImage(i))]);
+      items.push(["mo_build", "s" + i, item(T.name + "  の建物を売る", mine && o.h ? tc : "#757575", [T2("半額 " + money(Math.floor(hc / 2)) + " で 1 軒売る", "#b0bec5", "12px")],
+        cs ? "売る" : "売れない", cs, mine && o.h ? 80 - k : 5 - k, tileImage(i))]);
+    }
+    var mt = mine ? (o.m ? "抵当中  解除 " + money(unmortCost(i)) : "抵当に入れると +" + money(T.price / 2)) : "あなたの土地ではありません";
+    items.push(["mo_mort", "m" + i, item(T.name, mine ? tc : "#757575", [T2(mt, mine ? "#ffffff" : "#757575", "12px")],
+      !mg ? "-" : o.m ? (cm ? "解除する" : "お金が足りない") : cm ? "抵当に入れる" : "先に建物を売る",
+      cm, mine ? 90 - k : 10 - k, tileImage(i), mine && o.m)]);
+    var ow = o && o.o >= 0 ? M.players[o.o] : null;
+    items.push(["mo_list", "l" + i, item(T.name + (T.t === "prop" ? "（" + GROUPS[T.g][0] + "）" : T.t === "station" ? "（駅）" : "（公共会社）"), tc,
+      [T2("価格 " + money(T.price) + "  持ち主: " + (ow ? ow.name : "なし") + (o && o.m ? "（抵当中）" : "") + "\n", ow ? CFG.colors[ow.c][1] : "#e0e0e0", "12px", true),
+        T2(T.t === "prop" ? "通行料 " + T.rent.map(money).join(" / ") + "（空地 / 家1〜4 / ホテル）" : T.t === "station" ? "通行料 $25 / $50 / $100 / $200（持っている駅の数）" : "サイコロの 4 倍（2 社持つと 10 倍）", "#b0bec5", "11px")],
+      "情報", false, 100 - k, tileImage(i))]);
+  });
+  // 交渉
+  var d = P ? draftOf(pid) : null;
+  (M.players || []).forEach(function (Q, qi) {
+    var ok = P && Q !== P && !Q.out;
+    items.push(["mo_trade", "t" + qi, item("相手: " + Q.name, ok ? CFG.colors[Q.c][1] : "#757575", [T2("所持金 " + money(Q.cash), "#e0e0e0", "12px")], d && d.to === qi ? "選択中" : ok ? "この人と交渉" : "-", ok && d.to !== qi, 300 - qi, "White Concrete", d && d.to === qi)]);
+  });
+  if (P) {
+    var Q = M.players[d.to];
+    [["gc", "渡す現金", "giveCash", P.cash], ["rc", "もらう現金", "getCash", Q ? Q.cash : 0]].forEach(function (c, k) {
+      [[50, "+50"], [200, "+200"], [-50, "-50"], [-1e9, "0 に戻す"]].forEach(function (s, j) {
+        items.push(["mo_trade", c[0] + j, item(c[1] + ": " + money(d[c[2]]), "#ffd54f", [T2("上限 " + money(c[3]), "#b0bec5", "12px")], s[1], true, 250 - k * 10 - j, "Gold Coin")]);
+      });
+    });
+    BUYABLE.forEach(function (i, k) {
+      var o = M.own[i], mineT = o.o === pi, theirs = Q && o.o === d.to, T = TILES[i], tc = T.t === "prop" ? GROUPS[T.g][1] : "#ffffff";
+      var gsel = !!d.give[i], rsel = !!d.get[i];
+      items.push(["mo_trade", "g" + i, item("渡す: " + T.name, mineT ? tc : "#757575", [T2(mineT ? (tradable(i) ? "価格 " + money(T.price) + (o.m ? "（抵当中）" : "") : "建物があるグループは交渉できません") : "あなたの土地ではありません", "#b0bec5", "12px")],
+        gsel ? "外す" : "入れる", mineT && tradable(i), mineT ? 200 - k : 1, tileImage(i), gsel)]);
+      items.push(["mo_trade", "r" + i, item("もらう: " + T.name, theirs ? tc : "#757575", [T2(theirs ? (tradable(i) ? "価格 " + money(T.price) + (o.m ? "（抵当中）" : "") : "建物があるグループは交渉できません") : Q ? Q.name + " の土地ではありません" : "先に相手を選ぶ", "#b0bec5", "12px")],
+        rsel ? "外す" : "入れる", theirs && tradable(i), theirs ? 150 - k : 0, tileImage(i), rsel)]);
+    });
+    var draft = { give: Object.keys(d.give).map(Number), get: Object.keys(d.get).map(Number), giveCash: d.giveCash, getCash: d.getCash };
+    items.push(["mo_trade", "send", item("提案を送る", "#a5d6a7", [T2((Q ? "相手: " + Q.name + "\n" : "相手を選んでください\n") + tradeText(draft), "#ffffff", "12px")], "送る", Q && canManage(P) && !M.trade, 400, "Book")]);
+    items.push(["mo_trade", "clear", item("やり直す", "#b0bec5", [T2("選んだ内容をすべて消す", "#b0bec5", "12px")], "クリア", true, 399, "Book")]);
+  }
+  return items;
+}
+var MENUKEY = {};
+function refreshMenu(pid, force) {
+  if (!M || seatOf(pid) < 0) return;
+  if (!catDone[pid]) {
+    catDone[pid] = true;
+    CATS.forEach(function (c) { shopCall("configureShopCategoryForPlayer", [pid, c[0], { customTitle: c[1], sortPriority: c[2] }]); });
+  }
+  var items = menuItems(pid), key = JSON.stringify(items);
+  if (!force && MENUKEY[pid] === key) return;
+  MENUKEY[pid] = key;
+  items.forEach(function (it) { shopCall("createShopItemForPlayer", [pid, it[0], it[1], it[2]]); });
+}
+function openMenu(pid) {
+  refreshMenu(pid, true);
+  var P = playerOf(pid);
+  shopCall("openShop", [pid, false, M.phase === "lobby" ? "mo_rules" : M.trade && P && M.players[M.trade.to] === P ? "mo_trade" : "mo_build"]);
+}
+function shopBuy(pid, cat, key) {
+  if (!M || String(cat).indexOf("mo_") !== 0) return false;
+  var P = playerOf(pid), pi = P ? M.players.indexOf(P) : -1, i;
+  if (cat === "mo_rules") {
+    if (key === "start") startGame(pid);
+    else if (M.host === pid && M.phase === "lobby") {
+      var o = CFG.ruleOpts[Number(key.slice(1))];
+      if (o) { M.rules[o[0]] = o[2][(o[2].indexOf(M.rules[o[0]]) + 1) % o[2].length]; say("ルール変更: " + rulesText(), "#b0bec5"); }
+    }
+  } else if (P && (cat === "mo_build" || cat === "mo_mort")) {
+    i = Number(key.slice(1));
+    if (!canManage(P)) msg(pid, "自分の番（サイコロの前か行動の後）にできます");
+    else if (key[0] === "b" && canBuild(pi, i)) doBuild(pi, i);
+    else if (key[0] === "s" && canSell(pi, i)) doSell(pi, i);
+    else if (key[0] === "m") { if (M.own[i].m) { if (canUnmortgage(pi, i)) doUnmortgage(pi, i); } else if (canMortgage(pi, i)) doMortgage(pi, i); }
+    render();
+  } else if (P && cat === "mo_trade") {
+    var d = draftOf(pid);
+    if (key[0] === "t") { var q = Number(key.slice(1)); if (q !== d.to) { d.to = q; d.get = {}; d.getCash = 0; } }
+    else if (key === "send") proposeTrade(P);
+    else if (key === "clear") M.drafts[pid] = null;
+    else if (key[0] === "g" && key[1] !== "c") { i = Number(key.slice(1)); if (d.give[i]) delete d.give[i]; else d.give[i] = true; }
+    else if (key[0] === "r" && key[1] !== "c") { i = Number(key.slice(1)); if (d.get[i]) delete d.get[i]; else d.get[i] = true; }
+    else if (key.slice(0, 2) === "gc" || key.slice(0, 2) === "rc") {
+      var f = key[0] === "g" ? "giveCash" : "getCash", st = [50, 200, -50, -1e9][Number(key[2])], Q = M.players[d.to];
+      var cap = f === "giveCash" ? P.cash : Q ? Q.cash : 0;
+      d[f] = Math.max(0, Math.min(cap, d[f] + st));
+    }
+  }
+  refreshMenu(pid);
+  return true;
+}
+
+// 右側の HUD
+var HUDKEY = {};
+function hud(pid) {
+  var out = [S(CFG.title + "\n", "#ffd54f", true, "17px")], P = playerOf(pid), C = CFG.colors;
+  if (M.phase === "idle" || M.phase === "lobby") {
+    out.push(S((M.phase === "idle" ? "参加者を募集中\n" : "参加者 " + humansSeated() + " 人（ホスト: " + (M.host !== null ? pname(M.host) : "-") + "）\n"), "#80cbc4", true));
+    for (var s = 0; s < 6; s++) if (M.seats[s]) out.push(S("  " + M.seats[s].name + (M.seats[s].pid === M.host ? "（ホスト）" : "") + "\n", "#ffffff"));
+    out.push(S("\nルール\n", "#ffd54f", true, "13px"));
+    CFG.ruleOpts.forEach(function (o) { out.push(S(o[1] + ": ", "#b0bec5", false, "12px"), S(fmtRule(o[0], M.rules[o[0]]) + "\n", "#ffffff", true, "12px")); });
+    out.push(S("\n" + (seatOf(pid) >= 0 ? "B: ルール設定（ホスト）  Z: 開始（ホスト）  V: 退席" : "Z: 参加する") + "\n", "#9e9e9e", false, "11px"));
+    return out;
+  }
+  var c = cur();
+  if (M.phase === "play") {
+    var left = Math.max(0, Math.ceil((M.deadline - now()) / 1000));
+    var ph = { roll: "サイコロ前", jail: "刑務所", buy: "購入するか選択中", post: "行動後", debt: "支払いの資金づくり", moving: "移動中" }[M.sub] || "";
+    out.push(S("手番: ", "#ffffff", true), S(c.name, C[c.c][1], true), S("  " + ph + (c.bot ? "" : "  残り " + left + " 秒") + "\n", "#80cbc4"));
+  } else out.push(S("ゲーム終了\n", "#ffd54f", true));
+  if (M.rules.timeLimit && M.phase === "play") out.push(S("制限時間 残り " + clock(M.startAt + M.rules.timeLimit * 60000 - now()) + "  ", "#b0bec5", false, "12px"));
+  if (M.rules.pot) out.push(S("積立 " + money(M.pot) + "\n", "#ffd54f", false, "12px"));
+  else out.push(S("\n"));
+  M.players.forEach(function (Q, qi) {
+    var props = BUYABLE.filter(function (i) { return M.own[i].o === qi; }).length;
+    out.push(S(Q === c ? "> " : "  ", "#ffd54f", true), S("■ ", C[Q.c][1], true), S(Q.name + "  ", Q.out ? "#757575" : "#ffffff", true));
+    out.push(S(Q.out ? "破産\n" : money(Q.cash) + "  土地 " + props + "  " + TILES[Q.pos].name + (Q.jail ? "（収監）" : "") + (Q.jailCards ? "  釈放券" + Q.jailCards : "") + "\n", Q.out ? "#757575" : "#e0e0e0", false, "12px"));
+  });
+  // 今いるマスの情報（自分の番なら自分、それ以外は手番の人）
+  var i = c.pos, T = TILES[i];
+  if (M.sub === "buy" && M.offer !== null && M.offer !== undefined) i = M.offer, T = TILES[i];
+  out.push(S("\n" + T.name, T.t === "prop" ? GROUPS[T.g][1] : "#ffffff", true, "14px"));
+  if (buyable(i)) {
+    var o = M.own[i], ow = o.o >= 0 ? M.players[o.o] : null;
+    out.push(S("  価格 " + money(T.price) + "\n", "#ffd54f", true, "12px"));
+    out.push(S("持ち主: " + (ow ? ow.name : "なし") + (o.m ? "（抵当中）" : "") + (T.t === "prop" ? "  建物: " + (o.h === 5 ? "ホテル" : o.h + " 軒") : "") + "\n", ow ? C[ow.c][1] : "#e0e0e0", false, "12px"));
+    if (ow && !o.m) out.push(S("通行料 " + money(rentOf(i)) + "\n", "#ff8a80", true, "12px"));
+    else if (T.t === "prop") out.push(S("通行料 " + money(T.rent[0]) + "（独占 " + money(T.rent[0] * 2) + "、ホテル " + money(T.rent[5]) + "）\n", "#b0bec5", false, "12px"));
+  } else out.push(S("\n"));
+  if (M.trade) {
+    var A = M.players[M.trade.from], Bq = M.players[M.trade.to];
+    out.push(S("\n交渉: " + A.name + " → " + Bq.name + "\n", "#ffd54f", true, "13px"));
+    out.push(S(A.name + " が渡す: " + (M.trade.give.map(function (k) { return TILES[k].name; }).concat(M.trade.giveCash ? [money(M.trade.giveCash)] : []).join("、") || "なし") + "\n", "#ffffff", false, "12px"));
+    out.push(S(A.name + " がもらう: " + (M.trade.get.map(function (k) { return TILES[k].name; }).concat(M.trade.getCash ? [money(M.trade.getCash)] : []).join("、") || "なし") + "\n", "#ffffff", false, "12px"));
+    if (P && Bq === P) out.push(S("Z: 承諾 / X: 拒否  残り " + Math.max(0, Math.ceil((M.trade.until - now()) / 1000)) + " 秒\n", "#69f0ae", true, "12px"));
+  }
+  out.push(S("\n", "#e0e0e0"));
+  M.log.slice(-4).forEach(function (l) { out.push(S(l[0] + "\n", l[1], false, "11px")); });
+  out.push(S(seatOf(pid) >= 0 ? "B: 建設・抵当・交渉・土地一覧 / V: 退席" : "観戦中", "#9e9e9e", false, "11px"));
+  return out;
+}
+function updateHud() {
+  var ids = api.getPlayerIds();
+  for (var i = 0; i < ids.length; i++) {
+    var pid = ids[i], mine = seatOf(pid) >= 0 || near(pid, CFG.viewDist);
+    if (H.hudBusy && H.hudBusy(pid)) continue;
+    if (!mine) {
+      if (HUDKEY[pid]) { delete HUDKEY[pid]; try { api.setClientOption(pid, "RightInfoText", ""); } catch (e) {} if (H.onHudRelease) try { H.onHudRelease(pid); } catch (e2) {} }
+      continue;
+    }
+    var c = hud(pid), k = JSON.stringify(c);
+    if (HUDKEY[pid] === k) continue;
+    HUDKEY[pid] = k;
+    try { api.setClientOption(pid, "RightInfoText", c); } catch (e) {}
+  }
+}
+
+// カメラ: 席の側から盤全体を見下ろす
+var CAMAT = {}, standCleanup = [];
+function setCamera(pid) {
+  var K = CFG.camera, s = seatOf(pid);
+  if (!K.enabled || s < 0) return;
+  CAMAT[pid] = now();
+  var sp = M.seatPos[s], dx = sp[0] - M.center[0], dz = sp[2] - M.center[2], l = Math.sqrt(dx * dx + dz * dz) || 1;
+  var cam = { mode: "fixed", position: [M.center[0] + (dx / l) * K.back, M.oy + K.height, M.center[2] + (dz / l) * K.back], lookAt: [M.center[0], M.oy + 1, M.center[2]], fov: K.fov, blendInMs: K.blendMs };
+  if (K.lookYaw || K.lookPitch) cam.playerLook = { maxYaw: K.lookYaw, maxPitch: K.lookPitch };
+  try { api.setClientOption(pid, "gameCamera", cam); } catch (e) {}
+}
+function afterStand() {
+  while (standCleanup.length) {
+    var pid = standCleanup.pop();
+    if (seatOf(pid) >= 0 || !CAMAT[pid]) continue;
+    delete CAMAT[pid];
+    if (!(H.otherSeated && H.otherSeated(pid))) try { api.setClientOption(pid, "gameCamera", { mode: "default", blendInMs: CFG.camera.blendMs }); } catch (e) {}
+    refreshVis();
+  }
+}
+function checkAway(ms) {
+  for (var s = 0; s < 6; s++) {
+    var st = M.seats[s];
+    if (!st) continue;
+    var p = ppos(st.pid);
+    if (p && dist2(p, M.center) > CFG.awayDist * CFG.awayDist) {
+      st.away = (st.away || 0) + ms;
+      if (st.away >= CFG.awayGraceMs) stand(st.pid, "卓から離れた");
+    } else st.away = 0;
+  }
+}
+
+// ---------------------------------------------------------------------
+// 13. 入口（カード側から呼ぶ）
+// ---------------------------------------------------------------------
+var acc = 0;
+function tick(ms) {
+  if (!M) { if (!initTable()) return; }
+  acc += ms;
+  if (!M.built) { if (acc >= 1000) { acc = 0; buildBoard(); } return; }
+  afterStand();
+  if (M.phase === "play") {
+    runQueue();
+    if (M.phase === "play") {
+      animTokens();
+      if (M.rolling + 200 > now() && now() - (M.diceTagAt || 0) >= 150) { M.diceTagAt = now(); renderCenter(); }
+      timers();
+      if (M.phase === "play" && M.rules.timeLimit && now() >= M.startAt + M.rules.timeLimit * 60000) {
+        var best = live().sort(function (a, b) { return assets(b) - assets(a); })[0];
+        finish(best, "制限時間になったので総資産 1 位の勝ち");
+      }
+    }
+  } else if (M.phase === "over" && now() >= M.endAt) resetGame();
+  if (acc >= 500) {
+    checkAway(acc);
+    acc = 0;
+    updateHud();
+    refreshVis();
+    if (M.phase === "play" && M.rules.timeLimit) renderCenter();
+    var ids = api.getPlayerIds();
+    for (var k = 0; k < ids.length; k++) {
+      if (CAMAT[ids[k]] && now() - CAMAT[ids[k]] > 3000) setCamera(ids[k]);
+      if (seatOf(ids[k]) >= 0 && catDone[ids[k]]) refreshMenu(ids[k]);
+    }
+  }
+}
+function interact(pid, x, y, z, eid) {
+  if (!M || !M.built) return false;
+  var inBoard = x !== null && x !== undefined && x >= M.ox - 1 && x <= M.ox + 20 && z >= M.oz - 1 && z <= M.oz + 20 && y >= M.oy - 1 && y <= M.oy + 3;
+  var plate = -1;
+  for (var i = 0; i < 32; i++) if (M.plates[i] === eid) plate = i;
+  if (!inBoard && plate < 0 && !(eid && MESHES[eid])) return false;
+  if (plate < 0 && inBoard) for (i = 0; i < 32; i++) { var R = rect(i); if (x >= R.x0 && x <= R.x1 && z >= R.z0 && z <= R.z1) plate = i; }
+  if (plate >= 0) {
+    var T = TILES[plate], txt = T.name;
+    if (buyable(plate)) {
+      var o = M.own[plate] || { o: -1, h: 0, m: false }, ow = o.o >= 0 && M.players[o.o] ? M.players[o.o].name : "なし";
+      txt += "  価格 " + money(T.price) + "  持ち主 " + ow + (o.m ? "（抵当中）" : "") + (T.t === "prop" ? "  通行料 " + T.rent.map(money).join("/") : "");
+    }
+    msg(pid, txt, "#ffd54f");
+  } else if (seatOf(pid) < 0) sit(pid);
+  return true;
+}
+var HELP = [
+  "--- " + CFG.title + " ヘルプ ---",
+  "参加: 盤の近くで Z キー（または !mosit）。ホストは B キーのメニューでルールを決め、Z で開始",
+  "自分の番: Z でサイコロ。止まった土地は Z で購入 / X で見送り。行動後は Z でターン終了",
+  "B キー: 建設・売却 / 抵当 / 交渉 / 土地一覧。交渉は相手と土地・現金を選んで「提案を送る」",
+  "刑務所: Z でゾロ目に挑戦 / X で保釈金 / C で釈放カード",
+  "コマンド: !mono  !mosit  !mostand  !mostart  !mostats  !moreset",
+];
+function command(pid, text) {
+  if (!M) return false;
+  var parts = String(text || "").replace(/^[!\/]/, "").trim().split(/\s+/), c = (parts[0] || "").toLowerCase();
+  switch (c) {
+    case "mono": case "estate": for (var i = 0; i < HELP.length; i++) msg(pid, HELP[i], i ? "#e0e0e0" : "#ffd54f"); return true;
+    case "mosit": if (!near(pid, 40)) msg(pid, "盤の近くで使ってください"); else sit(pid); return true;
+    case "mostand": if (seatOf(pid) >= 0) stand(pid, "退席コマンド"); else msg(pid, "参加していません"); return true;
+    case "mostart": startGame(pid); return true;
+    case "mostats": msg(pid, CFG.title + " 戦績: 勝ち " + dbGet(pid, "mono_win") + " / 試合 " + dbGet(pid, "mono_play") + "  コイン " + dbGet(pid, "coins"), "#ffd54f"); return true;
+    case "moreset":
+      if (M.phase === "play" && seatOf(pid) < 0) { msg(pid, "対局中は参加者しかリセットできません"); return true; }
+      say(pname(pid) + " がゲームをリセットしました"); resetGame(); return true;
+  }
+  return false;
+}
+function close() { for (var id in MESHES) { try { api.deleteMeshEntity(id); } catch (e) {} } MESHES = {}; MESH_COUNT = 0; }
+
+return {
+  tick: function (ms) { try { tick(ms); } catch (e) { try { api.log("estate error: " + e + " " + (e && e.stack)); } catch (e2) {} } },
+  interact: interact,
+  command: command,
+  buttons: function (pid) { return M ? buttons(pid) : []; },
+  button: button,
+  openMenu: openMenu,
+  refreshMenu: refreshMenu,
+  shopBuy: shopBuy,
+  isSeated: function (pid) { return seatOf(pid) >= 0; },
+  near: function (pid) { return !!M && near(pid, 14); },
+  ownsHud: function (pid) { return !!HUDKEY[pid]; },
+  dirtyHud: function (pid) { if (HUDKEY[pid]) HUDKEY[pid] = "dirty"; },
+  meshCount: function () { return MESH_COUNT; },
+  standUp: function (pid, reason) { if (M && seatOf(pid) >= 0) stand(pid, reason || "ほかの卓へ移動"); },
+  leave: function (pid) { if (M) stand(pid, "ログアウト"); afterStand(); delete HUDKEY[pid]; delete VISKEY[pid]; delete CAMAT[pid]; delete catDone[pid]; delete MENUKEY[pid]; },
+  protects: function (x, y, z) { return !!M && x >= M.ox - 1 && x <= M.ox + 20 && z >= M.oz - 1 && z <= M.oz + 20 && y >= M.oy - 1 && y <= M.oy + 3; },
+  close: close,
+  usesAnnex: function () { return !CFG.boardOrigin; },
+  setHooks: function (h) { for (var k in h) H[k] = h[k]; },
+  _test: function () { return M; },
+};
+})();
+
+/* =========================================================================
  * [11] CALLBACKS
  * ========================================================================= */
 function boot() {
@@ -5479,6 +6997,7 @@ BG.setHooks({
   onSit: function (pid) {
     var p = PL[pid];
     if (p && p.t >= 0) leaveSeat(pid, false); // ボード卓に座るときはカード卓から立つ
+    MONO.standUp(pid, "ボードゲーム卓へ移動");
   },
   onHudRelease: function (pid) {
     if (PL[pid]) PL[pid].hudKey = ""; // カード側の表示を出し直させる
@@ -5491,14 +7010,42 @@ BG.setHooks({
     rankAward(pid, "board", idx, 2, null);
   },
   cardSeated: function (pid) {
-    return !!PL[pid] && PL[pid].t >= 0;
+    return (!!PL[pid] && PL[pid].t >= 0) || MONO.isSeated(pid); // ボード卓から見た「ほかのゲームに座っている」
   },
   meshAnchor: CFG.render.meshAnchor,
+});
+
+MONO.setHooks({
+  onSit: function (pid) {
+    var p = PL[pid];
+    if (p && p.t >= 0) leaveSeat(pid, false); // 不動産王に座るときはカード卓・ボード卓から立つ
+    BG.standUp(pid, "不動産王へ移動");
+  },
+  otherSeated: function (pid) {
+    return (!!PL[pid] && PL[pid].t >= 0) || BG.isSeated(pid);
+  },
+  layout: function () {
+    var a = monoAnnex();
+    return a ? a.origin : null;
+  },
+  anchor: CFG.render.meshAnchor,
+  hudBusy: function (pid) {
+    return !!(PL[pid] && PL[pid].lbUntil);
+  },
+  onHudRelease: function (pid) {
+    if (PL[pid]) PL[pid].hudKey = "";
+  },
+  rank: function (pid, idx, n) {
+    rankAward(pid, "board", idx, n, null); // ボードゲームのランクに入れる
+  },
 });
 
 tick = function (ms) {
   safe("board", function () {
     BG.tick(ms);
+  });
+  safe("estate", function () {
+    MONO.tick(ms);
   });
   safe("hall", tickHall);
   var t = now();
@@ -5554,6 +7101,9 @@ onPlayerLeave = function (pid) {
     leaveSeat(pid, true, false);
     delete PL[pid];
   });
+  safe("estateLeave", function () {
+    MONO.leave(pid);
+  });
   safe("boardLeave", function () {
     BG.leave(pid);
   });
@@ -5570,6 +7120,7 @@ onPlayerToggledShopMenu = function (pid, isOpen) {
   if (isOpen)
     safe("shopOpen", function () {
       refreshMenu(pid);
+      MONO.refreshMenu(pid, true);
     });
 };
 
@@ -5582,6 +7133,7 @@ onPlayerBoughtShopItem = function (pid, categoryKey, itemKey, item, userInput) {
 onPlayerAltAction = function (pid, x, y, z, block, targetEId) {
   safe("alt", function () {
     if (BG.interact(pid, x, y, z, targetEId)) return; // ボードゲーム卓への操作
+    if (MONO.interact(pid, x, y, z, targetEId)) return; // 不動産王の盤への操作
     onAlt(pid, x, y, z, block, targetEId);
   });
 };
@@ -5589,7 +7141,7 @@ onPlayerAltAction = function (pid, x, y, z, block, targetEId) {
 onPlayerChat = function (pid, message) {
   if (typeof message === "string" && message.charAt(0) === "!") {
     var handled = safe("chat", function () {
-      return BG.command(pid, message) || handleCommand(pid, message);
+      return BG.command(pid, message) || MONO.command(pid, message) || handleCommand(pid, message);
     });
     if (handled) return false;
   }
@@ -5597,14 +7149,14 @@ onPlayerChat = function (pid, message) {
 
 playerCommand = function (pid, command) {
   var handled = safe("cmd", function () {
-    return BG.command(pid, command) || handleCommand(pid, command);
+    return BG.command(pid, command) || MONO.command(pid, command) || handleCommand(pid, command);
   });
   if (handled) return true;
 };
 
 onPlayerAttemptChangeBlock = function (pid, x, y, z) {
   if (safe("boardProtect", function () {
-    return BG.protects(x, y, z);
+    return BG.protects(x, y, z) || MONO.protects(x, y, z);
   })) return "preventChange";
 };
 
@@ -5616,6 +7168,7 @@ onUiRequestResponded = function (pid, id, response) {
 
 onClose = function () {
   safe("boardClose", BG.close);
+  safe("estateClose", MONO.close);
   for (var key in MESH) {
     try {
       api.deleteMeshEntity(MESH[key].id);

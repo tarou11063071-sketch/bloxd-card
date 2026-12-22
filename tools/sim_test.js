@@ -144,7 +144,7 @@ function runGame(key, humans, iter) {
   if (places !== M.players.length) throw new Error("places mismatch");
   S.adv(CFGsec(S, "resultSec") * 1000 + 500);
   if (T.match) throw new Error("match not closed");
-  const markers = S.ctx.TABLES.reduce((a, t) => a + t.seats.filter((s) => s.marker).length, 0) + (S.ctx.BG ? S.ctx.BG.meshCount() : 0);
+  const markers = S.ctx.TABLES.reduce((a, t) => a + t.seats.filter((s) => s.marker).length, 0) + (S.ctx.BG ? S.ctx.BG.meshCount() : 0) + (S.ctx.MONO ? S.ctx.MONO.meshCount() : 0);
   if (S.meshes.size !== markers) throw new Error("mesh leak " + S.meshes.size + " vs " + markers);
   // ランク: 人間の RP が記録され、リーダーボードに載る
   if (S.ctx.CFG.rank.enabled) {
@@ -246,7 +246,7 @@ function runBoard(gameId, iter) {
   S.ctx.onPlayerChat("p0", "!bgstand");
   S.adv(1200);
   if (S.opts.p0.gameCamera.mode !== "default") throw new Error("camera not restored after board");
-  if (S.meshes.size !== Object.keys(S.ctx.MESH).length + BG.meshCount() || BG.meshCount() !== 20) throw new Error("board mesh leak " + S.meshes.size + " / " + BG.meshCount());
+  if (S.meshes.size !== Object.keys(S.ctx.MESH).length + BG.meshCount() + S.ctx.MONO.meshCount() || BG.meshCount() !== 20) throw new Error("board mesh leak " + S.meshes.size + " / " + BG.meshCount());
   if (S.errors.length) throw new Error("api errors: " + S.errors.slice(0, 5).join(", "));
   if (S.logs.length) throw new Error("logs: " + S.logs.slice(0, 3).join("\n"));
 }
@@ -254,5 +254,111 @@ for (const g of ["othello", "shogi"]) {
   const n = Math.max(1, Math.floor(N / 5));
   for (let i = 0; i < n; i++) runBoard(g, i);
   console.log("board " + g, "OK x" + n);
+}
+
+// 不動産王: 人間 1 人 + Bot で開始し、購入・交渉・抵当を試してから Bot に任せて終局まで
+function runMono(iter) {
+  const S = makeCtx();
+  S.adv(4000);
+  const MO = S.ctx.MONO, M = MO._test();
+  if (!M || !M.built) throw new Error("estate board not built");
+  if (M.oy !== S.ctx.TABLES[0].c[1] - 1) throw new Error("estate board not on floor");
+  S.adv(30000); // ホール・別館の完成
+  const hb = S.ctx.hallBounds();
+  if (S.api.getBlock(hb.cx, M.oy + 1, hb.z1) !== "Air") throw new Error("no door to estate annex");
+  if (S.api.getBlock(hb.cx + 15, M.oy + 1, hb.z1 + 10) === "Air") throw new Error("no estate annex wall");
+  if (S.api.getBlock(M.ox + 5, M.oy, M.oz + 5) === "Air") throw new Error("estate board cleared by hall");
+  const staticMeshes = MO.meshCount();
+  if (staticMeshes < 35) throw new Error("estate static meshes " + staticMeshes);
+  S.join("p0", "Human0", [M.ox + 6.5, M.oy + 1, M.oz - 2.5]);
+  S.adv(600);
+  const zb = (S.opts.p0.customButtons || []).find((b) => b.keycode === "KeyZ");
+  if (!zb || zb.id !== "mo_join") throw new Error("no join button near estate");
+  S.ctx.onPlayerPressedButton("p0", "mo_join");
+  if (!MO.isSeated("p0")) throw new Error("not seated at estate");
+  if (S.opts.p0.gameCamera.mode !== "fixed") throw new Error("estate camera not fixed");
+  // ルール変更（ホスト）: 人数・制限時間
+  S.ctx.onPlayerPressedButton("p0", "menu");
+  if (!S.shop.open || S.shop.open[1] !== "mo_rules") throw new Error("estate rules menu not opened");
+  const ri = (key) => S.ctx.CFG && M.rules[key];
+  for (let k = 0; k < (iter % 4) + 1; k++) S.ctx.onPlayerBoughtShopItem("p0", "mo_rules", "r5", {}, ""); // 人数
+  S.ctx.onPlayerBoughtShopItem("p0", "mo_rules", "r2", {}, ""); // 制限時間 15 分
+  if (M.rules.timeLimit !== 15) throw new Error("rule not changed");
+  if (iter % 2) S.ctx.onPlayerBoughtShopItem("p0", "mo_rules", "r1", {}, ""); // 目標 3000
+  S.ctx.onPlayerPressedButton("p0", "mo_start");
+  if (M.phase !== "play") throw new Error("estate not started");
+  if (M.players.length !== Math.max(2, M.rules.players)) throw new Error("player count " + M.players.length);
+  const me = M.players.find((P) => P.pid === "p0");
+  // 自分の番まで進め、サイコロ → 購入できれば購入
+  let guard = 0, bought = false;
+  while (guard++ < 4000 && M.phase === "play") {
+    if (M.players[M.turn] === me && !(M.q.length)) {
+      if (M.sub === "roll") S.ctx.onPlayerPressedButton("p0", "mo_roll");
+      else if (M.sub === "jail") S.ctx.onPlayerPressedButton("p0", "mo_jpay");
+      else if (M.sub === "buy") { S.ctx.onPlayerPressedButton("p0", "mo_buy"); bought = true; }
+      else if (M.sub === "debt") S.ctx.onPlayerPressedButton("p0", "mo_dauto");
+      else if (M.sub === "post") {
+        if (bought) break;
+        S.ctx.onPlayerPressedButton("p0", "mo_end");
+      }
+    }
+    S.adv(200);
+  }
+  if (bought && M.phase === "play") {
+    const mine = Object.keys(M.own).map(Number).filter((i) => M.own[i].o === M.players.indexOf(me));
+    if (!mine.length) throw new Error("buy did not give property");
+    // 抵当 → 解除
+    const t0 = mine[0], cash0 = me.cash;
+    S.ctx.onPlayerBoughtShopItem("p0", "mo_mort", "m" + t0, {}, "");
+    if (!M.own[t0].m || me.cash <= cash0) throw new Error("mortgage failed");
+    S.ctx.onPlayerBoughtShopItem("p0", "mo_mort", "m" + t0, {}, "");
+    // 交渉: 自分の土地 + 現金 を相手に渡す（Bot は得なので承諾するはず）
+    const qi = M.players.findIndex((P) => P !== me && !P.out);
+    S.ctx.onPlayerBoughtShopItem("p0", "mo_trade", "t" + qi, {}, "");
+    S.ctx.onPlayerBoughtShopItem("p0", "mo_trade", "g" + t0, {}, "");
+    S.ctx.onPlayerBoughtShopItem("p0", "mo_trade", "gc0", {}, "");
+    if (!M.own[t0].m) {
+      S.ctx.onPlayerBoughtShopItem("p0", "mo_trade", "send", {}, "");
+      if (!M.trade) throw new Error("trade not proposed");
+      S.adv(3000);
+      if (M.trade) throw new Error("bot did not answer trade");
+      if (M.own[t0].o !== qi) throw new Error("trade not executed");
+    }
+    const items = Object.keys(S.shop.items).filter((k) => k.indexOf("p0|mo_") === 0);
+    if (items.length < 60) throw new Error("estate shop items " + items.length);
+    const hud = JSON.stringify(S.opts.p0.RightInfoText);
+    if (hud.indexOf("不動産王") < 0 || hud.indexOf("手番") < 0) throw new Error("estate hud");
+  }
+  // 以後は Bot に任せる
+  me.bot = true; me.name += "(Bot)";
+  let g2 = 0;
+  while (M.phase === "play" && g2++ < 20000) {
+    S.adv(1000);
+    for (const P of M.players) {
+      if (P.cash < 0) throw new Error("negative cash " + P.name + " " + P.cash);
+      if (P.out && P.tok.length) throw new Error("bankrupt token left");
+    }
+    for (const i of Object.keys(M.own)) {
+      const o = M.own[i];
+      if (o.o >= 0 && M.players[o.o].out) throw new Error("property owned by bankrupt player");
+      if (o.h > 0 && o.m) throw new Error("houses on mortgaged land");
+    }
+    const houses = Object.values(M.own).reduce((a, o) => a + (o.h > 0 && o.h < 5 ? o.h : 0), 0);
+    if (houses + M.bankH !== 32 + 0 && houses + M.bankH !== 32) throw new Error("house bank mismatch " + houses + "+" + M.bankH);
+  }
+  if (M.phase !== "over") throw new Error("estate did not finish " + M.phase);
+  S.adv(16000);
+  if (M.phase === "play" || M.players.length) throw new Error("estate not reset");
+  if (MO.meshCount() !== staticMeshes) throw new Error("estate mesh leak " + MO.meshCount() + " vs " + staticMeshes);
+  if (S.errors.length) throw new Error("api errors: " + S.errors.slice(0, 5).join(", "));
+  if (S.logs.length) throw new Error("logs: " + S.logs.slice(0, 3).join("\n"));
+  return bought;
+}
+{
+  const n = Math.max(1, Math.floor(N / 5));
+  let tr = 0;
+  for (let i = 0; i < n; i++) if (runMono(i)) tr++;
+  if (!tr) throw new Error("estate buy/trade path never ran");
+  console.log("estate OK x" + n, "(buy/mortgage/trade checked in " + tr + ")");
 }
 module.exports = { makeCtx };
