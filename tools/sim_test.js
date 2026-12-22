@@ -37,7 +37,7 @@ function makeCtx() {
     playSound() {},
     setClientOption(pid, k, v) { (opts[pid] = opts[pid] || {})[k] = v; },
     setTargetedPlayerSettingForEveryone(id) { if (!meshes.has(id) && !players.has(id)) errors.push("setAll missing " + id); },
-    setOtherEntitySetting(pid, id) { if (!meshes.has(id)) errors.push("setFor missing " + id); },
+    setOtherEntitySetting(pid, id, k, v) { if (!meshes.has(id)) errors.push("setFor missing " + id); if (k === "canSee") vis.set(pid + "|" + id, v); },
     getPlayerDbValue(pid, k) { return pdb[pid + "|" + k] ?? null; },
     getLobbyDbValue(k) { return ldb[k] ?? null; },
     setLobbyDbValue(k, v) { if (typeof v !== "string" && typeof v !== "number") errors.push("lobby db type"); ldb[k] = v; },
@@ -57,12 +57,13 @@ function makeCtx() {
     sendOverShopInfo() {},
   };
   const shop = { open: null, items: {} };
+  const vis = new Map();
   const pdb = {}, ldb = {};
   const ctx = { api, console: { log: (m) => logs.push(String(m)) }, Date: { now: () => T } };
   vm.createContext(ctx);
   vm.runInContext(code, ctx);
   return {
-    blocks, shop, pdb, ldb, ctx, api, meshes, opts, logs, msgs, players, errors,
+    vis, blocks, shop, pdb, ldb, ctx, api, meshes, opts, logs, msgs, players, errors,
     adv(ms) { const steps = Math.round(ms / 50); for (let i = 0; i < steps; i++) { T += 50; ctx.tick(50); } },
     join(pid, name, pos) { players.set(pid, { name, pos }); ctx.onPlayerJoin(pid); },
     leave(pid) { ctx.onPlayerLeave(pid); players.delete(pid); },
@@ -182,7 +183,7 @@ for (const g of games) {
 // ボードゲーム卓（オセロ / 将棋）: 人間が1手指してから CPU 同士で終局まで
 function runBoard(gameId, iter) {
   const S = makeCtx();
-  S.adv(1500);
+  S.adv(4000);
   const BG = S.ctx.BG, T = BG._test.TABLES[0];
   if (!T.built) throw new Error("board not built");
   S.join("p0", "Human0", [T.ox + 4.5, T.oy + 1, T.oz - 2.5]);
@@ -190,6 +191,27 @@ function runBoard(gameId, iter) {
   S.players.get("p0").pos = [T.ox + 4.5, T.oy + 1, T.oz - 2.5]; // ボード卓まで歩く
   S.ctx.onPlayerChat("p0", "!bgsit 1"); // ボード卓へ移動するとカード卓から立つ
   if (S.ctx.PL.p0.t >= 0) throw new Error("still seated at card table");
+  // 別館: 盤は床の上（カードの卓面と同じ高さ）、ホールの東の壁に入口
+  const top = S.ctx.TABLES[0].c[1] - 1;
+  if (T.oy !== top) throw new Error("board not on floor " + T.oy + " vs " + top);
+  if (S.blocks.get(T.ox + "," + (T.oy - 1) + "," + T.oz) === undefined) throw new Error("no annex floor under board");
+  // ホール完成まで進める
+  S.adv(20000);
+  const hb = S.ctx.hallBounds();
+  if (S.api.getBlock(hb.x1, top + 1, hb.cz) !== "Air") throw new Error("no door to annex");
+  if (S.api.getBlock(hb.x1, top + 1, hb.cz + 5) === "Air") throw new Error("no shared wall");
+  if (S.api.getBlock(T.ox + 30, top + 1, hb.cz + 10) === "Air") throw new Error("no annex east part");
+  if (!S.blocks.get((T.ox + 4) + "," + T.oy + "," + (T.oz + 4))) throw new Error("board cleared by hall");
+  if (S.opts.p0.gameCamera.mode !== "fixed") throw new Error("board camera not fixed");
+  // ボード卓に座っている人にはカードの卓のメッシュが見えない
+  const cardMesh = Object.keys(S.ctx.MESH)[0];
+  if (S.vis.get("p0|" + cardMesh) !== false) throw new Error("card mesh visible to board player");
+  // カード卓に座っている人にはボードのメッシュが見えない
+  S.join("p1", "Human1", [0.5, 5, 4]);
+  S.ctx.onPlayerChat("p1", "!sit 1");
+  S.adv(1200);
+  const anyBoard = [...S.meshes.keys()].find((id) => !S.ctx.MESH[id]);
+  if (S.vis.get("p1|" + anyBoard) !== false) throw new Error("board mesh visible to card player");
   S.ctx.onPlayerChat("p0", "!" + gameId);
   S.ctx.onPlayerChat("p0", "!cpu");
   if (T.phase !== "play") throw new Error("board game not started");
@@ -201,6 +223,7 @@ function runBoard(gameId, iter) {
   if (!h.length) throw new Error("no hints");
   click(Math.floor(h[0] / N), h[0] % N);
   if (!T.last) throw new Error("human move not applied");
+  if (gameId === "shogi" && ![...S.meshes.values()].some((m) => m.type === "Box" && m.o.depth > 0.8)) throw new Error("no shogi piece boxes");
   T.seats[0] = { cpu: true, name: "CPU" };
   T.cpuAt = 0;
   let guard = 0;
@@ -209,7 +232,10 @@ function runBoard(gameId, iter) {
   S.adv(9000);
   if (T.phase !== "idle") throw new Error("board not reset");
   const cardMarkers = S.ctx.TABLES.reduce((a, t) => a + t.seats.filter((s) => s.marker).length, 0);
-  if (S.meshes.size !== cardMarkers + BG.meshCount() || BG.meshCount() !== 20) throw new Error("board mesh leak " + S.meshes.size + " / " + BG.meshCount());
+  S.ctx.onPlayerChat("p0", "!bgstand");
+  S.adv(1200);
+  if (S.opts.p0.gameCamera.mode !== "default") throw new Error("camera not restored after board");
+  if (S.meshes.size !== Object.keys(S.ctx.MESH).length + BG.meshCount() || BG.meshCount() !== 20) throw new Error("board mesh leak " + S.meshes.size + " / " + BG.meshCount());
   if (S.errors.length) throw new Error("api errors: " + S.errors.slice(0, 5).join(", "));
   if (S.logs.length) throw new Error("logs: " + S.logs.slice(0, 3).join("\n"));
 }

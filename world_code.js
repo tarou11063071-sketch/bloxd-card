@@ -540,7 +540,8 @@ function isTableBlock(name) {
  *   全テーブルの設置が終わったら、テーブルを囲む四角い建物の「作業リスト」を作り、
  *   1 tick に perTick 個ずつ処理する。今と違うブロックだけを置き換えるので、毎回起動しても安全。 */
 var HALL = { state: "wait", ops: null, i: 0 };
-function hallPlan() {
+// カードのテーブルから決まるホールの範囲
+function hallBounds() {
   var Hc = CFG.hall,
     B = CFG.tableBuild;
   var minX = 1e9,
@@ -561,28 +562,66 @@ function hallPlan() {
     x1 = maxX + m,
     z0 = minZ - m,
     z1 = maxZ + m;
-  var fy = top - 1, // 床
-    H = Hc.height,
-    ry = top + H; // 天井
-  var cx = Math.floor((x0 + x1) / 2),
-    cz = Math.floor((z0 + z1) / 2);
-  var ops = [];
-  var put = function (x, y, z, n) {
-    ops.push([x, y, z, n]);
-  };
-  var inTable = function (x, z) {
+  return { x0: x0, x1: x1, z0: z0, z1: z1, top: top, cx: Math.floor((x0 + x1) / 2), cz: Math.floor((z0 + z1) / 2) };
+}
+// ボードゲームの別館: ホールの東の壁に接し、入口どうしがつながる位置。盤は床の上に直接置く
+var ANNEX_GAP = 18; // 盤どうしの間隔（x 方向）
+function annexLayout() {
+  for (var i = 0; i < TABLES.length; i++) if (!TABLES[i].ready) return null;
+  var h = hallBounds(),
+    n = BG.tableCount();
+  var oz = h.cz - 4,
+    boards = [];
+  for (var k = 0; k < n; k++) boards.push([h.x1 + 6 + ANNEX_GAP * k, h.top, oz]);
+  return { x0: h.x1, x1: h.x1 + 6 + ANNEX_GAP * Math.max(0, n - 1) + 14, z0: h.cz - 10, z1: h.cz + 10, top: h.top, cx: 0, cz: h.cz, boards: boards };
+}
+function hallPlan() {
+  var h = hallBounds();
+  var B = CFG.tableBuild;
+  var ops = boxPlan(h, ["n", "s", "w", "e"], function (x, z) {
     for (var i = 0; i < TABLES.length; i++) {
       var T = TABLES[i];
       if (hdist([x + 0.5, 0, z + 0.5], T.c) <= T.r + (B.carpet ? B.carpetWidth || 0 : 0) + 0.5) return true;
     }
     return false;
+  }, true);
+  var a = BG.tableCount() ? annexLayout() : null;
+  if (a) {
+    a.cx = Math.floor((a.x0 + a.x1) / 2);
+    ops = ops.concat(boxPlan(a, ["w", "e"], function (x, z) {
+      for (var i = 0; i < a.boards.length; i++) {
+        var o = a.boards[i];
+        if (x >= o[0] - 2 && x <= o[0] + 10 && z >= o[2] - 1 && z <= o[2] + 9) return true;
+      }
+      return false;
+    }, "shelves"));
+  }
+  return ops;
+}
+// 四角い建物1棟分の作業リスト。doors: 入口を開ける辺, inTable: 中を空にしない場所
+// deco: true = 通路・中央の飾り・本棚 / "shelves" = 本棚だけ
+function boxPlan(h, doors, inTable, deco) {
+  var Hc = CFG.hall;
+  var x0 = h.x0,
+    x1 = h.x1,
+    z0 = h.z0,
+    z1 = h.z1,
+    top = h.top,
+    cx = h.cx,
+    cz = h.cz;
+  var ops = [];
+  var put = function (x, y, z, n) {
+    ops.push([x, y, z, n]);
   };
   var door = function (x, z, y) {
-    // 各辺の中央に幅3・高さ4の入口
-    var onX = (z === z0 || z === z1) && Math.abs(x - cx) <= 1;
-    var onZ = (x === x0 || x === x1) && Math.abs(z - cz) <= 1;
+    // 指定された辺の中央に幅3・高さ4の入口
+    var onX = ((z === z0 && doors.indexOf("n") >= 0) || (z === z1 && doors.indexOf("s") >= 0)) && Math.abs(x - cx) <= 1;
+    var onZ = ((x === x0 && doors.indexOf("w") >= 0) || (x === x1 && doors.indexOf("e") >= 0)) && Math.abs(z - cz) <= 1;
     return (onX || onZ) && y < top + 4;
   };
+  var fy = top - 1, // 床
+    H = Hc.height,
+    ry = top + H; // 天井
   for (var x = x0; x <= x1; x++) {
     for (var z = z0; z <= z1; z++) {
       var edge = x === x0 || x === x1 || z === z0 || z === z1;
@@ -606,30 +645,34 @@ function hallPlan() {
       }
     }
   }
-  // 入口から中央への赤い通路（テーブルの上は通らない）
-  for (var a = x0 + 1; a < x1; a++) for (var w = -1; w <= 1; w++) if (!inTable(a, cz + w)) put(a, top, cz + w, Hc.path);
-  for (var b = z0 + 1; b < z1; b++) for (var w2 = -1; w2 <= 1; w2++) if (!inTable(cx + w2, b)) put(cx + w2, top, b, Hc.path);
-  // 中央の飾り（金のブロックとランタン）
-  if (!inTable(cx, cz)) {
-    put(cx, top, cz, Hc.centerpiece);
-    put(cx, top + 1, cz, Hc.lantern);
+  if (deco === true) {
+    // 入口から中央への赤い通路（テーブルの上は通らない）
+    for (var a = x0 + 1; a < x1; a++) for (var w = -1; w <= 1; w++) if (!inTable(a, cz + w)) put(a, top, cz + w, Hc.path);
+    for (var b = z0 + 1; b < z1; b++) for (var w2 = -1; w2 <= 1; w2++) if (!inTable(cx + w2, b)) put(cx + w2, top, b, Hc.path);
+    // 中央の飾り（金のブロックとランタン）
+    if (!inTable(cx, cz)) {
+      put(cx, top, cz, Hc.centerpiece);
+      put(cx, top + 1, cz, Hc.lantern);
+    }
   }
-  // 壁ぎわの本棚とランタン（入口と柱を避ける）
-  for (var k = x0 + 2; k <= x1 - 2; k++) {
-    if (Math.abs(k - cx) <= 2) continue;
-    [z0 + 1, z1 - 1].forEach(function (zz) {
-      if (inTable(k, zz)) return;
-      if ((k - x0) % 5 === 0) put(k, top, zz, Hc.lantern);
-      else if ((k - x0) % 5 !== 1 && (k - x0) % 5 !== 4) put(k, top, zz, Hc.shelf);
-    });
-  }
-  for (var k2 = z0 + 2; k2 <= z1 - 2; k2++) {
-    if (Math.abs(k2 - cz) <= 2) continue;
-    [x0 + 1, x1 - 1].forEach(function (xx) {
-      if (inTable(xx, k2)) return;
-      if ((k2 - z0) % 5 === 0) put(xx, top, k2, Hc.lantern);
-      else if ((k2 - z0) % 5 !== 1 && (k2 - z0) % 5 !== 4) put(xx, top, k2, Hc.shelf);
-    });
+  if (deco) {
+    // 壁ぎわの本棚とランタン（入口と柱を避ける）
+    for (var k = x0 + 2; k <= x1 - 2; k++) {
+      if (Math.abs(k - cx) <= 2) continue;
+      [z0 + 1, z1 - 1].forEach(function (zz) {
+        if (inTable(k, zz)) return;
+        if ((k - x0) % 5 === 0) put(k, top, zz, Hc.lantern);
+        else if ((k - x0) % 5 !== 1 && (k - x0) % 5 !== 4) put(k, top, zz, Hc.shelf);
+      });
+    }
+    for (var k2 = z0 + 2; k2 <= z1 - 2; k2++) {
+      if (Math.abs(k2 - cz) <= 2) continue;
+      [x0 + 1, x1 - 1].forEach(function (xx) {
+        if (inTable(xx, k2)) return;
+        if ((k2 - z0) % 5 === 0) put(xx, top, k2, Hc.lantern);
+        else if ((k2 - z0) % 5 !== 1 && (k2 - z0) % 5 !== 4) put(xx, top, k2, Hc.shelf);
+      });
+    }
   }
   return ops;
 }
@@ -3089,11 +3132,13 @@ function createMesh(type, opts, pos, info) {
   info.id = id;
   MESH[id] = info;
   MESH_COUNT++;
+  hideFromOthers(id, info.t);
   if (TABLES[info.t]) TABLES[info.t].meshN++;
   return id;
 }
 function killMesh(id) {
   if (!id) return;
+  delete VISBASE[id];
   try {
     api.deleteMeshEntity(id);
   } catch (e) {}
@@ -3107,6 +3152,30 @@ function setAll(id, key, val) {
   try {
     api.setTargetedPlayerSettingForEveryone(id, key, val, true);
   } catch (e) {}
+}
+/* ---- 見える範囲: 着席中の人には自分の卓のメッシュだけを見せる（ボードゲーム卓に座っている人にはカードの卓を見せない） ----
+ *   VISBASE[id] = { own: 本人だけ見える, hf: この人には見せない }（手札など、もともと見える人が決まっているメッシュ） */
+var VISBASE = {};
+function seatHides(pid, t) {
+  if (BG.isSeated(pid)) return true;
+  var p = PL[pid];
+  return !!p && p.t >= 0 && p.t !== t;
+}
+function baseSee(id, pid) {
+  var b = VISBASE[id];
+  if (!b) return true;
+  if (b.own) return b.own === pid;
+  return b.hf !== pid;
+}
+function hideFromOthers(id, t) {
+  for (var pid in PL) if (seatHides(pid, t)) setFor(pid, id, "canSee", false);
+}
+// 着席状態が変わった人だけ付け直す（updateUi から呼ぶ）
+function refreshCardVis(p) {
+  var key = p.t + "|" + (BG.isSeated(p.pid) ? "b" : "");
+  if (key === p.visKey) return;
+  p.visKey = key;
+  for (var id in MESH) setFor(p.pid, id, "canSee", !seatHides(p.pid, MESH[id].t) && baseSee(id, p.pid));
 }
 function setFor(pid, id, key, val) {
   if (!pid) return;
@@ -3362,9 +3431,13 @@ function buildCard(T, card, pos, ax, opt) {
     var id = createMesh(type, mopts, [pos[0] + off[0], pos[1] + off[1], pos[2] + off[2]], opt.info || { type: "part", t: T.i });
     if (!id) return false;
     if (opt.owner) {
+      VISBASE[id] = { own: opt.owner };
       setAll(id, "canSee", false);
       setFor(opt.owner, id, "canSee", true);
-    } else if (opt.hideFor) setFor(opt.hideFor, id, "canSee", false);
+    } else if (opt.hideFor) {
+      VISBASE[id] = { hf: opt.hideFor };
+      setFor(opt.hideFor, id, "canSee", false);
+    }
     g.parts.push({ id: id, off: off });
     return id;
   };
@@ -3679,6 +3752,7 @@ function renderHands(T, M) {
       if (!v.cursor) {
         v.cursor = createMesh("Box", { width: 0.08, height: 0.08, depth: 0.08, diffuseColor: [255, 200, 0], emissiveColor: [120, 90, 0], hideDist: R.hideDist }, cpos, { type: "part", t: T.i });
         if (v.cursor) {
+          VISBASE[v.cursor] = { own: p.pid };
           setAll(v.cursor, "canSee", false);
           setFor(p.pid, v.cursor, "canSee", true);
         }
@@ -3923,7 +3997,8 @@ function updateCamera(p) {
 }
 
 function updateUi(p) {
-  updateCamera(p);
+  refreshCardVis(p);
+  if (!BG.isSeated(p.pid)) updateCamera(p); // ボードゲーム卓ではそちらのカメラを使う
   var T = p.t >= 0 ? TABLES[p.t] : p.watch >= 0 ? TABLES[p.watch] : null;
   if (!T) {
     if ((p.hudKey || p.midKey) && !BG.ownsHud(p.pid)) clearHud(p); // ボードゲーム卓の表示中は消さない
@@ -4224,13 +4299,11 @@ var BG = (function () {
 // 1. 設定
 // ---------------------------------------------------------------------
 var CFG = {
-  // 卓の一覧。origin = 盤面（9x9）の左下隅ブロックの座標 [x, y, z]
-  //   盤面は x: origin.x ～ +8, z: origin.z ～ +8, 高さ y = origin.y に作られます。
-  //   卓の周囲（x: -3～+11, z: -3～+11）は空けておいてください。
-  //   カードのホール（x: 約 -11～28, z: 約 -11～28）と重ならない位置にしてあります。
+  // 卓の一覧。origin を書かなければ、ホールの東に建てる別館の中に自動で並べ、床の上に直接置く。
+  //   origin = 盤面（9x9）の左下隅ブロックの座標 [x, y, z] を書くとその場所に作る（別館の外）。
   boardTables: [
-    { id: "A", origin: [40, 5, 0] },
-    { id: "B", origin: [40, 5, 20] },
+    { id: "A" },
+    { id: "B" },
   ],
 
   turnTimeMs: 45000,
@@ -4251,6 +4324,18 @@ var CFG = {
   buttonLabels: true,
   maxMeshes: 150,        // ボードゲームが使うメッシュの上限（カード側はこの分を差し引いて使う）
   meshYOffset: 0.2,
+
+  // 着席中の固定カメラ（自分の側の斜め上から盤を見下ろす）
+  camera: { enabled: true, height: 11, back: 5.5, fov: 60, lookYaw: 35, lookPitch: 30, blendMs: 600 },
+
+  // 将棋の駒（木の駒の形の平たい箱 + 大きな漢字の名札）
+  piece: {
+    size: [0.74, 0.22, 0.84],              // 幅, 厚み, 奥行き
+    senteBody: [236, 200, 130], goteBody: [150, 100, 55],
+    senteTag: { bg: "#fff3d6", fg: "#1b1b1b", prom: "#d50000" },
+    goteTag:  { bg: "#3e2723", fg: "#ffe0b2", prom: "#ff8a80" },
+    font: "22px", handFont: "16px", glow: 0.35,
+  },
 
   reward: { winHuman: 30, winCpu: 10, draw: 5, lose: 2 }, // コイン報酬（カードと共通のコイン）
 
@@ -4305,19 +4390,55 @@ function randPick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 
 var MESH_COUNT = 0;
 var MESH_HIT = {};
-function mkMesh(block, size, label, prompt, pos) {
+// type: "Box" / "BloxdBlock"。tag: 名札 { content, backgroundColor }。T: その卓（見える人を決める）
+function mkMesh(type, opts, tag, prompt, pos, T) {
   if (MESH_COUNT >= CFG.maxMeshes) return null;
   var id = null;
-  try { id = api.attemptCreateMeshEntity("BloxdBlock", { blockName: block, size: size }, label); } catch (e) { id = null; }
+  try { id = api.attemptCreateMeshEntity(type, opts, ""); } catch (e) { id = null; }
   if (id === null || id === undefined) return null;
   MESH_COUNT++;
   try {
     api.setPosition(id, pos[0], pos[1], pos[2]);
     api.setTargetedPlayerSettingForEveryone(id, "canAttack", false, true);
     api.setTargetedPlayerSettingForEveryone(id, "interactable", true, true);
-    api.setTargetedPlayerSettingForEveryone(id, "interactionPrompt", prompt || label, true);
+    api.setTargetedPlayerSettingForEveryone(id, "interactionPrompt", prompt || "", true);
+    if (tag) api.setTargetedPlayerSettingForEveryone(id, "nameTagInfo", tag, true);
   } catch (e) {}
+  if (T) hideNew(id, T);
   return id;
+}
+function tagObj(text, fg, bg, size) {
+  return { content: [{ str: text, style: { color: fg, fontSize: size, fontWeight: "900" } }], backgroundColor: bg };
+}
+function boxOpts(sz, col) {
+  var g = CFG.piece.glow;
+  return { width: sz[0], height: sz[1], depth: sz[2], diffuseColor: col, emissiveColor: col.map(function (c) { return Math.round(c * g); }) };
+}
+// 箱の y 位置（カード側の設定でメッシュの基準が「底」なら底を盤面に合わせる）
+function meshY(baseY, h) { return anchorHook === "bottom" ? baseY : baseY + h / 2; }
+
+/* ---- 見える範囲: 着席中の人には自分の卓のメッシュだけを見せる（席についていない人は全部見える） ---- */
+var VISKEY = {};
+function canSeeT(pid, T) {
+  var f = findSeat(pid);
+  if (f) return f.T === T;
+  return !(cardSeatHook && cardSeatHook(pid));
+}
+function setSee(pid, id, v) { try { api.setOtherEntitySetting(pid, id, "canSee", v); } catch (e) {} }
+function hideNew(id, T) {
+  var ids = api.getPlayerIds();
+  for (var i = 0; i < ids.length; i++) if (!canSeeT(ids[i], T)) setSee(ids[i], id, false);
+}
+// 着席状態が変わった人だけ、全メッシュの見え方を付け直す
+function refreshVis(force) {
+  var ids = api.getPlayerIds();
+  for (var i = 0; i < ids.length; i++) {
+    var pid = ids[i], f = findSeat(pid);
+    var key = (f ? "b" + f.T.id : "") + "|" + (cardSeatHook && cardSeatHook(pid) ? "c" : "");
+    if (!force && VISKEY[pid] === key) continue;
+    VISKEY[pid] = key;
+    for (var id in MESH_HIT) setSee(pid, id, canSeeT(pid, MESH_HIT[id].T));
+  }
 }
 function delMesh(id) {
   if (id === null || id === undefined) return;
@@ -4516,6 +4637,15 @@ function sgClone(st) {
   for (var s = 0; s < 2; s++) for (var k in st.hand[s]) h[s][k] = st.hand[s][k];
   return { b: st.b.slice(), hand: h, turn: st.turn, winner: st.winner, ply: st.ply };
 }
+// 駒の見た目: 先手=明るい木 + 白地に黒字、後手=濃い木 + 茶地に白字、成り駒は赤字
+function sgSpec(side, text, prom, font, prompt, block) {
+  var P = CFG.piece, tg = side === 0 ? P.senteTag : P.goteTag;
+  return {
+    mesh: CFG.shogiMeshPieces, block: block, prompt: prompt,
+    body: side === 0 ? P.senteBody : P.goteBody,
+    tag: tagObj(text, prom ? tg.prom : tg.fg, tg.bg, font),
+  };
+}
 function sgSq(idx) { return (9 - (idx % 9)) + KANJI_NUM[(idx / 9) | 0]; }
 
 var SHOGI = {
@@ -4634,22 +4764,14 @@ var SHOGI = {
       if (T.hints[i]) tile = B.hint;
       if (T.sel && T.sel.from === i) tile = B.sel;
       D.tile(r, c, tile);
-      D.piece(r, c, p ? {
-        mesh: CFG.shogiMeshPieces,
-        block: p.s === 0 ? (p.p ? B.senteProm : B.senteP) : (p.p ? B.goteProm : B.goteP),
-        label: (p.s === 0 ? "▲" : "△") + sgLabel(p),
-        prompt: (p.s === 0 ? "先手の" : "後手の") + sgLongName(p),
-      } : null);
+      D.piece(r, c, p ? sgSpec(p.s, sgChar(p), p.p, CFG.piece.font, (p.s === 0 ? "先手の" : "後手の") + sgLongName(p),
+        p.s === 0 ? (p.p ? B.senteProm : B.senteP) : (p.p ? B.goteProm : B.goteP)) : null);
     }
     for (var s = 0; s < 2; s++) for (i = 0; i < SG_HAND.length; i++) {
       var k = SG_HAND[i], n = st.hand[s][k];
       D.handTile(s, i, (T.sel && T.sel.drop === k && side === s) ? B.sel : B.stand);
-      D.hand(s, i, n ? {
-        mesh: CFG.shogiMeshPieces,
-        block: s === 0 ? B.senteP : B.goteP,
-        label: (s === 0 ? "▲" : "△") + SG_N1[k] + (n > 1 ? " x" + n : ""),
-        prompt: (s === 0 ? "先手の持ち駒 " : "後手の持ち駒 ") + SG_LONG[k] + " x" + n,
-      } : null);
+      D.hand(s, i, n ? sgSpec(s, SG_N1[k] + (n > 1 ? "×" + n : ""), false, CFG.piece.handFont,
+        (s === 0 ? "先手の持ち駒 " : "後手の持ち駒 ") + SG_LONG[k] + " x" + n, s === 0 ? B.senteP : B.goteP) : null);
     }
   },
   text: function (T, viewSide) {
@@ -4690,9 +4812,15 @@ var TABLES = [];
 var READY = false;
 
 function initTables() {
+  var lay = null, i;
+  for (i = 0; i < CFG.boardTables.length; i++) if (!CFG.boardTables[i].origin) {
+    lay = layoutHook ? layoutHook() : null;
+    if (!lay) return; // カードのテーブル（＝床の高さ）が決まるまで待つ
+    break;
+  }
   resolveBlocks();
-  for (var i = 0; i < CFG.boardTables.length; i++) {
-    var d = CFG.boardTables[i], o = d.origin;
+  for (i = 0; i < CFG.boardTables.length; i++) {
+    var d = CFG.boardTables[i], o = d.origin || lay.boards[i];
     TABLES.push({
       id: d.id || String(i + 1), ox: o[0], oy: o[1], oz: o[2],
       seatPos: d.seats || [[o[0] + 4.5, o[1], o[2] - 2.5], [o[0] + 4.5, o[1], o[2] + 11.5]],
@@ -4735,7 +4863,8 @@ function buildTable(T) {
     var bp = btnPos(T, s, i);
     setB(T, bp[0], T.oy, bp[1], B["btn" + i]);
     if (CFG.buttonLabels) {
-      var id = mkMesh(B["btn" + i], 0.3, BTN_LABELS[i], BTN_LABELS[i] + "（" + (s === 0 ? "先手席" : "後手席") + "）", [bp[0] + 0.5, T.oy + 1 + CFG.meshYOffset, bp[1] + 0.5]);
+      var id = mkMesh("BloxdBlock", { blockName: B["btn" + i], size: 0.3 }, tagObj(BTN_LABELS[i], "#ffffff", "#263238", "13px"),
+        BTN_LABELS[i] + "（" + (s === 0 ? "先手席" : "後手席") + "）", [bp[0] + 0.5, T.oy + 1 + CFG.meshYOffset, bp[1] + 0.5], T);
       if (id !== null) { MESH_HIT[id] = { T: T, hit: { t: "btn", s: s, i: i } }; T.labels.push(id); }
     }
   }
@@ -4744,14 +4873,15 @@ function buildTable(T) {
 }
 
 function putSlot(T, key, pos, spec, hit) {
-  var sig = spec ? (spec.mesh ? "m|" : "b|") + spec.block + "|" + (spec.label || "") : "";
+  var sig = spec ? (spec.mesh ? "m|" : "b|") + spec.block + "|" + JSON.stringify(spec.tag || "") + JSON.stringify(spec.body || "") : "";
   var cur = T.slots[key];
   if (cur && cur.sig === sig) return;
   if (cur && cur.eid !== null) delMesh(cur.eid);
   delete T.slots[key];
   if (!spec) { setB(T, pos[0], pos[1], pos[2], "Air"); return; }
   if (spec.mesh) {
-    var id = mkMesh(spec.block, [0.8, 0.35, 0.8], spec.label, spec.prompt, [pos[0] + 0.5, pos[1] + CFG.meshYOffset, pos[2] + 0.5]);
+    var sz = CFG.piece.size;
+    var id = mkMesh("Box", boxOpts(sz, spec.body), spec.tag, spec.prompt, [pos[0] + 0.5, meshY(pos[1] + 0.02, sz[1]), pos[2] + 0.5], T);
     if (id !== null) {
       setB(T, pos[0], pos[1], pos[2], "Air");
       MESH_HIT[id] = { T: T, hit: hit };
@@ -4879,6 +5009,8 @@ function sit(pid, T, s) {
   fixHost(T);
   var sp = T.seatPos[s];
   try { api.setPosition(pid, sp[0], sp[1], sp[2]); api.setCameraDirection(pid, [T.center[0] - sp[0], -6, T.center[2] - sp[2]]); } catch (e) {}
+  setCamera(pid);
+  refreshVis(false);
   if (takeover) {
     sayT(T, pname(pid) + " がCPUから " + sideLabel(T, s) + " を引き継ぎました", "#80cbc4");
     var G = gameOf(T); if (G.turn(T.st) === s) { G.onTurn(T, true); T.turnEnd = now() + CFG.turnTimeMs; render(T); }
@@ -4896,6 +5028,7 @@ function sit(pid, T, s) {
 function stand(pid, reason) {
   var f = findSeat(pid); if (!f) return;
   var T = f.T, s = f.s, name = T.seats[s].name;
+  standCleanup.push(pid);
   if (T.phase === "play") {
     if (CFG.leaveMode === "resign") {
       T.seats[s] = null; fixHost(T);
@@ -5179,10 +5312,37 @@ function command(pid, command) {
 // ---------------------------------------------------------------------
 // 7. カード側から呼ぶ入口
 // ---------------------------------------------------------------------
+// 着席中は自分の側の斜め上から盤を見下ろす固定カメラ。数秒ごとに送り直す（他の処理に戻されても復帰する）
+var CAMAT = {};
+function setCamera(pid) {
+  var K = CFG.camera, f = findSeat(pid);
+  if (!K.enabled || !f) return;
+  CAMAT[pid] = now();
+  var T = f.T, dz = f.s === 0 ? -1 : 1, c = T.center;
+  var cam = {
+    mode: "fixed",
+    position: [c[0], T.oy + K.height, c[2] + dz * K.back],
+    lookAt: [c[0], T.oy + 1, c[2] + dz * 0.5],
+    fov: K.fov, blendInMs: K.blendMs,
+  };
+  if (K.lookYaw || K.lookPitch) cam.playerLook = { maxYaw: K.lookYaw, maxPitch: K.lookPitch };
+  try { api.setClientOption(pid, "gameCamera", cam); } catch (e) {}
+}
+var standCleanup = [];
+function afterStand() {
+  while (standCleanup.length) {
+    var pid = standCleanup.pop();
+    if (findSeat(pid) || !CAMAT[pid]) continue;
+    delete CAMAT[pid];
+    if (!(cardSeatHook && cardSeatHook(pid))) try { api.setClientOption(pid, "gameCamera", { mode: "default", blendInMs: CFG.camera.blendMs }); } catch (e) {}
+  }
+}
+
 var tickAcc = 0;
-var onSitHook = null, onHudRelease = null;
+var onSitHook = null, onHudRelease = null, layoutHook = null, cardSeatHook = null, anchorHook = null;
 function tick(ms) {
-  if (!READY) initTables();
+  if (!READY) { initTables(); if (!READY) return; }
+  afterStand();
   tickAcc += ms;
   for (var i = 0; i < TABLES.length; i++) {
     var T = TABLES[i];
@@ -5191,7 +5351,11 @@ function tick(ms) {
   }
   if (tickAcc >= 1000) {
     for (var j = 0; j < TABLES.length; j++) if (TABLES[j].built) checkAway(TABLES[j], tickAcc);
+    afterStand();
     updateInfo();
+    refreshVis(false);
+    var ids = api.getPlayerIds();
+    for (var k = 0; k < ids.length; k++) if (CAMAT[ids[k]] && now() - CAMAT[ids[k]] > 3000) setCamera(ids[k]);
     tickAcc = 0;
   }
 }
@@ -5208,7 +5372,8 @@ function protects(x, y, z) {
 }
 function leave(pid) {
   if (READY) stand(pid, "ログアウト");
-  delete infoCache[pid]; delete lastAct[pid];
+  afterStand();
+  delete infoCache[pid]; delete lastAct[pid]; delete VISKEY[pid]; delete CAMAT[pid];
 }
 function close() {
   for (var id in MESH_HIT) { try { api.deleteMeshEntity(id); } catch (e) {} }
@@ -5227,7 +5392,11 @@ return {
   isSeated: function (pid) { return READY && !!findSeat(pid); },
   ownsHud: function (pid) { return !!infoCache[pid]; },
   meshCount: function () { return MESH_COUNT; },
-  setHooks: function (h) { onSitHook = h.onSit || null; onHudRelease = h.onHudRelease || null; },
+  setHooks: function (h) {
+    onSitHook = h.onSit || null; onHudRelease = h.onHudRelease || null;
+    layoutHook = h.layout || null; cardSeatHook = h.cardSeated || null; anchorHook = h.meshAnchor || null;
+  },
+  tableCount: function () { return CFG.boardTables.length; },
   _test: { TABLES: TABLES, games: BOARD_GAMES }, // tools/sim_test.js 用
 };
 })();
@@ -5253,6 +5422,11 @@ BG.setHooks({
   onHudRelease: function (pid) {
     if (PL[pid]) PL[pid].hudKey = ""; // カード側の表示を出し直させる
   },
+  layout: annexLayout, // 盤の位置（ホール東の別館）
+  cardSeated: function (pid) {
+    return !!PL[pid] && PL[pid].t >= 0;
+  },
+  meshAnchor: CFG.render.meshAnchor,
 });
 
 tick = function (ms) {
