@@ -256,16 +256,20 @@ function runGame(key, humans, iter) {
   }
   for (const pid of pids) {
     if (iter % 2) {
-      // B キー -> メニュー -> 「投票する」
-      const b = (S.opts[pid].customButtons || []).find((x) => x.keycode === "KeyB");
-      if (!b || b.id !== "menu") throw new Error("no B menu button");
+      // カードの卓にいる間は、キー操作のボタンを出さない。ショップ画面のメニュー（Bloxd 標準の B で開く）は予備として残っている
+      if ((S.opts[pid].customButtons || []).length) throw new Error("side buttons at the card table");
       S.ctx.onPlayerPressedButton(pid, "menu");
       if (!S.shop.open || S.shop.open[1] !== "vote") throw new Error("menu not opened on vote tab");
       const it = S.shop.items[pid + "|vote|g_" + key];
       if (!it || !it.canBuy) throw new Error("vote item not buyable");
       S.ctx.onPlayerBoughtShopItem(pid, "vote", "g_" + key, it);
       if (!S.shop.items[pid + "|vote|g_" + key].isSelected) throw new Error("vote not reflected in menu");
-    } else S.ctx.onPlayerPressedButton(pid, "v_" + key);
+    } else {
+      const b = T0.view.lobby[S.ctx.PL[pid].s].btns.find((q) => (S.ctx.MESH[q.id || q.tag] || {}).act === "v_" + key);
+      if (!b) throw new Error("no vote button");
+      S.adv(300); S.ctx.onPlayerClick(pid, false, null, null, null, "", b.id || b.tag);
+      if (T0.votes[pid] !== key) throw new Error("vote button failed");
+    }
   }
   S.adv(9000);
   const T = S.ctx.TABLES[0];
@@ -295,14 +299,14 @@ function runGame(key, humans, iter) {
   S.adv(CFGsec(S, "resultSec") * 1000 + 500);
   if (T.match) throw new Error("match not closed");
   const markers = S.ctx.TABLES.reduce((a, t) => a + t.seats.filter((s) => s.marker).length, 0) + (S.ctx.BG ? S.ctx.BG.meshCount() : 0) + (S.ctx.MONO ? S.ctx.MONO.meshCount() : 0);
-  if (S.meshes.size !== markers) throw new Error("mesh leak " + S.meshes.size + " vs " + markers);
+  const lob = T.view.lobby.reduce((a, v) => a + (v ? v.btns.reduce((c, b) => c + !!b.id + !!b.tag + !!b.sub, 0) : 0), 0);
+  if (!lob !== !T.seats.some((s) => s.pid)) throw new Error("lobby buttons after the match " + lob);
+  if (S.meshes.size !== markers + lob) throw new Error("mesh leak " + S.meshes.size + " vs " + markers);
   // ランク: 人間の RP が記録され、リーダーボードに載る
   if (S.ctx.CFG.rank.enabled) {
     const board = JSON.parse(S.ldb["cl_board"] || "[]");
     if (!board.length) throw new Error("leaderboard empty");
     if (board.some((e, i) => i && board[i - 1].rp < e.rp)) throw new Error("board not sorted");
-    const b = (S.opts.p0.customButtons || []).find((x) => x.keycode === "KeyG");
-    if (!b) throw new Error("no G button");
     S.ctx.onPlayerPressedButton("p0", "rank");
     const txt = (v) => (Array.isArray(v) ? v.map((x) => x.str || "").join("") : String(v || ""));
     const lb = txt(S.opts.p0.RightInfoText);
@@ -317,6 +321,7 @@ function runGame(key, humans, iter) {
     S.ctx.onPlayerPressedButton("p0", "leave");
     S.adv(500);
     if (S.opts.p0.gameCamera.mode !== "default") throw new Error("camera not restored");
+    if (T.view.lobby.some((v) => v && v.pid === "p0")) throw new Error("lobby buttons left behind");
   }
   if (S.errors.length) throw new Error("api errors: " + S.errors.slice(0, 5).join(", "));
   if (S.logs.length) throw new Error("logs: " + S.logs.slice(0, 3).join("\n"));
@@ -1034,7 +1039,7 @@ function turnsCards(key, iter) {
     const mine = t === pi && !M.hold, b = snap(), a = pick(acts);
     // カードを直接クリックする操作も混ぜる
     if (Math.random() < 0.4) {
-      const ids = Object.keys(S.ctx.MESH).filter((id) => ["card", "deck", "btn"].indexOf(S.ctx.MESH[id].type) >= 0 && S.ctx.MESH[id].act !== "doubt" && S.meshes.has(id));
+      const ids = Object.keys(S.ctx.MESH).filter((id) => ["card", "deck", "btn"].indexOf(S.ctx.MESH[id].type) >= 0 && ["doubt", "mix", "leave"].indexOf(S.ctx.MESH[id].act) < 0 && S.meshes.has(id));
       if (ids.length) S.ctx.onPlayerClick(pid, false, null, null, null, "", pick(ids));
     } else S.ctx.onPlayerPressedButton(pid, a);
     if (!mine) { off++; if (snap() !== b) throw new Error(key + " acted off turn with " + a); }
@@ -1158,6 +1163,29 @@ function runLook() {
       try { lookCards(S, T, M, me); n++; } catch (e) { const m = key + " seat " + seat + " of " + M.players.length + ": " + e.message; bad[m] = 1; }
     }
   }
+  // 投票・ルール設定・結果の画面: 名札どうしが重ならず、ボタンは画面の中に入る
+  for (let seat = 0; seat < 6; seat++) for (const hs of [1, 3, 6]) {
+    const S = makeCtx(); S.adv(3500); const T = S.ctx.TABLES[0];
+    for (let h = 0; h < hs; h++) { S.join("p" + h, h ? "Human" + h : "Alexander", [0.5, 5, 4]); S.ctx.sit("p" + h, 0, (seat + h) % 6); }
+    S.adv(1200);
+    const view = (nm, btns) => {
+      S.ctx.renderTable(T); n++;
+      const C = camera(S, "p0"), L = labelsOf(S, "p0", 16).filter((l) => S.ctx.MESH[l.id] && S.ctx.MESH[l.id].t === 0), v = btns(), bx = v.filter((b) => b.id).map((b) => boxOnScreen(S, C, b.id));
+      try {
+        bx.forEach((b, i) => { if (b.y0 < 5 || b.y1 > BAR - 60 || b.x0 < 185 || b.x1 > 1290) throw new Error("button off screen " + JSON.stringify(b)); if (nm !== "result") bx.forEach((c, k) => { if (k > i && over(b, c) > 3) throw new Error("buttons overlap"); }); });
+        for (const l of L) for (const q of L) if (q !== l && over(l, q) > 3) throw new Error("labels overlap: " + l.txt + " / " + q.txt);
+        if (nm !== "result") v.forEach((b, i) => { if (!b.id) return; const t = L.find((l) => l.id === b.tag), c = boxOnScreen(S, C, b.id); if (!t) throw new Error("no label"); if (t.x0 < c.x0 - 12 || t.x1 > c.x1 + 12) throw new Error("label wider than the button: " + t.txt); });
+      } catch (e) { bad[nm + " seat " + seat + " with " + hs + ": " + e.message] = 1; }
+    };
+    const lob = () => T.view.lobby[seat].btns;
+    view("vote", lob); S.ctx.onButton("p0", "v_uno"); view("voted", lob); S.ctx.onButton("p0", "page_rules"); view("rules", lob);
+    for (const t of ["daifugo", "uno", "oldmaid"]) { S.ctx.onButton("p0", "tab_" + t); view("rules " + t, lob); }
+    for (let i = 0; i < S.ctx.RULE_OPTS.length; i++) S.ctx.onButton("p0", "o" + i);
+    for (const t of ["daifugo", "uno"]) { S.ctx.onButton("p0", "tab_" + t); view("rules2 " + t, lob); }
+    if (S.meshes.size > 398) bad["too many lobby meshes " + S.meshes.size] = 1;
+    S.ctx.startMatch(T, "daifugo"); S.adv(400); S.ctx.endMatch(T.match, true); S.adv(300); view("result", () => T.view.seatv[seat].btns);
+    if (S.errors.length || S.logs.length) bad["lobby errors " + S.errors.concat(S.logs)[0]] = 1;
+  }
   if (Object.keys(bad).length) throw new Error("look:\n" + Object.keys(bad).slice(0, 12).join("\n") + "\n" + Object.keys(bad).length + " in all, " + n + " fine");
   console.log("look OK (" + n + " views)");
 }
@@ -1175,14 +1203,14 @@ function runClick() {
     const v = () => T.view.seatv[me.si];
     const at = (P, how) => { const e = aimAt(S, "p0", P, how); S.adv(250); S.ctx.onPlayerClick("p0", false, null, null, null, "", e); n++; delete S.facing.p0; };
     const card = (c, how) => { const g = v().faces[c.id]; at([g.goal[0] + 0.1, g.goal[1] + 0.03, g.goal[2] + 0.1], how); };
-    const press = (id, how) => { const b = v().btns.find((q) => S.ctx.MESH[q.id].act === id); if (!b) throw new Error(key + ": no button " + id); const m = S.ctx.MESH[b.id], r = m.rect; at([r[0] + (r[1] - r[0]) * 0.3, m.y, r[2] + (r[3] - r[2]) * 0.7], how); };
+    const press = (id, how) => { const b = v().btns.find((q) => q.id && S.ctx.MESH[q.id].act === id); if (!b) throw new Error(key + ": no button " + id); const m = S.ctx.MESH[b.id], r = m.rect; at([r[0] + (r[1] - r[0]) * 0.3, m.y, r[2] + (r[3] - r[2]) * 0.7], how); };
     return { S, T, M, me, mi, mine, v, card, press };
   };
-  const acts = (G) => G.v().btns.map((b) => G.S.ctx.MESH[b.id].act).join();
+  const acts = (G) => G.v().btns.filter((b) => b.id).map((b) => G.S.ctx.MESH[b.id].act).filter((a) => a !== "leave").join(); // 「席を立つ」はいつもある
   for (const how of ["eye", "none", "camera"]) for (const seat of [0, 1, 4]) {
     for (const col of ["R", "B", "Y", "G"]) for (const val of ["W4", "W"]) {
-      const G = start("uno", seat), { S, M, me } = G;
-      const w = M.d.draw.find((c) => c.v === val); M.d.draw.splice(M.d.draw.indexOf(w), 1); M.d.draw.push(me.hand[0]); me.hand[0] = w;
+      let G = start("uno", seat); while (!G.M.d.draw.some((c) => c.v === val)) G = start("uno", seat); // 全部配られていたら、配り直す
+      const { S, M, me } = G, w = M.d.draw.find((c) => c.v === val); M.d.draw.splice(M.d.draw.indexOf(w), 1); M.d.draw.push(me.hand[0]); me.hand[0] = w;
       G.mine(); G.card(w, how);
       if (M.phase !== "color" || M.d.disc[M.d.disc.length - 1] !== w) throw new Error("one click did not play the wild (" + how + ")");
       S.adv(300);
@@ -1191,7 +1219,7 @@ function runClick() {
       const id = G.v().btns[0].id; S.ctx.onPlayerClick("p1", false, null, null, null, "", id); if (M.phase !== "color") throw new Error("another player chose the colour");
       G.press("c_" + col, how);
       if (M.phase === "color" || M.d.color !== col) throw new Error("colour " + col + " -> " + M.d.color + " (" + how + ")");
-      S.adv(300); if (G.v().btns.length) throw new Error("colour buttons left");
+      S.adv(300); if (acts(G).indexOf("c_") >= 0) throw new Error("colour buttons left");
       if (S.errors.length || S.logs.length) throw new Error("click errors " + S.errors.concat(S.logs).slice(0, 3));
     }
     { // 数字のカードも 1 クリック。すぐ次のクリック（ダブルクリック）では 2 枚目が出ない。相手の番には出ない
@@ -1216,6 +1244,66 @@ function runClick() {
       const o = (G.mi + 1) % M.players.length; M.d.last = { pi: o, rank: 3, cards: [M.players[o].hand[0]] }; M.d.bots = []; M.d.end = G.S.ctx.Date.now() + 9000; G.S.ctx.markDirty(G.T); G.S.adv(300);
       G.press("doubt", how); if (M.phase === "doubt" && M.d.last) throw new Error("doubt button failed");
     }
+  }
+  // 7渡し・10捨て: 自分で選んだカードだけが動く
+  for (const how of ["eye", "none", "camera"]) for (const seat of [0, 1, 4]) for (const rk of [7, 10]) for (const cnt of [1, 2]) {
+    const G = start("daifugo", seat), { S, M, me } = G, sum = () => M.players.reduce((a, p) => a + p.hand.length, 0);
+    M.opt.sevenPass = M.opt.tenDiscard = true; M.d.field = null; M.d.lock = "";
+    for (let i = 0; i < cnt; i++) me.hand[i] = { id: 9000 + i, s: "SH"[i], r: rk };
+    me.hand.slice(cnt).forEach((c, i) => { if (c.r === rk) { c.r = 4; c.s = "C"; } });
+    G.mine();
+    for (let i = 0; i < cnt; i++) { G.card(me.hand[i], how); S.adv(300); }
+    const nx = M.players[S.ctx.nextActive(M, G.mi, M.dir)], n0 = me.hand.length, x0 = nx.hand.length, s0 = sum();
+    G.press("play", how); S.adv(300);
+    if (M.phase !== "give" || M.players[M.turn] !== me || me.hand.length !== n0 - cnt) throw new Error("no choice for " + rk + ": " + M.phase);
+    if (acts(G) !== "play") throw new Error("give buttons: " + acts(G));
+    const pick = [me.hand[me.hand.length - 1], me.hand[me.hand.length - 4]].slice(0, cnt); // 強いカード（自動なら選ばれない）。持ち上がったカードに隠れないよう、離れた 2 枚
+    G.press("play", how); if (M.phase !== "give") throw new Error("gave without a choice");
+    S.adv(300); G.card(me.hand[0], how); S.adv(300); // 選びすぎたら、先に選んだものから外れる
+    pick.forEach((c) => { G.card(c, how); S.adv(300); });
+    if (S.ctx.PL.p0.sel.join() !== pick.map((c) => c.id).join()) throw new Error("give selection " + S.ctx.PL.p0.sel);
+    G.press("play", how);
+    if (M.phase === "give" || M.d.give || pick.some((c) => me.hand.indexOf(c) >= 0)) throw new Error("give failed");
+    if (rk === 7 ? !pick.every((c) => nx.hand.indexOf(c) >= 0) || sum() !== s0 - cnt : nx.hand.length !== x0 || sum() !== s0 - 2 * cnt) throw new Error("cards went elsewhere " + rk);
+    if (M.players[M.turn] === me || S.errors.length || S.logs.length) throw new Error("after give " + S.errors.concat(S.logs).slice(0, 3));
+  }
+  // 選んでいる途中の時間切れ・退席でも、試合は進む
+  for (const how of ["time", "leave"]) for (const rk of [7, 10]) {
+    const G = start("daifugo", 0), { S, M, me } = G; M.opt.sevenPass = M.opt.tenDiscard = true; M.d.field = null; M.d.lock = "";
+    me.hand[0] = { id: 9000, s: "S", r: rk }; G.mine(); S.ctx.doAction("p0", { type: "play", ids: [9000] });
+    if (M.phase !== "give") throw new Error("no give phase"); const n0 = me.hand.length;
+    if (how === "time") S.adv((M.turnSec + 1) * 1000); else { S.ctx.leaveSeat("p0", true); S.adv(6000); }
+    if (M.phase === "give" && M.players[M.turn] === me || me.hand.length > n0 - 1 && how === "time") throw new Error("give stuck after " + how);
+    if (S.errors.length || S.logs.length) throw new Error("give errors " + S.errors.concat(S.logs).slice(0, 3));
+  }
+  // 着席 → ルール設定 → 投票 → 開始 → 離席 まで、キーを使わずマウスだけでできる
+  for (const how of ["eye", "none", "camera"]) for (const seat of [0, 2, 3, 5]) {
+    const S = makeCtx(); S.adv(3500); const T = S.ctx.TABLES[0]; S.join("p0", "Human0", [0.5, 5, 4]); S.adv(1200);
+    S.ctx.onPlayerClick("p0", false, null, null, null, "", T.seats[seat].marker); if (S.ctx.PL.p0.s !== seat) throw new Error("seat marker click");
+    S.adv(1200);
+    const press = (id) => {
+      const V = T.match ? T.view.seatv[seat] : T.view.lobby[seat], b = V.btns.find((q) => (S.ctx.MESH[q.id || q.tag] || {}).act === id); if (!b) throw new Error("lobby: no button " + id);
+      const m = S.ctx.MESH[b.id || b.tag], q = m.rect; const e = aimAt(S, "p0", [q[0] + (q[1] - q[0]) * 0.3, m.y, q[2] + (q[3] - q[2]) * 0.3], how); S.adv(250); S.ctx.onPlayerClick("p0", false, null, null, null, "", e); n++; delete S.facing.p0; S.adv(300);
+    };
+    const RO = S.ctx.RULE_OPTS, set = (k) => { const i = RO.findIndex((o) => o[1] === k), a = S.ctx.optGet(T, RO[i]); press("o" + i); if (S.ctx.optGet(T, RO[i]) === a) throw new Error("rule not changed: " + k); };
+    press("page_rules"); set("fillTo"); press("tab_daifugo"); set("sevenPass"); set("tenDiscard"); set("foulFinish"); press("tab_uno"); set("stack"); press("tab_oldmaid"); set("tempo"); press("page_vote");
+    press("rank"); if (!S.ctx.PL.p0.lbUntil) throw new Error("ranking button"); press("rank"); if (S.ctx.PL.p0.lbUntil) throw new Error("ranking not closed");
+    for (const k of games) { press("v_" + k); if (T.votes.p0 !== k) throw new Error("vote " + k); }
+    if ((S.opts.p0.customButtons || []).length) throw new Error("keys are still offered");
+    press("start"); if (!T.match) throw new Error("start button"); S.adv(400);
+    if (T.view.lobby.some((v) => v)) throw new Error("lobby buttons during the match");
+    if ((S.opts.p0.customButtons || []).length) throw new Error("keys are still offered in the match");
+    press("leave"); if (S.ctx.PL.p0.t < 0) throw new Error("left without asking"); press("leave"); if (S.ctx.PL.p0.t >= 0) throw new Error("leave button");
+    S.adv(1500); if (S.errors.length || S.logs.length) throw new Error("lobby errors " + S.errors.concat(S.logs).slice(0, 3));
+  }
+  { // ババ抜き: 相手のカードをクリックで引く・「まぜる」
+    const G = start("oldmaid", 1), { S, M, me } = G; let g = 0;
+    while (!(M.turn === G.mi && !M.d.sc) && g++ < 3000) S.adv(100);
+    S.adv(300); if (acts(G) !== "mix") throw new Error("old maid buttons " + acts(G));
+    const k = me.hand.length; G.press("mix", "eye"); if (me.hand.length !== k || S.errors.length) throw new Error("mix button");
+  }
+  { // UNO: 「引く」ボタン
+    const G = start("uno", 1), { S, M, me } = G; M.d.stack = 0; G.mine(); const k = me.hand.length; G.press("draw", "eye"); S.adv(300); if (me.hand.length <= k) throw new Error("draw button");
   }
   console.log("click OK (" + n + " clicks)");
 }
