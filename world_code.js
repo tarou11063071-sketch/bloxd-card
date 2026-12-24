@@ -7076,6 +7076,50 @@ function fairCash(t, W, sum, lo, hi, want) {
   for (var k = 0; k < 9 && hi - lo > 5; k++) { var c = (lo + hi) / 2; if (want(c) >= 0) hi = c; else lo = c; }
   return Math.ceil(hi / 10) * 10;
 }
+// ---- 相場: 勝ちやすさの計算だけに任せると、色がそろう 1 枚に手持ちのほとんどを出してしまう。定価をもとに、まともな値段の幅を決めておく ----
+// 色がそろう土地の割り増しは、その色の土地の値段の合計に対する割合。pay: 払う側の上限（断られるたびに more ずつ、top まで上げる） / sell: 売る側の下限 / ask: 売る側がふっかけてよい上限 / purse: 1 回に出してよい手持ちの割合
+var MARKET = {pay: 0.4, sell: 0.2, ask: 0.6, more: 0.06, top: 0.6, purse: 0.5};
+function listPrice(i) { return TILES[i].price * (M.own[i].m ? 0.5 : 1); }
+function groupPrice(i) { return same(i).reduce((a, k) => a + TILES[k].price, 0); }
+// L に入っている土地で、i と同じ色の枚数
+function mates(L, i) { return L.filter((k) => same(k) === same(i)).length; }
+// 所持金の目標があるルールでは、目標に近いほど土地よりお金が大事
+function landLove(P) { var g = M.rules.goal; return g ? clamp(1.6 * (1 - P.cash / g), 0, 1) : 1; }
+// pi が L をもらうとき、払ってよい上限（up: 断られた回数。少しずつ上げる）
+function payMax(L, pi, up) {
+  var P = M.players[pi], k = landLove(P);
+  return L.reduce((a, i) => {
+    var T = TILES[i], b = listPrice(i), h = heldIn(i, pi) + mates(L, i) - 1;
+    if (T.t === "station") return a + b * (1 + 0.12 * h * k);
+    if (T.t === "util") return a + b * (1 + 0.2 * h * k);
+    if (h + 1 === same(i).length) return a + b + (groupPrice(i) * Math.min(MARKET.top, (MARKET.pay + MARKET.more * Math.min(3, up || 0)) * mindOf(P).want) * k) / mates(L, i);
+    return a + b * (h && openGroup(pi, i) ? 1 + 0.3 * k : 1);
+  }, 0);
+}
+// pi が L を to に渡すとき、受け取りたい額。k: 相手の色がそろうときの割り増し
+function sellFor(L, pi, to, k) {
+  return L.reduce((a, i) => {
+    var b = listPrice(i), n = mates(L, i), h = heldIn(i, pi) - n;
+    if (TILES[i].t !== "prop") return a + b * (1 + 0.1 * h);
+    if (heldIn(i, to) + n === same(i).length) return a + b + (groupPrice(i) * k) / n;
+    return a + b * (h ? 1.25 : 1);
+  }, 0);
+}
+// 1 回の交渉で出してよい現金: 手持ちの半分まで。色がそろうなら、家を建てるお金も残す
+function purseOf(pi, get) {
+  var P = M.players[pi], c = P.cash - reserve(P), i = get.filter((k) => TILES[k].t === "prop" && heldIn(k, pi) + mates(get, k) === same(k).length)[0];
+  if (i != null) c -= Math.min(300, GROUPS[TILES[i].g][3] * GT[TILES[i].g].length);
+  return Math.max(0, Math.min(P.cash * (MARKET.purse + (mindOf(P).keep < 0.6 ? 0.1 : 0)), c));
+}
+// 持ちかけた側が渡す現金の、まともな幅 [受ける側の下限, 持ちかけた側の上限]
+function band(t, up) {
+  return [sellFor(t.get, t.to, t.from, MARKET.sell) - payMax(t.give, t.to), Math.min(purseOf(t.from, t.get), payMax(t.get, t.from, up) - sellFor(t.give, t.from, t.to, MARKET.sell))];
+}
+// 受ける側（t.to）が、これだけもらえるなら文句なしと思う額
+function askMax(t) {
+  var m = mindOf(M.players[t.to]);
+  return sellFor(t.get, t.to, t.from, MARKET.ask + m.block * 0.3) - payMax(t.give, t.to);
+}
 // 次のサイコロで払うことになりそうな額（確率 risk を超えて起きる範囲の最大）
 function danger(P, risk) {
   var pi = M.players.indexOf(P), L = [], acc_ = 0, k;
@@ -7133,7 +7177,7 @@ function botManage(P) {
   while (guard++ < 40 && (b = bestBuild(pi)) && (b.h < 3 || b.v >= m.push)) {
     c = GROUPS[TILES[b.i].g][3];
     // 通行料が大きく上がる 3 軒目までは最優先: 残すお金を減らし、使っていない土地を抵当に入れてでも建てる
-    var low = b.h < 3 ? keep * 0.55 : keep;
+    var low = b.h < 3 ? Math.max(100, keep * 0.8) : Math.max(150, keep);
     if (P.cash - c < low && m.lend && b.h < 3) spare(pi).sort((x, y) => earn(pi, x, 0) - earn(pi, y, 0)).forEach((i) => { if (P.cash - c < low) doMortgage(pi, i); });
     if (P.cash - c < low) break;
     doBuild(pi, b.i);
@@ -7203,9 +7247,12 @@ function planDeals(D, P, qi) {
   D.jobs.push(() => {
     L.sort((x, y) => y[0] - x[0]).slice(0, 4).forEach((x) => {
       D.jobs.push(() => {
-        var t = x[1], up = (P.up && P.up[dealKey(t)]) || 0, hi = Math.max(0, P.cash - keep), lo = -Math.floor(Q.cash * 0.8);
+        var t = x[1], up = (P.up && P.up[dealKey(t)]) || 0, B = band(t, up), hi = B[1], lo = Math.max(B[0], -purseOf(qi, t.give));
+        if (hi < lo) return;
+        if (!Q.bot) lo += (hi - lo) * Math.min(0.6, 0.2 + 0.15 * up); // 人には、限度いっぱいの額をいきなり求めない。断られるほどゆずる
         var c = fairCash(t, W, sum, lo, hi, (v) => { var r = tradeGain(t, v, W, sum); return r[1] - needFor(qi, pi, t, v, W, r[0], PLAIN) * (Q.bot ? 0.3 : 1) - x[0] * m.give * 0.3 - up * 0.004; });
-        if (c === null) return;
+        // 計算では納得しそうになくても、相場の範囲なら人には聞いてみる。それより高い値段は付けない
+        if (c === null) { if (Q.bot || !completes(t.get, pi)) return; c = hi; }
         c = Math.round(Math.max(lo, Math.min(hi, c)) / 10) * 10;
         var r2 = tradeGain(t, c, W, sum), s = r2[0] - needFor(pi, qi, t, c, W, r2[1]);
         // 自分の色がそろう話を一番に、次に人との話を持っていく
@@ -7249,15 +7296,19 @@ function openTrade(from, to, give, get, c, how) {
 // Bot の返事: 得なら承諾、少し足りなければ条件を変えて返し、だめなら理由を言って断る
 function botAnswerTrade() {
   var t = M.trade; if (!t) return;
-  var A = M.players[t.from], P = M.players[t.to], W = allWorth(), sum = sumPower(W), c = t.giveCash - t.getCash, r = tradeGain(t, c, W, sum), need = needFor(t.to, t.from, t, c, W, r[0]);
-  if ((!t.get.length && !t.getCash) || r[1] >= need) { say(voice(P, "ok"), MINT); return answerTrade(true); }
+  var A = M.players[t.from], P = M.players[t.to], W = allWorth(), sum = sumPower(W), c = t.giveCash - t.getCash, r = tradeGain(t, c, W, sum), need = needFor(t.to, t.from, t, c, W, r[0]), low = band(t)[0], top = Math.max(low, askMax(t));
+  // 相場より悪い話には乗らない。相場よりずっと良い話なら、相手の色がそろっても乗る
+  if ((!t.get.length && !t.getCash) || (c >= low && t.getCash <= purseOf(t.to, t.give) && (r[1] >= need || (c >= top && t.get.length)))) { say(voice(P, "ok"), MINT); return answerTrade(true); }
   if (!t.back && (t.give.length || t.get.length)) {
-    var c2 = fairCash(t, W, sum, c, Math.min(A.cash, c + 1500), (x) => { var g = tradeGain(t, x, W, sum); return g[1] - needFor(t.to, t.from, t, x, W, g[0]) - 0.001; });
+    var from = Math.max(c, low, -purseOf(t.to, t.give)), c2 = from > top ? null : fairCash(t, W, sum, from, top, (x) => { var g = tradeGain(t, x, W, sum); return g[1] - needFor(t.to, t.from, t, x, W, g[0]) - 0.001; });
+    if (c2 === null && t.get.length && from <= top) c2 = Math.ceil(top / 10) * 10; // ふっかけるのは相場の上限まで
+    if (c2 !== null) c2 = Math.ceil(c2 / 10) * 10;
+    if (c2 > A.cash) c2 = null;
     // 相手がひどく損をする条件は、返さずに断る
     if (c2 !== null && c2 > c && c2 <= A.cash && P.cash + c2 >= 0 && tradeGain(t, c2, W, sum)[0] > (A.bot ? 0 : -0.03)) { endTradeWait(); return openTrade(t.to, t.from, t.get, t.give, -c2, "back"); }
   }
   var full = completes(t.get, t.from);
-  say(voice(P, "no") + (full ? `（${A.name} の色がそろうため）` : r[1] < 0 ? "（損な条件のため）" : "（得が少ないため）"), ASH);
+  say(voice(P, "no") + (full ? `（${A.name} の色がそろうため）` : c < low || r[1] < 0 ? "（相場に合わないため）" : "（得が少ないため）"), ASH);
   answerTrade(false);
 }
 function autoAct(P, isBot) {
@@ -7981,7 +8032,7 @@ return {
   cameraHeight() { return CFG.camera.enabled ? CFG.camera.height : 0; },
   close,
   usesAnnex() { return !CFG.boardOrigin; },
-  _test() { return M; },
+  _test() { M.tiles = TILES; return M; },
 };
 })();
 

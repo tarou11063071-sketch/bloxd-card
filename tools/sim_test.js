@@ -956,9 +956,24 @@ function monoMind() {
     M.trade = { from: me, to: b, give: [], get: [9], giveCash: 10, getCash: 0, rest: 30000, until: S.ctx.Date.now() + 30000, botAt: 0 };
     S.adv(3000); if (M.own[9].o !== b) throw new Error("bot sold a monopoly for $10");
   }
+  // 相場: 色がそろう 1 枚（かもめ町 $100）でも、定価の 3 倍・手持ちの 6 割を超える額は出さない。目標 $3000 のルールでも同じ
+  let top = 0, asks = 0;
+  for (let k = 0; k < 24; k++) {
+    M.rules.goal = k % 2 ? 3000 : 0; M.players.forEach((P, i) => { P.cash = [1300, 2000, 900][k % 3]; P.pos = 20; if (i !== me) P.mind = k % 6; });
+    own({ 6: a, 9: a, 8: me, 11: b, 23: c, 31: me }); turn(a, "post"); if (k > 11) M.players[a].up = { [a + ">" + me + ":/8"]: 5 };
+    let t = null; for (let g = 0; g < 200 && M.turn === a && !t; g++) { S.adv(50); t = M.trade; }
+    if (t && !t.back && t.get.join() === "8") { asks++; const give = t.give.reduce((n, i) => n + M.tiles[i].price, 0) + t.giveCash - t.getCash; top = Math.max(top, give); if (give > 300 || t.giveCash > M.players[a].cash * 0.6) throw new Error("crazy offer for a $100 tile: " + JSON.stringify(t)); if (t.giveCash % 10) throw new Error("odd cash " + t.giveCash); }
+    // 返事の側: 人が安く持ちかけても、Bot が返す条件は相場の上限まで
+    own({ 6: me, 9: me, 8: a, 11: b, 23: c }); turn(me, "post"); M.players[me].cash = 3000;
+    M.trade = { from: me, to: a, give: [], get: [8], giveCash: 100, getCash: 0, rest: 30000, until: S.ctx.Date.now() + 30000, botAt: 0 }; S.adv(150);
+    if (M.own[8].o !== a) throw new Error("bot sold the last tile at list price");
+    if (M.trade && M.trade.back && M.trade.getCash > 420) throw new Error("crazy counter " + M.trade.getCash);
+  }
+  M.rules.goal = 0;
+  if (asks < 8) throw new Error("bots stopped asking for the last tile " + asks);
   if (asked < 5 || human < 4 || fair < 2) throw new Error("bots do not trade: " + [asked, human, fair]);
   clean(S, "mono mind");
-  return "houses " + built + ", offers " + asked + "/6, to a human " + human + "/6, groups completed " + fair + "/6";
+  return "houses " + built + ", offers " + asked + "/6, to a human " + human + "/6, groups completed " + fair + "/6, most for a $100 tile $" + top + " (" + asks + " asks)";
 }
 if (want("estate")) {
   console.log("estate bots OK", monoMind());
