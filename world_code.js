@@ -302,6 +302,7 @@ function online(pid) {
 }
 function msg(pid, text, color) {
   if (!pid) return;
+  text = trFor(pid, text);
   try { if (color) api.sendMessage(pid, text, {color}); else api.sendMessage(pid, text); } catch (e) {}
 }
 function sound(pid, name, vol, rate) { if (!pid) return; try { api.playSound(pid, name, vol || 0.5, rate || 1); } catch (e) {} }
@@ -309,7 +310,7 @@ function click(pid, vol, rate) { sound(pid, "uiClick", vol, rate); }
 function boxMesh(z, col, pos, info, base) { return createMesh("Box", {width: z[0], height: z[1], depth: z[2], diffuseColor: col, hideDist: CFG.render.hideDist}, pos, info, base); }
 function words(text) { return String(text || "").trim().replace(/^[!\/]/, "").trim().split(/\s+/); } // チャットのコマンドを分ける
 function setOpt(pid, key, val) {
-  try { api.setClientOption(pid, key, val); return true; } catch (e) { logErr("setOpt " + key, e); return false; }
+  try { api.setClientOption(pid, key, trFor(pid, val)); return true; } catch (e) { logErr("setOpt " + key, e); return false; }
 }
 // 同じ見た目の文字片をつなげて、送る量を減らす
 function compactToks(arr) {
@@ -360,14 +361,12 @@ function posOf(pid) { try { return api.getPosition(pid); } catch (e) { return nu
 // ---- どの卓でも使う部品。API が失敗しても止まらないように、ここでまとめて受ける ----
 function playerIds() { try { return api.getPlayerIds(); } catch (e) { return []; } }
 function newMesh(type, opts) { try { return api.attemptCreateMeshEntity(type, opts, ""); } catch (e) { return null; } }
-function dropMesh(id) { try { api.deleteMeshEntity(id); } catch (e) {} }
+function dropMesh(id) { delete TAGS[id]; try { api.deleteMeshEntity(id); } catch (e) {} }
 function reshape(id, type, opts) { try { api.updateMeshEntity(id, type, opts); } catch (e) {} }
 function setPos(id, x, y, z) { try { api.setPosition(id, x, y, z); } catch (e) {} }
-function setAll(id, key, val) { try { api.setTargetedPlayerSettingForEveryone(id, key, val, true); } catch (e) {} }
-function setFor(pid, id, key, val) { if (!pid) return; try { api.setOtherEntitySetting(pid, id, key, val); } catch (e) {} }
 function setSee(pid, id, v) { setFor(pid, id, "canSee", v); }
-function bigText(pid, text, ms) { try { api.queueMiddleTextUpper(pid, text, ms); } catch (e) {} }
-function lowText(pid, text, ms) { try { api.queueMiddleTextLower(pid, text, ms); } catch (e) {} }
+function bigText(pid, text, ms) { try { api.queueMiddleTextUpper(pid, trFor(pid, text), ms); } catch (e) {} }
+function lowText(pid, text, ms) { try { api.queueMiddleTextLower(pid, trFor(pid, text), ms); } catch (e) {} }
 function apiLog(tag, e) { try { api.log(`${tag} error: ${e} ${e && e.stack}`); } catch (e2) {} }
 function tell(pid, text, color) { msg(pid, text, color || SILV); }
 function hudS(str, color, bold, size) { return S(str, color || SILV, bold, size); }
@@ -402,11 +401,788 @@ function pushHud(keys, pid, c, onFree) {
     if (keys[pid]) { delete keys[pid]; setOpt(pid, "RightInfoText", ""); if (onFree) onFree(pid); }
     return;
   }
-  c = tidyInfo(c);
+  c = tidyInfo(trFor(pid, c));
   var k = JSON.stringify(c);
   if (keys[pid] === k) return;
   keys[pid] = k;
   setOpt(pid, "RightInfoText", c.length ? c : "");
+}
+
+/* ==== [2.5] LANG（日本語 / English）
+ *   ゲームの文は全部、日本語で作る。画面やチャットへ出す直前に、見る人が英語を選んでいれば英語に直す（下の辞書 EN_WORDS / EN_FORMS）。
+ *   名札は 1 つのメッシュをみんなで見るので、日本語の元を TAGS に覚えておき、英語の人にだけ英語の名札を送る。
+ *   文を増やしたら、辞書にも足す（足し忘れは EN=log node tools/sim_test.js で見つかる）。
+ *   EN_FORMS の英語: {} 順番どおり / {1} 番号で指定 / {$} 万円 → ¥ / {#} 順位（1st, 2nd …） */
+var EN_WORDS = {
+  // カードゲーム・共通
+  "テーブル1": "Table 1", "テーブル2": "Table 2", "テーブル3": "Table 3", "テーブル4": "Table 4", "強いカードを出して手札を早く無くす": "Play stronger cards and empty your hand first",
+  "8切り / 革命あり / 3〜6人": "8 stop / revolution / 3-6 players", "となりの人からカードを引いてペアを捨てる": "Draw from your neighbor and discard pairs",
+  "最後にジョーカーを持っていたら負け / 2〜6人": "Whoever holds the Joker at the end loses / 2-6 players", "同じ色か同じ数字を出していく": "Match the color or the number",
+  "残り1枚で UNO 宣言 / 2〜6人": "Call UNO with 1 card left / 2-6 players", "数字を宣言して裏向きで出す（うそもOK）": "Play face down and name a number (bluffing is OK)",
+  "うそだと思ったらダウト / 2〜6人": "Call \"Doubt\" if you smell a lie / 2-6 players", "CPU太郎": "CPU Taro", "CPU花子": "CPU Hana", "CPU次郎": "CPU Jiro", "CPU桜": "CPU Sara", "CPU健太": "CPU Ken",
+  "CPU美咲": "CPU Misa", "木": "Wood", "石": "Stone", "鉄": "Iron", "ダイヤ": "Diamond", "カタン卓": "Catan table", "人生ゲーム卓": "Life table", "赤": "Red", "青": "Blue", "黄": "Yellow", "緑": "Green", "ワイルド": "Wild",
+  "スキップ": "Skip", "リバース": "Reverse", "ワイルド+4": "Wild+4", "ジョーカー": "Joker", "休": "Skp", "逆": "Rev", "テーブル": "Table", "勝利/試合  ": "Wins/Games  ", "そのテーブルはありません。": "That table does not exist.",
+  " は準備中です。少し待ってください。": " is getting ready. Please wait a moment.", " は試合中です。近くで観戦できます（試合後に席が空きます）。": " is in a game. You can watch nearby (a seat opens after the game).",
+  "すでに着席しています。「席を立つ」で離席できます。": "You are already seated. Use \"Leave seat\" to stand up.", "カード卓へ移動": "moved to a card table", " は満席です。": " is full.",
+  "試合中です。5秒以内にもう一度「席を立つ」を押すと棄権します（CPUが代わりに打ちます）。": "A game is in progress. Press \"Leave seat\" again within 5 seconds to forfeit (a CPU will play for you).", " が離席しました。": " left the seat.",
+  "人数（CPU を入れて最低この人数で遊ぶ）": "Players (minimum, including CPUs)",
+  "人が足りないときは CPU が入ります。人がこれより多いときは全員で遊びます。": "CPUs join when there are not enough people. If there are more people than this, everyone plays.", "1ターンの持ち時間（秒）": "Time per turn (seconds)",
+  "時間を過ぎると自動で行動します。": "When the time runs out, a move is made for you.", "大富豪: ジョーカーの枚数": "Daifugo: Number of Jokers",
+  "ジョーカーは一番強いカード。ほかのカードと組み合わせて、どの数字の代わりにもなる。": "The Joker is the strongest card. It can also stand in for any number in a set.", "大富豪: 8切り": "Daifugo: 8 stop",
+  "8 を出すと場が流れ、出した人からまた始める。": "Playing an 8 clears the pile, and the same player leads again.", "大富豪: 革命": "Daifugo: Revolution",
+  "同じ数字を4枚以上出すと強さが逆になる（3 が一番強く、2 が一番弱い）。もう一度起こすと元に戻る。": "Playing 4 or more of a kind reverses the strength (3 is the strongest, 2 the weakest). Another one turns it back.",
+  "大富豪: 11バック": "Daifugo: Jack back", "J を出すと、場が流れるまで強さが逆になる。": "Playing a J reverses the strength until the pile is cleared.", "大富豪: 縛り": "Daifugo: Suit lock",
+  "同じマークが2回続けて出ると、場が流れるまでそのマークしか出せない。": "If the same suit is played twice in a row, only that suit can be played until the pile is cleared.", "大富豪: スペ3返し": "Daifugo: 3 of Spades",
+  "ジョーカー1枚に対してだけ、スペードの3 で勝てる。勝つと場が流れる。": "Only the 3 of Spades beats a single Joker. Winning with it clears the pile.", "大富豪: 5飛ばし": "Daifugo: 5 skip",
+  "5 を出すと、出した枚数だけ次の人を飛ばす。": "Playing 5s skips that many players.", "大富豪: 階段": "Daifugo: Runs",
+  "同じマークで数字が3枚以上続くカード（例: 4 5 6 のハート）をまとめて出せる。次の人は同じ枚数の、より強い階段しか出せない。": "You can play 3 or more cards in a row of the same suit (like 4 5 6 of Hearts). The next player must play a stronger run of the same length.",
+  "大富豪: 7渡し": "Daifugo: 7 pass", "7 を出すと、出した枚数だけ自分のカードを選んで次の人に渡す。": "Playing 7s lets you pick that many cards and give them to the next player.", "大富豪: 10捨て": "Daifugo: 10 discard",
+  "10 を出すと、出した枚数だけ自分のカードを選んで捨てる。": "Playing 10s lets you pick that many cards and discard them.", "大富豪: 9リバース": "Daifugo: 9 reverse", "9 を出すと、順番が逆回りになる。": "Playing a 9 reverses the turn order.",
+  "大富豪: 砂嵐": "Daifugo: Sandstorm", "3 を3枚出すと、3枚出しの場なら何にでも勝てて、場が流れる。": "Three 3s beat any set of three and clear the pile.", "大富豪: 反則上がり": "Daifugo: Foul finish",
+  "最後の1手に ジョーカー・2（革命中は3）・8（8切りありのとき）・スペードの3（スペ3返しありのとき）を含めて上がると最下位になる。": "If your last play has a Joker, a 2 (a 3 in a revolution), an 8 (with 8 stop) or the 3 of Spades (with that rule), you drop to last place.",
+  "UNO: 最初の手札の枚数": "UNO: Starting hand", "ゲーム開始時に配る枚数。": "Cards dealt at the start of the game.", "UNO: 出せるまで引く": "UNO: Draw until playable",
+  "山札から引くとき、出せるカードが来るまで引き続ける。OFF なら1枚だけ引く。": "Keep drawing until you get a card you can play. If OFF, draw only 1.", "UNO: +2 / +4 の重ね": "UNO: Stack +2 / +4",
+  "+2 には +2、+4 には +4 を重ねて次の人に回せる。重ねられない人は合計の枚数を引く。": "You can put a +2 on a +2, or a +4 on a +4, and pass it on. Whoever cannot stack draws the total.",
+  "UNO: UNO 宣言忘れの罰（枚）": "UNO: Penalty for not calling UNO (cards)", "残り1枚で UNO と言わなかったときに引く枚数。0 なら罰なし。": "Cards to draw if you do not say UNO with 1 card left. 0 means no penalty.",
+  "UNO: 最後まで順位を決める": "UNO: Play for every place", "ON なら1人上がっても続けて全員の順位を決める。OFF なら1人上がったら終わり。": "If ON, keep playing until every place is decided. If OFF, the game ends when 1 player goes out.",
+  "ババ抜き: 演出の速さ（1 ゆっくり / 2 ふつう / 3 はやい）": "Old Maid: Pace (1 slow / 2 normal / 3 fast)", "カードを引くときやめくるときの演出の長さを変える。": "Changes how long drawing and flipping cards takes.", "最初の手札の枚数": "Starting hand",
+  "手札": "Hand", " がロビーオーナーです。卓の上の「ルール設定」で人数やルールを変えられます。": " is now the lobby owner. Use \"Rules\" on the table to change players and rules.",
+  "設定を変えられるのはロビーオーナーだけです。": "Only the lobby owner can change the settings.", "試合中は設定を変えられません。次の試合から変更できます。": "You cannot change settings during a game. Try again before the next one.",
+  "その値は選べません。": "You cannot choose that value.", "ロビーオーナーだけが使えます。": "Only the lobby owner can use this.", "試合中です。": "A game is in progress.",
+  "卓の上のボタンをクリックして投票: ": "Click a button on the table to vote: ", "B キーでメニューを開いて投票: ": "Press B to open the menu and vote: ",
+  "Bキーで投票（押すたびにゲームが切り替わります）: ": "Press B to vote (each press changes the game): ", "先にテーブルに着席してください。": "Please sit at a table first.", "今は投票できません。": "You cannot vote right now.", "ゲーム投票": "Game vote",
+  "大富豪のルール": "Daifugo rules", "UNO のルール": "UNO rules", "テーブル設定": "Table settings", "あなたの成績": "Your stats", "遊び方": "Help",
+  "ルールは卓の上の「ルール設定」でも変更（オーナー）\n": "You can also change rules with \"Rules\" on the table (owner)\n", "投票の時間ではありません": "It is not voting time", "着席すると投票できます": "Sit down to vote", "投票中": "Voted",
+  "投票する": "Vote", "受付外": "Closed", " に投票しました": ": vote counted", "なし": "None", "投票を締め切って開始": "Close the vote and start", "すぐに投票を始める": "Start voting now",
+  "オーナーだけが使えます。待たずに始めたいときに押してください。": "Only the owner can use this. Press it to start without waiting.", "開始": "Start", "オーナーのみ": "Owner only", "OFF にする": "Turn OFF", "ON にする": "Turn ON",
+  " にする": " - set", "コイン ": "Coins ", "記録": "Record", "着席 / 離席": "Sit / Leave", "席の四角い目印か卓をクリックで座る。「席を立つ」をクリックで離席。": "Click a square seat marker or the table to sit. Click \"Leave seat\" to stand up.",
+  "投票": "Vote", "カードを出す": "Play a card", "UNO はカードをクリックで出す。大富豪とダウトはカードをクリックで選び、「出す」をクリック。": "In UNO, click a card to play it. In Daifugo and Doubt, click cards to select them, then click \"Play\".",
+  "時間切れ": "Time out", "持ち時間を過ぎると自動で行動します。3回続くと放置あつかい。": "When your time runs out, a move is made for you. After 3 in a row you count as away.", "ロビーオーナー": "Lobby owner",
+  "最初に座った人がオーナー。卓の上の「ルール設定」で人数・持ち時間・ルールを変えたり、「すぐ開始」で始められる。": "The first player to sit is the owner. Use \"Rules\" on the table to change players, time and rules, or \"Start now\" to begin.",
+  "UNO の山札": "UNO draw pile", "卓の上の黒い山札か「引く」をクリックで引く。引いたカードを出さないなら「パス」をクリック。": "Click the black pile on the table or \"Draw\" to draw. If you do not play the drawn card, click \"Pass\".",
+  "リーダーボード\n": "Leaderboard\n", "リーダーボード（G で閉じる）\n": "Leaderboard (press G to close)\n", "あなた: ": "You: ", "（最高ランク）\n": " (top rank)\n", "  まだ記録がありません\n": "  No records yet\n",
+  " が退出しました。CPUが引き継ぎます。": " left. A CPU takes over.", "カードゲーム": "Card games", "ボードゲーム": "Board games", "名前": "Name", "カード": "Cards", "カードRP": "Card RP", "ボード": "Board",
+  "放置状態だったため離席しました。": "You were away, so you left the seat.", "時間切れ - 自動で行動しました。": "Time out - a move was made for you.", " は放置中のため CPU が代打ちします。": " is away, so a CPU plays instead.",
+  "放置状態です。卓の上のカードかボタンをクリックすると操作に戻れます。": "You are marked as away. Click a card or button on the table to come back.", "プレイヤーが全員退出したため試合を終了しました。": "Everyone left, so the game ended.",
+  "もう上がっています。観戦してお待ちください。": "You are already out. Please watch and wait.", "エラーが発生しました。": "Something went wrong.", "おかえりなさい。操作に戻りました。": "Welcome back. You are in control again.", "左へ": "Move left",
+  "右へ": "Move right", "カードを選択/解除": "Select / unselect card", "渡す": "Give", "捨てる": "Discard", "スペ3返し！": "3 of Spades!", "砂嵐！": "Sandstorm!", "8切り！": "8 stop!",
+  "9リバース！ 順番が逆回りになりました。": "9 reverse! The turn order is reversed.", "11バック！ 場が流れるまで強さが逆になります。": "Jack back! Strength is reversed until the pile is cleared.", "大富豪": "Daifugo",
+  "場と同じ枚数で強いカードを出す。3が最弱・2が最強・ジョーカーは最強。8切り、4枚出しで革命。": "Play stronger cards, the same number of cards as the pile. 3 is the weakest, 2 the strongest, the Joker beats all. 8 stop; four of a kind makes a revolution.",
+  "あなたの番ではありません。": "It is not your turn.", "親なのでパスできません。好きなカードを出してください。": "You lead, so you cannot pass. Play any cards.", " はパス。": " passed.",
+  "カードを選んで「出す」か「パス」をクリックしてください。": "Choose cards and click \"Play\", or click \"Pass\".", "先に出すカードをクリックして選んでください。": "Click the cards you want to play first.",
+  "同じ数字か、同じマークで3枚以上続く数字（階段）を出してください。": "Play cards of the same number, or 3 or more in a row of the same suit (a run).",
+  "同じ数字のカードだけ出せます（ジョーカーは代用可）。": "Only cards of the same number (Jokers can stand in).", " 枚で出してください。": " cards needed.", "より弱い（逆転中）": "weaker (reversed)", "より強い": "stronger",
+  "革命！ 強さが逆転しました。": "Revolution! Strength is reversed.", "革命返し！ 強さが元に戻りました。": "Counter-revolution! Strength is back to normal.", "カードを選んでいます。": "Choosing cards.", "場: ": "Pile: ",
+  "なし（何でも出せる）": "Empty (play anything)", "革命中\n": "Revolution\n", "11バック中\n": "Jack back\n", "今は弱いカードが強い\n": "Weak cards are strong now\n", "7渡し ": "7 pass ", "10捨て ": "10 discard ",
+  "革命中": "Revolution", "逆転中": "Reversed", "場なし": "Empty", "選んだカードを渡す": "Give the selected cards", "選んだカードを捨てる": "Discard the selected cards", "選んだカードを出す": "Play the selected cards", "パス": "Pass",
+  "明るいカードをクリックで選び「出す」 / 「パス」": "Click bright cards, then \"Play\" / or \"Pass\"", "好きなカードをクリックで選び「出す」": "Click any cards, then \"Play\"",
+  "カードをクリックして先に選んでおけます": "You can click cards to select them in advance", "大貧民": "Beggar", "富豪": "Rich", "貧民": "Poor", "平民": "Middle", "……！": "......!", "えっ": "Huh?", "そ、それは…": "Th-that one...",
+  "ふーん…": "Hmm...", "カードをつき出せるのは、引かれる番のときだけです。": "You can push a card forward only when someone is drawing from you.", "これ、おすすめ": "I recommend this one", "どうぞどうぞ": "Please, go ahead",
+  "いいカードだよ": "This is a good card", "引いてみる？": "Want this one?", " が手札をまぜた": " shuffled their hand", "この 1 枚を引く……": "Drawing this card...",
+  "ババを引いてしまった……ほかの人には黙っておこう": "You drew the Joker... keep it secret from the others", " にババを引かせた！": " was made to draw the Joker!", " が引いた……ペアなし": " drew... no pair", "ババ！！": "Joker!!",
+  "ババが出ていった！": "The Joker is gone!", "うそ…": "No way...", "やられた…": "You got me...", " …ペアなし。手札に加えた": " ...no pair. Added to your hand", " はペアにならなかった": " got no pair", "ペアなし": "No pair",
+  "うーん…": "Hmm...", "はずれ…": "Missed...", " のペアがそろった": " made a pair", "ペア！": "Pair!", "。ペアを捨てました。": ". You discarded a pair.", "（ペア！）": " (pair!)", " が上がり！": " is out!", "最後の一騎打ち！": "Final duel!",
+  "最後に残った 1 枚は……": "The last card is...", "ババはあなた……負け！": "You have the Joker... you lose!", " がババ！": " has the Joker!", " がジョーカーを持ったまま負け！": " was left with the Joker and loses!", "ババ抜き": "Old Maid",
+  "次の人から1枚引き、ペアは捨てる。最後にジョーカーを持っていたら負け！ 引かれる番のときは、自分のカードをクリックするとつき出して惑わせられます。": "Draw 1 card from the next player and discard pairs. Whoever holds the Joker at the end loses! When someone draws from you, click your cards to push them forward and tease.",
+  "カードを配っています……": "Dealing cards...", "ババは、だれかの手の中に……": "The Joker is in someone's hand...", "ババを持っている……": "You have the Joker...", "ババは持っていない": "You do not have the Joker",
+  "引くカードを選んでください（カードをクリック）。": "Choose a card to draw (click it).", "引ける相手がいません。": "There is nobody to draw from.", "そこにカードはありません。": "There is no card there.", "このカードを引く": "Draw this card",
+  " があなたのカードを選んでいます。カードをクリックでつき出して惑わせよう": " is choosing one of your cards. Click cards to push them forward", " から引くカード:\n": ": card to draw\n", "手札をまぜる": "Shuffle hand",
+  "選んだカードを引く": "Draw the selected card", "カードをつき出す / 戻す": "Push / pull back a card", " が 1 枚つき出してきた！ 引く？": " pushed a card forward! Take it?", "引きたいカードをクリック": "Click the card you want to draw",
+  "自分の番を待ってください": "Please wait for your turn", "負け": "Loser", "1抜け": "1st out", "セーフ": "Safe", "山札を切り直しました。": "The draw pile was reshuffled.", ": UNO！": ": UNO!", "リバース！": "Reverse!",
+  " はスキップ。": " is skipped.", "同じ色か同じ数字・記号を出す。ワイルドで色を変更。残り1枚になる前に「UNO！」をクリック": "Match the color, number or symbol. Wild changes the color. Click \"UNO!\" before you are down to 1 card",
+  "最初のカード: ": "First card: ", "UNO 宣言しました。カードを出してください。": "UNO called. Now play a card.",
+  "UNO は「自分の番で残り2枚のとき」か「残り1枚になった直後」に宣言できます。": "Call UNO on your turn with 2 cards left, or right after you are down to 1.", "先に中央の色をクリックして選んでください。": "Click a color in the centre first.",
+  "カードを1枚選んでください。": "Choose 1 card.", "引いたカードだけ出せます。出さない場合は「パス」。": "You can only play the card you drew. If not, click \"Pass\".",
+  "もう引きました。引いたカードを出すか「パス」をクリック。": "You already drew. Play that card or click \"Pass\".", "引けるカードがありません。": "There are no cards to draw.", " を引きました。": " - you drew this.", " が1枚引きました。": " drew 1 card.",
+  "先に山札から1枚引いてください。": "Draw a card from the pile first.", "カードをクリックで出す / 山札をクリックで引く": "Click a card to play / click the pile to draw", " は残り1枚！": " has 1 card left!", "場札: ": "Top card: ",
+  "   色: ": "   Color: ", ">> 時計回り": ">> clockwise", "<< 反時計回り": "<< counter-clockwise", "今の色: ": "Color now: ", "山札 ": "Pile ", "引いたカードを出す": "Play the drawn card", " 枚引く": " cards: draw",
+  "山札から引く": "Draw from the pile", "UNO 宣言！": "Call UNO!", "中央の色をクリックして選ぶ": "Click a color in the centre", "引いたカードをクリックで出す / 「パス」をクリック": "Click the drawn card to play it / click \"Pass\"",
+  " 枚の攻撃！ 同じカードをクリックで重ねる / 山札をクリックで引く": " card attack! Click the same card to stack / click the pile to draw", "明るいカードをクリックで出す / 山札をクリックで引く": "Click a bright card to play / click the pile to draw",
+  "優勝": "Winner", "ターン上限に達しました。手札の少ない順に決着。": "Turn limit reached. Fewest cards wins.", " がダウト！ 中身: ": " calls doubt! Cards: ", "嘘でした！ ": "It was a lie! ", "本当でした！ ": "It was true! ", "ダウト": "Doubt",
+  "指定の数字として1〜4枚を裏向きで出す。嘘もOK。怪しいと思ったら「ダウト！」をクリック": "Play 1-4 cards face down as the called number. Lying is OK. If it smells fishy, click \"Doubt!\"", "今はダウトできません。": "You cannot call doubt now.",
+  "自分にはダウトできません。": "You cannot doubt yourself.", "ダウト受付が終わるまで待ってください。": "Please wait until the doubt time ends.", "次の数字: ": "Next number: ", "次に出す数字": "Next number to play", "ダウト！": "Doubt!",
+  "嘘だと思ったら「ダウト！」をクリック": "If you think it is a lie, click \"Doubt!\"", "ダウト待ち...": "Waiting for doubts...", "ここに座る": "Sit here", "番席 空き": ": free seat", "  投票済": "  Voted", "枚 ": " cards ",
+  "出す": "Play", "引く": "Draw", "UNO！": "UNO!", "まぜる": "Shuffle", "人数": "Players", "持ち時間": "Time", "最初の手札": "Starting hand", "出せるまで引く": "Draw until playable", "+2/+4 重ね": "Stack +2/+4",
+  "UNO忘れの罰": "No-UNO penalty", "最後まで続ける": "Play to the end", "演出": "Pace", "秒": "s", "本当に？": "Really?", "席を立つ": "Leave seat", "枚 引く": " cards: draw", "枚 出す": " cards: play", "結果": "Results",
+  "投票を始める": "Start voting", "すぐ開始": "Start now", "ゆっくり": "Slow", "ふつう": "Normal", "はやい": "Fast", "戻る": "Back", "投票しました（変更もできます）": "Voted (you can still change)",
+  "遊びたいゲームをクリック": "Click the game you want to play", "  投票中": "  Voted", "ルール設定": "Rules", "ランキングを閉じる": "Close ranking", "ランキング・成績": "Ranking / stats", "つき出す / 戻す": "Push / pull back",
+  "カードを選択": "Select card", "選択中: ": "Selected: ", "  |  空き\n": "  |  Free\n", "卓の上のボタンで投票\n": "Vote with the buttons on the table\n", "席の目印か卓をクリックして着席\n": "Click a seat marker or the table to sit\n",
+  "卓の上のボタンをクリックして投票\n": "Click a button on the table to vote\n", "席の目印か卓をクリックして参加\n": "Click a seat marker or the table to join\n", "B キーで投票メニューを開く\n": "Press B to open the vote menu\n",
+  "B キーを押すたびに投票先が切り替わります\n": "Each press of B changes your vote\n", "（オーナー）": " (owner)", "  |  結果": "  |  Results", "まもなく次の投票...\n": "Next vote is coming up...\n", "（放置）": " (away)",
+  ": 席の四角い目印か卓をクリックして座る": ": click a square seat marker or the table to sit", "クリックで切り替え（カーソルを合わせると説明が出ます）": "Click to change (hover to see what it does)",
+  "変更できるのはオーナーだけです（カーソルを合わせると説明が出ます）": "Only the owner can change these (hover to see what they do)", "ゲームをクリックすると投票が始まります": "Click a game to start voting", "投票中: ": "Your vote: ",
+  "遊びたいゲームをクリックして投票": "Click the game you want to vote for", "ダウト受付中  ": "Doubt time  ", "金色の枠の物を選ぶ": "Pick the thing in the gold frame", "キー操作のボタンをしまう": "Hide the keyboard buttons",
+  "キー操作のボタンを出す": "Show the keyboard buttons", "ランキング": "Ranking", "メニュー": "Menu", " に座る": ": sit here", "離席": "Leave", "投票メニューを開く": "Open the vote menu", "あなたの番": "Your turn",
+  " から離れたため離席しました。": ": you walked away and left the seat.", "カードラウンジ - コマンド一覧（卓の上のボタンでも操作できます）:": "Card Lounge - commands (the buttons on the tables do the same):",
+  "!sit [卓番号] 着席  !leave 離席  !vote 1-4 投票  !tables 卓一覧  !stats 戦績": "!sit [table] sit  !leave stand up  !vote 1-4 vote  !tables list tables  !stats your stats",
+  "!play 1 3 5（手札の番号）  !pass  !draw  !doubt  !uno  !color r|b|y|g  !pick 番号": "!play 1 3 5 (card numbers)  !pass  !draw  !doubt  !uno  !color r|b|y|g  !pick number",
+  "ボードゲーム卓（オセロ / 将棋 / チェス）: !bg でヘルプ   モノポリー: !mono でヘルプ   カタン: !catan でヘルプ   人生ゲーム: !life でヘルプ": "Board games (Othello / Shogi / Chess): !bg for help   Monopoly: !mono for help   Catan: !catan for help   Life: !life for help",
+  "カードの卓は、卓の上のカードとボタンをクリックするだけで遊べます（投票・ルール設定・離席も同じ）。": "Card tables: just click the cards and buttons on the table (voting, rules and leaving too).",
+  "テーブルに近づくか、!sit 卓番号 と入力してください。": "Go near a table, or type !sit and the table number.", "空き": "Free", "試合中": "In a game", "試合に参加していません。": "You are not in a game.",
+  "カードの横に表示されている番号で指定してください。": "Use the number shown next to the card.", "左": "left", "右": "right", "離す": "release", "右の前": "before right", "代わり": "fallback", "キー": "key", "不明": "unknown",
+  // オセロ・将棋・チェス
+  "着席 / 退席": "Sit / Leave", "投了": "Resign", "オセロ": "Othello", "黒": "Black", "白": "White", "盤面のマスを選んでください": "Click a square on the board",
+  "そこには置けません（緑の印のマスに置けます）": "You cannot place a disc there (use the marked squares)", "は置ける場所がないのでパスです": " has no legal move and passes", "黒の石": "Black disc", "白の石": "White disc", "玉": "K", "飛": "R",
+  "角": "B", "銀": "S", "桂": "N", "香": "L", "歩": "P", "玉将": "King", "飛車": "Rook", "角行": "Bishop", "金将": "Gold", "銀将": "Silver", "桂馬": "Knight", "香車": "Lance", "歩兵": "Pawn", "龍": "+R", "馬": "+B",
+  "全": "+S", "圭": "+N", "杏": "+L", "と": "+P", "成銀": "+Silver", "成桂": "+Knight", "成香": "+Lance", "王": "K", "王将": "King", "将棋": "Shogi", "先手": "Sente", "後手": "Gote",
+  "相手の駒台です": "Those are your opponent's pieces", "その駒は持っていません": "You do not have that piece", "王手されています。その駒を打っても防げません": "You are in check. Dropping that piece does not stop it",
+  "その駒を打てる場所がありません": "There is nowhere to drop that piece", "を成りますか？（承認=成る / 拒否=成らない）": ": promote it? (Accept = promote / Reject = do not)", "その駒は動かせません": "That piece cannot move",
+  "王手されています。その駒では防げません": "You are in check. That piece cannot stop it", "その駒を動かすと王が取られてしまいます": "Moving that piece would leave your king to be captured",
+  "そこには動かせません。もう一度、動かす駒を選んでください": "It cannot move there. Choose a piece again", "それは相手の駒です": "That is your opponent's piece", "が玉を取りました": " captured the king", "詰みです": "Checkmate",
+  "に指せる手がありません": " has no legal move", "連続王手の千日手（王手をかけ続けた側の負け）": "Repetition by perpetual check (the checking side loses)", "千日手（同じ局面が 4 回）": "Repetition (same position 4 times)",
+  "手に達したため": " moves reached", "王手": "Check", "先手の": "Sente's ", "後手の": "Gote's ", "先手の持ち駒 ": "Sente in hand ", "後手の持ち駒 ": "Gote in hand ", "あなた": "Your", "相手": "Opponent's", "紺色": "navy",
+  "茶色": "brown", "黄色い字は成った駒（全 = 成銀、圭 = 成桂、杏 = 成香）\n": "Yellow letters with + are promoted pieces\n", "キング": "King", "クイーン": "Queen", "ルーク": "Rook", "ビショップ": "Bishop", "ナイト": "Knight", "ポーン": "Pawn",
+  "白の": "White's ", "黒の": "Black's ", "チェス": "Chess", "ポーンが一番奥に着きました。盤の横の黄色いマスから、なる駒をクリックしてください": "Your pawn reached the last row. Click a yellow square beside the board to choose the new piece",
+  "チェックされています。その駒では防げません": "You are in check. That piece cannot stop it", "その駒を動かすとキングが取られてしまいます": "Moving that piece would leave your king to be captured", "（キャスリング）": " (castling)",
+  "（アンパッサンでポーンを取る）": " (en passant)", "チェックメイト（詰み）": "Checkmate", "ステイルメイト（動かせる駒がない）": "Stalemate (no legal move)", "どちらも詰ませられる駒がない": "Neither side can checkmate",
+  "50 手のあいだ、駒を取る手もポーンの手もない": "50 moves without a capture or a pawn move", "同じ局面が 3 回": "Same position 3 times", "チェック（王手）": "Check", "黒い駒": "Black pieces", "白い駒": "White pieces",
+  "K キング  Q クイーン\nR ルーク  B ビショップ\nN ナイト  P ポーン\n": "K King  Q Queen\nR Rook  B Bishop\nN Knight  P Pawn\n", "棒銀": "Climbing Silver", "矢倉": "Yagura", "四間飛車（美濃囲い）": "Fourth-file Rook (Mino)",
+  "ゴキゲン中飛車": "Cheerful Central Rook", "三間飛車（石田流）": "Third-file Rook (Ishida)", "振り飛車穴熊": "Ranging Rook Anaguma", "右四間飛車": "Right Fourth-file Rook", "早繰り銀": "Fast Silver",
+  "居飛車穴熊": "Static Rook Anaguma", "駒組み": "building", "寄せ": "closing in", "受け": "defending", "攻め": "attacking", "詰みを発見": "mate found", "イタリアン・ゲーム": "Italian Game", "ルイ・ロペス": "Ruy Lopez",
+  "スコッチ・ゲーム": "Scotch Game", "シシリアン・ディフェンス": "Sicilian Defence", "フレンチ・ディフェンス": "French Defence", "カロ・カン・ディフェンス": "Caro-Kann Defence", "スカンジナビアン": "Scandinavian", "クイーンズ・ギャンビット": "Queen's Gambit",
+  "スラブ・ディフェンス": "Slav Defence", "キングズ・インディアン": "King's Indian", "ニムゾ・インディアン": "Nimzo-Indian", "ロンドン・システム": "London System", "イングリッシュ": "English Opening", "先手席": "Sente seat", "後手席": "Gote seat",
+  "オセロ / 将棋 / チェス": "Othello / Shogi / Chess", "ここに座って遊ぶ": "Sit here to play", "  相手を待っています": "  Waiting for a player", "今すぐ CPU と始める": "Start with a CPU now", "やめて選び直す": "Cancel and choose again",
+  "2 人そろいました": "Both players are here", " CPU と対戦": " vs CPU", " 友だちと対戦": " vs Friend", "遊びたい対戦をクリック": "Click a game to play", "席が 1 つ空いています: 盤をクリックして座る": "1 seat is free: click the board to sit",
+  "この卓は 2 人とも座っています": "Both seats are taken", "友だちに空いている席へ座ってもらうと始まります": "The game starts when a friend takes the other seat", "対局終了。まもなく次のゲームを選べます": "Game over. You can choose the next game soon",
+  " がゲームを選んでいます": " is choosing a game", "盤の上のボタンをクリック（数字キーでも選べます）": "Click a button on the board (number keys work too)", "相手の番です（CPU が考えています）": "Opponent's turn (the CPU is thinking)",
+  "相手の番です（待ってください）": "Opponent's turn (please wait)", "ポーンが成ります。盤の横の黄色いマスから、なる駒をクリック": "Your pawn is promoted. Click a yellow square beside the board to choose the new piece",
+  "成るか、成らないかを選んでください": "Choose to promote or not", "緑のマスか赤のマス（駒を取る）をクリック": "Click a green square, or a red one to capture", "動かす駒をクリック": "Click a piece to move",
+  "オセロ / 将棋 / チェスの卓に座る": "Sit at the Othello / Shogi / Chess table", "席を立つと CPU に交代します": "If you leave, a CPU takes over", "退席": "Leave", "空席": "Free seat",
+  "すでにこの席に座っています": "You are already in this seat", "結果表示中です。少し待ってから座ってください": "Results are showing. Please wait a moment before sitting", "ボードゲーム卓へ移動": "moved to a board table", "席の移動": "changed seats",
+  "盤の上の大きいボタンで、遊びたい対戦をクリックしてください（数字キーでも選べます）": "Click a big button on the board to choose a game (number keys work too)", "ホストのゲーム選択を待っています": "Waiting for the host to choose a game",
+  "対局者がいなくなったため対局を中止しました": "Both players left, so the game was cancelled", "先に盤の上の「ここに座って遊ぶ」をクリックしてください": "First click \"Sit here to play\" on the board", "対局中です": "A game is in progress",
+  "先にボードゲーム卓に着席してください": "Please sit at the board table first", "2人揃っているので対人戦になります。ゲームを選んでください": "Both seats are filled, so you will play each other. Please choose a game",
+  "対局中ではありません": "No game is in progress", " が投了しました": " resigned", "引き分け": "Draw", "勝利": "You win", "敗北": "You lose",
+  "  /nari で成る、/narazu で成らない も使えます": "  You can also type /nari (promote) or /narazu (do not promote)", "。よければ、もう一度押してください": ". Press again to confirm",
+  "それは相手側のボタンです": "That is your opponent's button", "退席ボタン": "Leave button", "投了すると負けになります": "If you resign, you lose", "対局は終わりました。少し待つと次を選べます": "The game is over. You can choose the next one soon",
+  "盤の上の「ここに座って遊ぶ」をクリックしてください": "Click \"Sit here to play\" on the board", "盤の上の大きいボタンで、遊びたい対戦を選んでください": "Click a big button on the board to choose a game",
+  "観戦中です（着席すると対局できます）": "You are watching (sit down to play)", "相手の番です": "It is your opponent's turn", "盤の横の黄色いマスから、なる駒をクリックしてください": "Click a yellow square beside the board to choose the new piece",
+  "成る / 成らない を選んでください（/nari /narazu）": "Choose promote or not (/nari or /narazu)", " の番": "'s turn", "終局": "Game over", "遊びたい対戦を選んでください": "Choose a game to play", "席が空いています": "A seat is free",
+  "（あなた）": " (you)", "観戦中\n": "Watching\n", "Z: 座る": "Z: Sit", "赤いボタン: 投了   X: 席を立つ": "Red button: resign   X: leave", "盤の上のボタンをクリック\nX: 席を立つ": "Click the buttons on the board\nX: leave",
+  "\n!bg: ヘルプ": "\n!bg: help", "卓から離れた": "walked away", "相手が来なかったのでCPU対戦を開始します": "Nobody came, so a CPU game starts", " の時間切れ負け": " ran out of time and loses",
+  "--- ボードゲーム卓（オセロ / 将棋 / チェス）ヘルプ ---": "--- Board tables (Othello / Shogi / Chess) help ---",
+  "1. 盤に近づいて Z、または盤の上の「ここに座って遊ぶ」をクリック": "1. Go near a board and press Z, or click \"Sit here to play\" on it",
+  "2. 盤の上の大きいボタンで「オセロ / 将棋 / チェス」と「CPU / 友だち」を選ぶ（数字キー 1〜6 でも可）": "2. Use the big buttons to choose Othello / Shogi / Chess and CPU / Friend (number keys 1-6 work too)",
+  "対局: 盤のマスを左クリックか右クリック（スマホはタップ）。赤いボタン=投了、X=席を立つ（対局中はどちらも 2 回押すと決まる）": "Play: click the squares on the board (tap on phones). Red button = resign, X = leave (press twice during a game)",
+  "将棋: 自分の駒 -> 緑のマス（赤は相手の駒を取れるマス、水色は直前の手）。王手を防がない手と打ち歩詰めは指せない。持ち駒は駒台を選んでから打つ。成りは承認=成る/拒否=成らない": "Shogi: click your piece, then a green square (red = capture, light blue = last move). You must answer check; mate by dropping a pawn is not allowed. To drop, choose a piece in hand first. Promotion: accept = yes / reject = no",
+  "チェス: 自分の駒 -> 緑のマス。キャスリングはキングを 2 マス横へ。ポーンが一番奥に着いたら、盤の横に並ぶ駒から選ぶ。同じ局面 3 回・50 手ルール・ステイルメイトは引き分け": "Chess: click your piece, then a green square. To castle, move the king 2 squares sideways. When a pawn reaches the last row, choose a piece beside the board. Same position 3 times, the 50-move rule and stalemate are draws",
+  "コマンド: /bgsit [1|2]  /bgstand  /othello  /shogi  /chess  /cpu  /resign  /nari  /narazu  /bgstats  /bgreset": "Commands: /bgsit [1|2]  /bgstand  /othello  /shogi  /chess  /cpu  /resign  /nari  /narazu  /bgstats  /bgreset",
+  "近くにボードゲーム卓がありません": "There is no board table nearby", "退席コマンド": "leave command", "ボードゲーム卓に着席していません": "You are not seated at a board table", "成りの選択待ちではありません": "There is no promotion to choose",
+  "ボードゲーム戦績: 勝ち ": "Board game record: wins ", " / 負け ": " / losses ", " / 引分 ": " / draws ", "（オセロ勝ち ": " (Othello wins ", "、将棋勝ち ": ", Shogi wins ", "、チェス勝ち ": ", Chess wins ",
+  "）  コイン ": ")  Coins ", "対局中の卓は対局者しかリセットできません": "Only the players can reset a table during a game", " が卓をリセットしました": " reset the table",
+  // モノポリー
+  "ログアウト": "logged out", "モノポリー": "Monopoly", "初期所持金": "Starting cash", "勝利目標（所持金）": "Goal (cash)", "制限時間（分）": "Time limit (minutes)", "スタート通過ボーナス": "Bonus for passing GO",
+  "合計人数（足りない分は Bot）": "Players in all (Bots fill the rest)", "紫": "Purple", "橙": "Orange", "塔": "Tower", "車": "Car", "舟": "Ship", "ブロック": "Block", "ピン": "Pin", "茶": "Brown", "水色": "Light blue",
+  "ピンク": "Pink", "オレンジ": "Orange", "紺": "Navy", "スタート": "GO", "さくら通り": "Sakura St.", "町内会": "Chest", "もみじ通り": "Momiji St.", "所得税": "Tax", "北駅": "N. Sta.", "みなと町": "Harbor Town",
+  "チャンス": "Chance", "かもめ町": "Gull Town", "しおかぜ町": "Breeze Town", "刑務所": "Jail", "はなぞの台": "Garden Hill", "電力会社": "Power Co.", "すみれ台": "Violet Hill", "ゆりが丘": "Lily Hill", "西駅": "W. Sta.",
+  "ひまわり坂": "Sunny Rd.", "あさひ坂": "Morning Rd.", "たいよう坂": "Sun Rd.", "休憩所": "Parking", "ほのお通り": "Flame St.", "べにばな通り": "Rose St.", "れんが通り": "Brick St.", "南駅": "S. Sta.",
+  "こがね町": "Golden Town", "なのはな町": "Canola Town", "水道局": "Water Co.", "ひかり町": "Light Town", "逮捕": "To jail", "もりの丘": "Forest Hill", "わかば丘": "Leaf Hill", "みどり丘": "Green Hill", "東駅": "E. Sta.",
+  "せいらん台": "Clear Sky Hill", "高級品税": "Luxury tax", "ほしぞら台": "Starry Hill", "さくら": "Sakura", "もみじ": "Momiji", "みなと": "Harbor", "かもめ": "Gull", "潮風": "Breeze", "はなぞの": "Garden", "電力": "Power",
+  "すみれ": "Violet", "ゆり": "Lily", "ひまわり": "Sunny", "あさひ": "Morning", "たいよう": "Sun", "ほのお": "Flame", "紅花": "Rose", "れんが": "Brick", "こがね": "Golden", "菜の花": "Canola", "水道": "Water",
+  "ひかり": "Light", "もり": "Forest", "わかば": "Leaf", "みどり": "Green", "せいらん": "Clear Sky", "高級税": "Lux. tax", "ほしぞら": "Starry", "スタートへ進む": "Advance to GO", "ほしぞら台へ進む": "Advance to Starry Hill",
+  "ほのお通りへ進む（スタートを通過したらボーナス）": "Advance to Flame St. (collect the bonus if you pass GO)", "いちばん近い駅へ進む（持ち主がいれば通行料 2 倍）": "Go to the nearest station (if owned, pay double rent)",
+  "いちばん近い公共会社へ進む（持ち主がいればサイコロの 10 倍）": "Go to the nearest company (if owned, pay 10 times the dice)", "3 マス戻る": "Go back 3 spaces", "刑務所へ行く（スタートは通過しない）": "Go to jail (do not pass GO)",
+  "釈放カード（持っておける）": "Get out of jail card (you may keep it)", "銀行から配当金 $50": "The bank pays you a dividend of $50", "ローン満期 $150 を受け取る": "Your loan matures: collect $150",
+  "スピード違反の罰金 $15": "Speeding fine: pay $15", "罰金": "Fine", "建物の修理: 家 1 軒 $25 / ホテル 1 軒 $100": "Building repairs: $25 per house / $100 per hotel", "修理費": "Repairs",
+  "町内会長に選ばれた: 全員に $50 ずつ払う": "You are elected chairperson: pay everyone $50", "銀行の計算ミス: $200 を受け取る": "Bank error in your favor: collect $200", "医療費 $50 を払う": "Doctor's fee: pay $50",
+  "医療費": "Doctor's fee", "株を売って $50 を受け取る": "You sell stock: collect $50", "誕生日: 全員から $10 ずつもらう": "It is your birthday: collect $10 from everyone", "税金の還付 $20 を受け取る": "Tax refund: collect $20",
+  "保険の満期 $100 を受け取る": "Insurance matures: collect $100", "入院費 $100 を払う": "Hospital fee: pay $100", "入院費": "Hospital fee", "学費 $50 を払う": "School fee: pay $50", "学費": "Tuition",
+  "道路の修理: 家 1 軒 $40 / ホテル 1 軒 $115": "Street repairs: $40 per house / $115 per hotel", "遺産 $100 を相続する": "You inherit $100", "選ぶ": "Select", "サイコロ": "Dice", "チャンスの山札": "Chance pile",
+  "町内会の山札": "Chest pile", "チャ": "Cha", "抵当中": "Mortg'd", "（抵当中）": " (mortgaged)", "0人": "0", "1人": "1", "2人": "2", "3人": "3", "ホテル": "Hotel", "家": "House", "休み": "Rest", "ンス": "nce", " の番  ": "'s turn  ", "残り ": "Left ", "目標 ": "Goal ",
+  "青い札をクリックでルール変更": "Click a blue tag to change a rule", "  ゲーム終了": "  Game over", "  盤をクリックか Z キーで参加": "  Click the board or press Z to join", "盤をクリックか Z キーで参加": "Click the board or press Z to join",
+  "（1 人でも Bot と遊べる）": " (you can play alone with Bots)", " の返事を待っています": " is thinking about the offer", "家を建てる土地をクリック": "Click a lot to build a house on",
+  "建物を売る土地をクリック": "Click a lot to sell a building", "抵当にする / 戻す土地をクリック": "Click a lot to mortgage or to pay back", "渡す土地・もらう土地をクリック": "Click the lots to give and to get",
+  "交渉の相手を選ぶ": "Choose who to trade with", "サイコロを振る": "Roll the dice", "刑務所から出る方法を選ぶ": "Choose how to get out of jail", "土地を買うか選ぶ": "Choose to buy the lot or not",
+  "山札をクリックしてカードを引く": "Click the pile to draw a card", "カードを読む": "Read the card", "建設・抵当・交渉 / ターン終了": "Build, trade or end your turn", "支払うお金を作る": "Raise the money to pay", "移動中": "Moving",
+  "盤の準備中です": "The board is getting ready", "すでに参加しています": "You have already joined", "結果表示中です。少し待ってください": "Results are showing. Please wait a moment",
+  "対局中です。観戦してください（空いている Bot 枠がありません）": "A game is in progress. Please watch (no Bot seat is free)", "モノポリーへ移動": "moved to Monopoly", "満席です": "The table is full",
+  "あなたがホストです。盤の中央の札をクリックしてルールを決め、「ゲーム開始」を押してください": "You are the host. Set the rules with the tags in the middle of the board, then press \"Start game\"",
+  "ホストの開始を待っています": "Waiting for the host to start", "参加者がいなくなったためゲームを終了しました": "Everyone left, so the game ended", "あなたが新しいホストです": "You are the new host", "開始できる状態ではありません": "The game cannot start now",
+  "開始できるのはホストだけです": "Only the host can start the game", "ゲーム開始！ 順番: ": "Game start! Order: ", "ルール: ": "Rules: ", " の性格: ": ": style: ", "初期 ": "Start ", " / 目標 ": " / goal ", " / 時間 ": " / time ",
+  "分": " min", " / スタート +": " / GO +", "あなたの番です": "It is your turn", "（ゾロ目）": " (doubles)", " はゾロ目が 3 回続いたので刑務所へ": " rolled doubles 3 times in a row and goes to jail",
+  "所持金が足りません": "You do not have enough cash", "釈放カードを持っていません": "You have no get out of jail card", " は釈放カードを使って出所": " used a card and left jail", " はゾロ目で出所": " rolled doubles and left jail",
+  "保釈金": "Bail", "最後の 1 人になりました": "Only one player is left", "ターンが変わったため": "The turn changed", " がスタートを通過: +": " passed GO: +", " は刑務所に入りました": " went to jail",
+  " は抵当中なので通行料はありません": " is mortgaged, so there is no rent", "通行料": "Rent", "支払い": "Payment", "破産のため": "Bankrupt", "ほかの全員が破産しました": "Everyone else went bankrupt",
+  "交渉できるのは自分の番（サイコロの前か行動の後）です": "You can trade only on your turn (before the dice or after moving)", "返事待ちの提案があります": "An offer is still waiting for an answer",
+  "交渉相手を選んでください": "Choose who to trade with", "渡すもの・もらうものを選んでください": "Choose what to give and what to get", "渡す現金が所持金より多いです": "You offer more cash than you have",
+  " の所持金が足りません": " does not have enough cash", "・": ", ", " をあげる": " as a gift", " がほしい": " wanted", " が交渉を断りました": " refused the trade",
+  "状況が変わったため交渉は成立しませんでした": "Things changed, so the trade was cancelled", "堅実": "Safe", "お金を残し、損な話には乗らない": "Keeps cash and avoids bad deals", "お互いに損のない話です": "This is fair for both of us",
+  "それなら安心です": "Sounds safe to me", "割に合いません": "Not worth it", "これなら受けます": "I would take this", "強気": "Bold", "手持ちを使ってどんどん建てる": "Spends freely and builds a lot", "すぐ決めてくれ": "Decide quickly",
+  "よし、乗った": "OK, deal", "話にならない": "No way", "この条件ならいい": "I would take these terms", "商売人": "Dealer", "だれとでも何度でも交渉する": "Trades with anyone, many times", "いい取引がありますよ": "I have a nice deal for you",
+  "まいどあり": "Pleasure doing business", "もう一声ほしいです": "A little more, please", "では、これでどうです": "How about this, then", "収集家": "Collector", "同じ色をそろえるためなら高く払う": "Pays well to complete a color",
+  "それを集めているんです": "I am collecting those", "うれしい取引です": "What a lovely deal", "それは手放せません": "I cannot let that go", "これなら手放します": "For this, I would let it go", "策士": "Schemer",
+  "首位をじゃまして追い上げる": "Blocks the leader and catches up", "首位を止めませんか": "Shall we stop the leader?", "計画どおりです": "Just as planned", "その手には乗りません": "I will not fall for that",
+  "条件を変えましょう": "Let us change the terms", "気まぐれ": "Whimsical", "ターンごとに考えが変わる": "Changes its mind every turn", "なんとなく、どう": "Just because. What do you say?", "気分がいいので": "I am in a good mood",
+  "今日は気が乗らない": "Not in the mood today", "やっぱりこうしよう": "Actually, let us do this", " の提案": "'s offer", " から交渉の提案": " offers you a trade", "（相場に合わないため）": " (far from the usual price)",
+  "（得が少ないため）": " (too little gain)", " が返事をしなかったので交渉は取り消されました": " did not answer, so the trade was cancelled", " は時間切れが続いたので Bot に交代します": " ran out of time too often and is replaced by a Bot",
+  " の勝ち": " wins", "勝者なし": "No winner", "順位: ": "Ranking: ", " 分": " min", "承諾する": "Accept", "断る": "Refuse", "提案を送る": "Send offer", "渡す物かもらう物を選んでください": "Choose something to give or to get",
+  "選び直す": "Choose again", "もらう": "Get", "現金は入っていません": "No cash is in the offer", "0 に戻す": "Back to 0", "本当に破産する": "Yes, go bankrupt", "もう一度振る": "Roll again", "保釈金を払う\n": "Pay bail\n", "買う\n": "Buy\n",
+  "見送る": "Pass", "カードを引く": "Draw a card", "読んだ": "OK, read it", "ターン終了": "End turn", "支払う\n": "Pay\n", "自動で売って払う": "Sell things to pay", "破産する": "Go bankrupt", "家を建てる": "Build house",
+  "建てられる土地がありません（同じ色を全部そろえると建てられます）": "No lot to build on (own every lot of a color to build)", "建物を売る": "Sell building", "売れる建物がありません": "You have no buildings to sell", "抵当": "Mortgage",
+  "抵当に入れられる土地がありません": "You have no lot to mortgage", "交渉する": "Trade", "クリック": "Click", "通過すると +": "Pass GO: +", "税金 ": "Tax ", "何も起きない": "Nothing happens", "見学 / 収監": "Just visiting / in jail",
+  "刑務所へ行く": "Go to jail", "家1〜4  ": "1-4 houses  ", "価格 ": "Price ", "通行料 25 / 50 / 100 / 200": "Rent 25 / 50 / 100 / 200", "通行料 サイコロの4倍か10倍": "Rent: 4 or 10 times the dice", "（抵当中）": " (mortgaged)",
+  "（ホテル）": " (hotel)", " が渡す": " gives", "今はあなたの操作する番ではありません": "It is not your turn to act now", "引くのは反対側の山札です": "Draw from the other pile", " に参加する": ": join", "前を選ぶ": "Previous", "次を選ぶ": "Next",
+  "決定: ": "OK: ", "退席（Bot に交代）": "Leave (a Bot takes over)", "ゲーム終了": "Game over", "進行中": "Playing", "まもなく次の募集に戻ります": "Back to the lobby soon", "破産": "Bankrupt", "土地 ": "Lots ", "独占 ": "Sets ",
+  "釈放": "Jail card ", "ホスト": "Host", "参加中": "Joined", "持ち主 ": "Owner ", "  抵当中": "  Mortgaged", "  ホテル": "  Hotel", "通行料 ": "Rent ", "通行料 $25〜（駅の数で増える）": "Rent $25+ (more with more stations)",
+  "通行料 サイコロの 4〜10 倍": "Rent 4 to 10 times the dice", "結果は上の一覧です": "See the list above", "青い札: ルールを変える": "Blue tags: change rules", "V: 席を立つ": "V: leave the seat", "参加者を募集中\n": "Waiting for players\n",
+  "（ホスト）": " (host)", "盤の札をクリック: ルール変更・開始（ホスト）\nV: 退席": "Click the tags on the board: rules / start (host)\nV: leave", "Z: 参加する": "Z: Join", "ゲーム終了\n": "Game over\n", "破産\n": "Bankrupt\n",
+  "  収監中": "  In jail", "  釈放券": "  Jail card", "クリックか 矢印 + Z で操作 / V: 退席": "Click, or arrows + Z / V: leave", "観戦中": "Watching",
+  "制限時間になったので総資産 1 位の勝ち": "Time is up: the player with the most assets wins",
+  "参加: 盤の近くで Z キー、または盤の中央をクリック（!mosit でも可）。ホストは中央の札でルールを決めて「ゲーム開始」": "Join: press Z near the board or click its middle (or type !mosit). The host sets the rules with the tags in the middle and presses \"Start game\"",
+  "操作: 盤の上のボタン・サイコロ・山札・土地を直接クリック（タップ）する。左右の矢印キーで選んで Z キーで決定もできる": "Controls: click (tap) the buttons, dice, piles and lots on the board. You can also choose with the left / right arrow keys and press Z",
+  "建設 / 建物を売る / 抵当: ボタンを押すと対象の土地が水色に光るので、その土地をクリック": "Build / Sell building / Mortgage: press the button, then click one of the lots that light up in light blue",
+  "交渉: 相手を選び、渡す土地・もらう土地をクリックし、現金を決めて「提案を送る」": "Trade: choose a player, click the lots to give and to get, set the cash, then press \"Send offer\"",
+  "ふだん土地をクリックすると、その土地の権利書カードが出ます": "Click a lot at any other time to see its deed card",
+  "コマンド: !mono  !mosit  !mostand  !mostart  !mostats  !moreset": "Commands: !mono  !mosit  !mostand  !mostart  !mostats  !moreset", "盤の近くで使ってください": "Please use this near the board",
+  "参加していません": "You have not joined", "対局中は参加者しかリセットできません": "Only the players can reset during a game", " がゲームをリセットしました": " reset the game", "ほかの卓へ移動": "moved to another table",
+  // カタン
+  "カタン": "Catan", "レンガ": "Brick", "羊": "Sheep", "麦": "Wheat", "砂漠": "Desert", "街道": "Road", "開拓地": "Settlement", "都市": "City", "騎士": "Knight", "盗賊を動かして、となりの": "Move the robber and",
+  "相手から 1 枚うばう": "steal 1 card from a neighbor", "3 枚以上使うと最大騎士力 +2 点": "3 or more played: Largest Army +2", "勝利点": "VP card", "持っているだけで +1 点": "+1 point just for having it",
+  "（ほかの人には見えない）": "(hidden from the others)", "街道建設": "Road card", "街道を 2 本": "Build 2 roads", "無料で建てる": "for free", "発見": "Discovery", "銀行から好きな資源を": "Take any 2 resources",
+  "2 枚もらう": "from the bank", "独占": "Monopoly", "資源を 1 種類えらび": "Name 1 resource and", "全員から全部集める": "take it from everyone", "最長交易路は持ち主なしになりました": "Nobody holds the Longest Road now",
+  "だれも資源をもらえません": "Nobody gets resources", "渡す資源と欲しい資源を選んでください": "Choose what to give and what you want", "同じ資源どうしは交換できません": "You cannot trade a resource for the same one", "が足りません": ": not enough",
+  "渡す資源が足りません": "You do not have enough to give", "このターンはもう提案できません": "You cannot offer again this turn", "DECLINE: 全員が断りました": "DECLINE: everyone refused",
+  "カタン卓の準備中です": "The Catan table is getting ready", "結果の表示中です。少し待ってください": "Results are showing. Please wait a moment", "対局中です。近くで観戦できます": "A game is in progress. You can watch nearby",
+  "カタンへ移動": "moved to Catan", "あなたがホストです。左の表でルールを決めて「ゲーム開始」を押してください": "You are the host. Set the rules on the left panel and press \"Start game\"",
+  "ホストがゲームを始めるのを待っています": "Waiting for the host to start the game", "参加者がいなくなったので、ゲームを終わります": "Everyone left, so the game ends", "今は開始できません": "The game cannot start now",
+  "ほかの卓が混んでいて、盤を出す場所が足りません。ほかの試合が終わってから、もう一度開始してください": "Other tables are busy, so there is no room to show the board. Please start again after another game ends", "ゲーム開始  順番: ": "Game start  Order: ",
+  "開拓地を置く番です  光っている場所をクリック": ": place a settlement  Click a glowing spot", " の最初の資源: ": ": first resources: ", "7  盗賊": "7  Robber", "サイコロ 7  盗賊が動きます": "Dice 7  The robber moves",
+  "8 枚以上持っている人は半分捨てます: ": "Anyone with 8 or more cards discards half: ", "盗賊を動かすタイルをクリック": "Click a tile to move the robber to", "うばった資源: ": "You stole: ", "うばわれた資源: ": "You lost: ",
+  "持っているだけで 1 点になります": "It gives 1 point just for having it", "このカードは持っていません": "You do not have this card", "自分の番に使えます": "You can play it on your turn",
+  "サイコロを振ったあとに使えます": "You can play it after rolling the dice", "今は使えません": "You cannot play it now", "交換の返事を待っています": "Waiting for answers to a trade",
+  "発展カードは 1 ターンに 1 枚までです": "Only 1 development card per turn", "買ったターンには使えません": "Not on the turn you bought it", "街道を建てられる場所がありません": "There is no place for a road",
+  "銀行に資源がありません": "The bank has no resources", " が銀行からもらった資源: ": " took from the bank: ", "都市を大事にして、損な交換はしない": "Values cities and avoids bad trades", "損はしたくないので": "I do not want to lose out",
+  "この条件なら": "On these terms", "開拓者": "Pioneer", "街道をのばして、よい場所を先に取る": "Extends roads and takes good spots first", "道をのばしたいんだ": "I want to extend my roads", "助かる、乗った": "Thanks, deal",
+  "今はいらないな": "I do not need that now", "これなら出せる": "I could give this", "何度も交換を持ちかけて、港も使う": "Offers many trades and uses the harbors", "もう少し色をつけて": "Add a little more", "これでどうです": "How about this",
+  "戦士": "Warrior", "発展カードを集めて、盗賊で攻める": "Collects development cards and attacks with the robber", "資源を回してくれ": "Send some resources my way", "話が早いな": "That was quick", "これなら受ける": "I would take this",
+  "首位の人のじゃまをして、交換にも入れない": "Blocks the leader and keeps them out of trades", "あなたを勝たせる話です": "This will help you win", "気が乗らないな": "I am not in the mood", "こっちがいい": "I prefer this",
+  "警戒しています": "I am being careful", "今は出せません": "Not possible now", "時間切れのため、自動で捨てました": "Time is up: cards were discarded for you", "返事の時間が終わりました": "Time to answer is over",
+  "条件が合いませんでした": "Nobody agreed", "時間切れのため、自動でターンを終わります（続くと Bot に交代します）": "Time is up: your turn ends (if this goes on, a Bot takes over)", "盗賊": "Robber", "盤をクリックして座る": "Click the board to sit",
+  "（2〜4 人・1 人でも Bot と遊べる）": " (2-4 players, or alone with Bots)", "盤をクリックして参加": "Click the board to join", "・・・": "...", "ホストが「ゲーム開始」を押すと始まります": "It starts when the host presses \"Start game\"",
+  "優勝  ": "Winner  ", "7 が出た  ": "A 7 was rolled  ", " が捨てるカードを選んでいます": " must choose cards to discard", "  残り ": "  Left ", "開拓地を置く": "Place a settlement", "街道を置く": "Place a road",
+  "盗賊を動かす": "Move the robber", "うばう相手を選ぶ": "Choose who to steal from", "建設・交換": "Build / trade", " のタイル": " tile", " のふち": " edge", " の角": " corner",
+  "発展カードは売り切れです": "The development cards are sold out", "資源が足りません: ": "Not enough resources: ", "都市にできる開拓地がありません": "You have no settlement to upgrade",
+  "建てられる場所がありません（自分の街道の先で、ほかの開拓地から 2 辺以上はなれた所だけ）": "No place to build (it must touch your road and be 2 or more edges away from other settlements)",
+  "街道をのばせる場所がありません": "There is no place to extend a road", "－": "-", "0 枚です": "0 cards", "＋": "+", "これ以上は増やせません": "You cannot add more", "ルールを変えられるのはホストだけです": "Only the host can change the rules",
+  "目標勝利点": "Points to win", "点": "pts", "1 ターンの制限時間": "Time per turn", "Bot の人数": "Bots", "合計が 2〜4 人になるように選んでください": "Choose 2-4 players in all", "  参加費なし": "  free to enter", "ゲーム開始": "Start game",
+  "ホストが押すと始まります": "Starts when the host presses it", "位  ": "  ", "このあと、もう一度遊べます": "You can play again after this", "自分の番に押すと、交換の画面が開きます": "Press it on your turn to open the trade panel",
+  "交換の提案": "Trade offer", " から": ": offer", "もらえる": "You get", " もう 1 枚ほしい": ": 1 more, please", "条件を返しました": "Sent new terms", "断りました": "Refused", "条件を返されました": "You got new terms",
+  "返事を待っています": "Waiting for answers", "渡す: ": "Give: ", "欲しい: ": "Want: ", "この条件で交換": "Trade on these terms", "  断りました": "  refused", "  考えています": "  thinking", "取り消す": "Cancel",
+  "「捨てる」を押してください": "Press \"Discard\"", "おまかせ": "Auto", "だれから 1 枚うばう？": "Steal 1 card from whom?", "盗賊を動かすタイル": "Tile for the robber", "都市にする開拓地": "Settlement to upgrade",
+  "開拓地を建てる場所": "Spot for a settlement", "無料の街道の場所": "Spot for a free road", "街道を建てる場所": "Spot for a road", "盤の ": "On the board, click a ", "光っている": "glowing", "タイル": "tile", "場所": "spot", " を": ".",
+  "クリックすると": "One click", "動きます": "moves it", "都市になります": "makes a city", "建ちます": "builds there", "選べる場所  ": "Spots to choose  ", " か所": " ", "置いたタイルは資源が出ない": "The tile stops giving resources",
+  "となりの相手から 1 枚うばう": "You steal 1 card from a neighbor", "もらえる資源が 2 枚になる": "You get 2 cards instead of 1", "勝利点は 1 点から 2 点へ": "Worth 2 points instead of 1",
+  "となりのタイルの資源がもらえる": "You get resources of nearby tiles", "ほかの開拓地から 2 辺以上はなす": "2 or more edges from other settlements", "自分の街道か開拓地につなげる": "Must touch your road or settlement",
+  "街道 5 本から最長交易路": "Longest Road needs 5 roads", "やめる": "Cancel", "発展カード": "Development cards", "資源を選ぶ": "Choose resources", "使う": "Use", "「もらう」を押してください": "Press \"Get\"",
+  "独占: 集める資源": "Monopoly: resource to collect", " を全員から集める": ": take from everyone", "TRADE  トレード": "TRADE", "欲しい": "Want", "銀行": "Bank",
+  "銀行・港とすぐに交換できます": "The bank / harbors trade at once", "＋ と － で枚数を決める": "Set the numbers with + and -", "銀行・港と交換": "Bank trade", "全員に提案": "Offer to everyone",
+  "トレード": "Trade", "資源を持っていません": "You have no resources", "次の人へ": "Next player", "5 秒以内にもう一度押すと席を立ちます（Bot が引き継ぎます）": "Press again within 5 seconds to leave (a Bot takes over)",
+  "ルール変更: ": "Rule changed: ", " が提案を取り消しました": " took back the offer", "＞ ": "> ", "最長交易路  ": "Longest Road  ", "最大騎士力": "Largest Army", "銀行の残り\n": "Left in the bank\n",
+  "最長交易路: 街道 5 本から\n": "Longest Road: 5 or more roads\n", "最大騎士力: 騎士 3 枚から\n": "Largest Army: 3 or more knights\n", "エラーが続いたため、ゲームをリセットしました": "Too many errors, so the game was reset",
+  "--- カタンの遊び方 ---": "--- How to play Catan ---",
+  "目標の点に先に届いた人の勝ち。開拓地 1 点 / 都市 2 点 / 最長交易路 2 点 / 最大騎士力 2 点 / 勝利点カード 1 点": "The first to reach the goal wins. Settlement 1 point / city 2 points / Longest Road 2 points / Largest Army 2 points / victory point card 1 point",
+  "番になったらサイコロを振る。出た数字のタイルのまわりに開拓地（1 枚）・都市（2 枚）がある人が資源をもらえる": "Roll the dice on your turn. Anyone with a settlement (1 card) or city (2 cards) next to a tile with that number gets its resource",
+  "7 が出たら、資源を 8 枚以上持つ人は半分捨て、番の人が盗賊を動かして 1 枚うばう。盗賊のいるタイルは資源が出ない": "On a 7, anyone with 8 or more cards discards half, then the roller moves the robber and steals 1 card. The robber's tile gives nothing",
+  "建設: 下の「街道」「開拓地」「都市」を押す → 盤の上の建てられる場所が光る → 光っている場所をクリックすると、そこに建つ": "Build: press \"Road\", \"Settlement\" or \"City\" below. The spots where you can build glow. Click a glowing spot to build there",
+  "費用: 街道 = 木・レンガ / 開拓地 = 木・レンガ・羊・麦 / 都市 = 麦 2・鉄 3 / 発展カード = 羊・麦・鉄": "Costs: road = wood, brick / settlement = wood, brick, sheep, wheat / city = 2 wheat, 3 iron / development card = sheep, wheat, iron",
+  "交換: 「TRADE」を押し、渡す資源と欲しい資源を ＋ − で決める。「銀行・港と交換」はその場で、「全員に提案」はだれかが ACCEPT を押すと成立": "Trade: press \"TRADE\" and set what to give and what you want with + and -. \"Trade with bank / harbor\" is instant. \"Offer to everyone\" is done when someone presses ACCEPT",
+  "コマンド: !catan（この説明） !ctsit !ctstand !ctstart !ctstats !ctreset": "Commands: !catan (this help) !ctsit !ctstand !ctstart !ctstats !ctreset", "カタン卓の近くで使ってください": "Please use this near a Catan table",
+  "先に席に座ってください": "Please sit down first", "カタンに参加する": "Join Catan",
+  // 人生ゲーム
+  "人生ゲーム": "Life", "幸運": "Good luck", "出費・ハプニング": "Trouble", "ストップ": "Stop", "給料日": "Payday", "クイズ": "Quiz", "かけっこ": "Race", "ものまね": "Mimic", "学力": "Brains", "体力": "Body", "魅力": "Charm",
+  "フリーター": "Part-timer", "副業の収入が 2 倍": "Side job income x2", "会社員": "Employee", "昇進が 2 倍早い": "Promoted twice as fast", "公務員": "Official", "リストラされない": "Never laid off", "料理人": "Chef",
+  "毎ターン 魅力 +2": "Charm +2 every turn", "警察官": "Police", "交通事故・故障が 0円": "Car trouble costs ¥0", "エンジニア": "Engineer", "副業の成功率 +20%": "Side job success +20%",
+  "給料は 300〜1,200万円": "Pay ranges ¥3M-12M", "プロスポーツ選手": "Pro athlete", "毎ターン 体力 +2": "Body +2 every turn", "弁護士": "Lawyer", "できごとの損が半分": "Event losses halved", "医者": "Doctor",
+  "病気・入院が 0円": "Hospital costs ¥0", "投資家": "Investor", "給料は株価につられて変わる": "Pay follows stock prices", "会社社長": "Company owner", "起業。費用 1,000万円": "Start-up. Costs ¥10M", "教師": "Teacher",
+  "子ども 1 人で給料 +60万円": "Pay +¥600K with 1 child", "政治家": "Politician", "給料日に全員から 30万円": "¥300K from all on payday", "科学者": "Scientist", "15% で大発明（給料 3 倍）": "15%: big invention (pay x3)", "看護師": "Nurse",
+  "入院が 0円・リストラなし": "No hospital cost or layoff", "ゲーム開発者": "Game dev", "20% で大ヒット（給料 2.5 倍）": "20%: big hit (pay x2.5)", "俳優": "Actor", "給料は 300〜1,400万円": "Pay ranges ¥3M-14M", "歌手": "Singer",
+  "15% でヒット曲（給料 3 倍）": "15%: hit song (pay x3)", "漫画家": "Artist", "20% で大ヒット（給料 3 倍）": "20%: big hit (pay x3)", "プロゲーマー": "Pro gamer", "給料は 200〜1,100万円（体力）": "Pay ¥2M-11M (by body)",
+  "お笑い芸人": "Comedian", "給料は 50〜1,300万円": "Pay ranges ¥500K-13M", "消防士": "Fireman", "火事・台風・盗難が 0円": "Fire, storm, theft cost ¥0", "大工": "Carpenter", "不動産が 1 割引き": "Houses 10% off", "漁師": "Fisher",
+  "給料は 100〜1,000万円（体力）": "Pay ¥1M-10M (by body)", "パイロット": "Pilot", "宇宙飛行士": "Astronaut", "毎ターン 学力 +2": "Brains +2 every turn", "美容師": "Stylist", "毎ターン 魅力 +3": "Charm +3 every turn",
+  "農家": "Farmer", "不況のとき給料 1.6 倍": "Pay x1.6 in bad times", "探偵": "Detective", "給料日に 20% でお宝を発見": "20% to find treasure on payday", "会社": "Office", "専門": "Expert", "人気": "Fame", "現場": "On site",
+  "独立": "Solo", "急ぐ": "Hurry", "屋台": "Food stall", "カフェ": "Cafe", "IT企業": "IT company", "大家族": "Big family", "子どもを 3 人以上育てる": "Raise 3 or more children", "大地主": "Landowner",
+  "家を 4 軒以上持つ": "Own 4 or more houses", "物知り": "Wise one", "学力を 80 以上にする": "Get Brains to 80 or more", "鉄人": "Iron body", "体力を 80 以上にする": "Get Body to 80 or more", "人気者": "Popular",
+  "魅力を 80 以上にする": "Get Charm to 80 or more", "高収入": "High earner", "給料を 1,200万円以上にする": "Get your pay to ¥12M or more", "お宝集め": "Treasure hunter", "お宝を 3 枚以上集める": "Collect 3 or more treasures",
+  "投資の達人": "Top investor", "株と通貨で 1,000万円もうける": "Gain ¥10M with stocks and crypto", "店の主人": "Shop owner", "お店を Lv3 に育てる": "Grow a shop to Lv3", "アパート": "Flat", "マンション": "Condo", "タワマン": "Tower condo",
+  "豪邸": "Mansion", "生命保険": "Life insurance", "火災保険": "Fire insurance", "自動車保険": "Car insurance", "事故・故障が 0円": "Accidents and car trouble cost ¥0", "ネット販売": "Online shop", "ブログ運営": "Blog",
+  "人気アプリ": "Hit app", "古い茶わん": "Old tea bowl", "限定スニーカー": "Rare sneakers", "サインボール": "Signed ball", "初版マンガ": "First-print manga", "高級腕時計": "Luxury watch", "名器のギター": "Classic guitar",
+  "有名な絵画": "Famous painting", "恐竜の化石": "Dinosaur fossil", "宝石のかんむり": "Jeweled crown", "伝説の刀": "Legendary sword", "堅実型": "Careful", "保険と貯金で手がたく進む": "plays it safe with insurance and savings",
+  "ギャンブル型": "Gambler", "一発逆転をねらう": "aims for one big win", "投資家型": "Investor", "株と不動産でふやす": "grows money with stocks and houses", "SNSバズ": "Viral", "投稿が大バズりした": "Your post went viral",
+  "ボーナス": "Bonus", "会社の業績が好調": "Your company did very well", "遺産相続": "Heritage", "親の遺産を相続した": "You inherited from your parents", "懸賞当選": "Lucky", "懸賞で現金が当たった": "You won cash in a prize draw",
+  "資格取得": "License", "難しい資格に合格した": "You passed a hard exam", "マラソン": "Marathon", "フルマラソンを完走した": "You finished a full marathon", "握手会": "Fan event",
+  "推しに会えて元気が出た": "Meeting your star gave you energy", "フリマ": "Fleas", "フリマアプリで完売した": "Everything you listed sold out", "昇進": "Raise", "働きぶりが認められた": "Your hard work was noticed",
+  "ポイ活": "Points", "ためたポイントを換金した": "You cashed in your saved points", "恩返し": "Old favor", "昔助けた友人が恩返し": "A friend you once helped paid you back", "株主優待": "Perks",
+  "配当と優待が届いた": "Dividends and gifts arrived", "本を出版": "Book", "書いた本がよく売れた": "Your book sold well", "市の表彰": "Award", "人助けで表彰された": "You were honored for helping someone", "断捨離": "Clean-up",
+  "不用品がいい値で売れた": "Your old things sold for a good price", "健康診断": "Check-up", "結果はすべて最高評価": "All results were excellent", "出会い": "Meeting", "運命の出会いがあった": "You met someone wonderful",
+  "旅行当選": "Trip", "海外旅行が当たった": "You won a trip abroad", "AI活用": "Using AI", "AI で仕事が早く終わる": "AI helps you finish work early", "特許": "Patent", "発明を特許に出した": "You filed a patent",
+  "大企業が買い取った": "A big company bought it", "小さな利用料が入った": "A small fee came in", "TV出演": "On TV", "番組に呼ばれた": "A TV show invited you", "一躍人気者になった": "You became famous overnight",
+  "少しだけ映った": "You were on screen for a moment", "市民大会": "Sports", "スポーツ大会に出た": "You joined a sports event", "優勝して賞金をもらった": "You won the prize money", "参加賞をもらった": "You got a small prize",
+  "骨董市": "Antiques", "掘り出し物を見つけた": "You found a hidden gem", "投資勉強": "Study up", "投資の本を読みこんだ": "You read a lot about investing", "大型連休": "Holiday",
+  "長い休みが取れた。何をする？": "You got a long holiday. What will you do?", "本を読む": "Read books", "学力 +12": "Brains +12", "体をきたえる": "Work out", "体力 +12": "Body +12", "旅に出る": "Travel",
+  "-50万円・魅力 +16": "-¥500K, Charm +16", "同窓会": "Reunion", "昔の友人に会った": "You met old friends", "楽しく話す": "Enjoy the talk", "魅力 +10": "Charm +10", "仕事をもらう": "Get some work",
+  "+250万円・体力 -4": "+¥2.5M, Body -4", "落とし物": "Lost bag", "現金の入ったかばんを拾った": "You found a bag full of cash", "交番に届ける": "Take it to the police", "お礼 +100万円・魅力 +10": "Reward +¥1M, Charm +10",
+  "もらってしまう": "Keep it", "+400万円・魅力 -15": "+¥4M, Charm -15", "親の援助": "Gift", "親がお祝いをくれるという": "Your parents want to give you a gift", "現金をもらう": "Take cash", "+350万円": "+¥3.5M",
+  "家宝をもらう": "Take an heirloom", "お宝カード 1 枚": "1 treasure card", "会社の紹介": "Job contact", "昇進（できなければ +200万円）": "Promotion (or +¥2M)", "スマホ紛失": "Lost phone",
+  "スマホをなくして買い直し": "You lost your phone and bought a new one", "推し活": "Fan life", "推し活でグッズを大人買い": "You bought a lot of fan goods", "税務調査": "Tax audit", "申告もれを指摘された": "You had not reported some income",
+  "交通事故": "Crash", "車で事故を起こした": "You had a car accident", "火事": "Fire", "家で火事が起きた": "A fire broke out at home", "入院": "Hospital", "急な病気で入院した": "You suddenly fell ill",
+  "暴飲暴食": "Overate", "飲み会が続いて太った": "You ate and drank too much", "投資詐欺": "Scam", "あやしいもうけ話が来た": "You got a shady money offer", "詐欺だと見ぬいた": "You saw through the scam",
+  "だまされて振りこんだ": "You were tricked and paid", "PC故障": "PC broke", "パソコンがこわれた": "Your computer broke down", "リストラ": "Layoffs", "会社が人を減らしている": "Your company is cutting jobs",
+  "なんとか残れた": "You kept your job", "退職金をもらって退職": "You left with severance pay", "台風": "Typhoon", "台風で屋根がこわれた": "A typhoon damaged your roof", "結婚式": "Weddings", "友人の結婚式が続いた": "Many friends got married",
+  "引っ越し": "Moving", "引っ越し代がかかった": "Moving house cost money", "歯の治療": "Dentist", "虫歯をまとめて治した": "You had all your teeth fixed", "サブスク": "Subs", "使わない契約がたまった": "Unused subscriptions piled up",
+  "衝動買い": "Impulse", "ネットで買いすぎた": "You bought too much online", "炎上": "Backlash", "投稿が炎上した": "Your post was heavily criticized", "愛犬入院": "Sick dog", "ペットが手術を受けた": "Your pet had surgery",
+  "車の故障": "Car fix", "車が動かなくなった": "Your car stopped working", "子どもの学費を払った": "You paid your child's school fees", "財布紛失": "Lost bag", "財布が見当たらない": "You cannot find your wallet",
+  "親切な人が届けてくれた": "A kind person returned it", "見つからなかった": "It never turned up", "物価高": "Prices up", "生活費が大きく上がった": "Living costs went up a lot", "親の介護": "Care",
+  "介護の費用がかかった": "Care for your parents cost money", "空き巣": "Burglary", "留守中に空き巣に入られた": "Your home was burgled while you were out", "寝不足": "No sleep", "夜ふかしで調子が悪い": "You stayed up late and feel bad",
+  "残業続き": "Overtime", "仕事が終わらない。どうする？": "Work never ends. What will you do?", "休む": "Take a rest", "-80万円・体力 +5": "-¥800K, Body +5", "無理をする": "Push yourself", "+150万円・体力 -12": "+¥1.5M, Body -12",
+  "貸し借り": "Lending", "友人にお金を貸してと言われた": "A friend asks you to lend money", "ことわる": "Say no", "魅力 -5": "Charm -5", "貸す": "Lend", "300万円。40% で 2 倍になる": "¥3M. 40% to get double back",
+  "倍にして返してくれた": "They paid you back double", "返ってこなかった": "You never got it back", "近所もめ": "Neighbor", "となりの家ともめた": "You had a fight with a neighbor", "あやまる": "Apologize",
+  "-60万円・魅力 +4": "-¥600K, Charm +4", "話し合う": "Talk it over", "学力が高いほど有利": "Higher Brains, better odds", "わかってもらえた": "They understood you", "もっともめた": "The fight got worse", "宝くじ": "Lottery",
+  "宝くじを 30万円分買った": "You bought ¥300K of lottery tickets", "AI起業": "AI firm", "AI の会社に 500万円投資": "You put ¥5M into an AI company", "サービスが大ヒット": "The service was a big hit",
+  "うまくいかなかった": "It did not work out", "株の急騰": "Stocks up", "株価が急に上がった": "Stock prices jumped", "通貨急騰": "Crypto up", "仮想通貨が急に上がった": "Crypto prices jumped", "暴落": "Crash",
+  "世界的な不況になった": "The world economy crashed", "好景気": "Boom", "景気がぐんと良くなった": "The economy is booming", "起業": "Launch", "会社を作るチャンス": "A chance to start a company", "出資": "Funding",
+  "若い会社に出資した": "You invested in a young company", "会社が大きく育った": "The company grew a lot", "会社がつぶれた": "The company went under", "上場株": "Listed", "新しい株の抽選に当たった": "You won a draw for new shares",
+  "地価上昇": "Land up", "土地の値段が上がった": "Land prices went up", "地価下落": "Land fall", "土地の値段が下がった": "Land prices went down", "絵の販売": "Art sale", "作った絵を売りに出した": "You put your painting up for sale",
+  "世界中で話題になった": "It became famous worldwide", "手数料だけかかった": "You only paid the fees", "競馬": "Racing", "300万円を賭けた": "You bet ¥3M", "万馬券が当たった": "A long shot came in", "はずれた": "You lost the bet",
+  "補助金": "Grant", "国の補助金が出た": "You got a government grant", "投資相談": "Advice", "友人の会社に出資をたのまれた": "A friend asks you to invest", "少し出す": "Invest a little",
+  "50% で +500 / -300万円": "50%: +¥5M / -¥3M", "会社が育った": "The company grew", "大きく出す": "Invest a lot", "38% で +4,000 / -1,500万円": "38%: +¥40M / -¥15M", "会社が大化けした": "The company became huge",
+  "引き抜き": "Scouted", "ほかの会社にさそわれた": "Another company wants you", "今の会社に残る": "Stay where you are", "契約金をもらう": "Take the signing bonus", "+500万円・体力 -10": "+¥5M, Body -10", "競売": "Auction",
+  "なぞの箱が 200万円で出ている": "A mystery box is on sale for ¥2M", "箱を買う": "Buy the box", "-200万円・お宝カード 1 枚": "-¥2M, 1 treasure card", "論文入賞": "Paper", "論文が賞を取った": "Your paper won a prize",
+  "サークル": "Club", "仲間が一気に増えた": "You made many friends at once", "バイト": "Work", "深夜のバイトをがんばった": "You worked hard on night shifts", "留学": "Abroad",
+  "短い留学に行った": "You studied abroad for a while", "単位不足": "Credits", "追試の勉強で徹夜した": "You studied all night for a retest", "教科書代": "Books", "教科書がとても高い": "Your textbooks are very expensive",
+  "海外展開": "Global", "店を海外に広げた": "You opened shops abroad", "世界で大人気になった": "You became a hit worldwide", "赤字で引きあげた": "You pulled out with a loss", "大型買収": "Buyout",
+  "ライバル会社を買った": "You bought a rival company", "業界の一位になった": "You are now number one", "借金だけが残った": "Only debts were left", "株式上場": "IPO", "会社の上場にいどんだ": "You tried to list your company",
+  "上場して大金持ちに": "You listed it and got rich", "審査に落ちた": "You failed the review", "新商品": "Product", "新商品がよく売れた": "Your new product sold well", "特許収入": "Patent",
+  "技術の使用料が入った": "Technology fees came in", "信用取引": "Margin", "借りた金で株を買った": "You bought stocks with borrowed money", "読みが当たった": "You guessed right", "大きく損をした": "You lost a lot",
+  "新規事業": "Venture", "新しい事業を始めた": "You started a new business", "市場を取った": "You won the market", "撤退した": "You pulled out", "経営判断": "Strategy", "会社の進む道を決める": "Decide where your company goes",
+  "堅実に進む": "Play it safe", "+1,000万円": "+¥10M", "攻める": "Go on the attack", "45% で +4,500 / -1,000万円": "45%: +¥45M / -¥10M", "大きく成長した": "The company grew a lot", "赤字になった": "The company made a loss",
+  "倒産危機": "Crisis", "取引先がつぶれた": "A business partner went under", "粉飾発覚": "Fraud", "社員の不正が見つかった": "An employee cooked the books", "訴訟": "Lawsuit", "裁判を起こされた": "Someone took you to court",
+  "裁判に勝った": "You won the case", "裁判に負けた": "You lost the case", "映画出演": "Film role", "海外映画の審査を受けた": "You tried out for a foreign film", "主役にえらばれた": "You got the lead role",
+  "通行人の役だった": "You played a passer-by", "海外公演": "Tour", "公演が満員になった": "Your shows were full", "CM契約": "Ad deal", "大きな広告に出た": "You starred in a big ad", "世界大会": "Worlds",
+  "世界大会に出た": "You played in the world finals", "金メダルを取った": "You won the gold medal", "予選で負けた": "You lost in the first round", "番組司会": "TV host", "人気番組の司会になった": "You host a popular show",
+  "為替差益": "Weak yen", "円安でもうけが出た": "The weak yen made you money", "海外移住": "Emigrate", "海外の会社にさそわれた": "A foreign company wants you", "+900万円": "+¥9M", "修業する": "Train yourself",
+  "全ステータス +10": "All stats +10", "舞台に立つ": "Go on stage", "魅力が高いほど有利": "Higher Charm, better odds", "大スターになった": "You became a big star", "小さな役だった": "It was a small role", "名品発見": "Rare find",
+  "海外の市で名品を買った": "You found a rare item abroad", "カジノ": "Casino", "カジノで 800万円の勝負": "You bet ¥8M at a casino", "大勝ちした": "You won big", "全部負けた": "You lost it all", "世界配信": "Stream",
+  "配信が世界で見られた": "The world watched your stream", "登録者が百万人に": "A million followers!", "少しだけ伸びた": "You grew just a little", "旅券紛失": "Passport", "パスポートをなくした": "You lost your passport",
+  "欠航": "No flight", "飛行機が飛ばなくなった": "Your flight was canceled", "文化の差": "Culture", "あいさつを間違えた": "You got the greeting wrong", "就職": "Job", "結婚": "Marriage", "マイホーム": "Home", "分岐": "Fork",
+  "転機": "Turning", "ゴール": "Goal", "景気が良くなりました（好景気）。株や土地が上がりやすくなります": "The economy is booming. Stocks and land tend to rise",
+  "景気が悪くなりました（不況）。株や土地が下がりやすくなります": "The economy is bad. Stocks and land tend to fall", "景気が落ち着きました": "The economy is calm again", "不況": "Bad times", "仮想通貨": "Crypto", "株": "Stocks", "買い": "bought",
+  "売り": "sold", "持てる家は 6 軒までです": "You can own up to 6 houses", "加入ずみです": "You already have it", "お店は 1 つまでです": "You can have only 1 shop", "お店がありません": "You have no shop",
+  "一番大きくなりました": "It is already the largest", "家族旅行": "Family trip", "全ステータス +5": "All stats +5", "婚活": "Find a partner", "成功率 ": "Success ", "子育て": "Raise a child", "子ども +1 人": "Children +1",
+  "結婚すると選べる": "After marriage", "結婚すると選べます": "Available after marriage", "子どもは 4 人までです": "You can have up to 4 children", "ひとり旅": "Solo trip", "魅力 +8・体力 +4": "Charm +8, Body +4",
+  "一等 5,000万円": "Top prize ¥50M", "ペット": "Pet", "いっしょに暮らし中": "Living with you", "毎ターン 魅力 +1": "Charm +1 every turn", "もう飼っています": "You already have a pet", "人助け": "Help others",
+  "魅力 +4・体力 +2": "Charm +4, Body +2", "暮らしの行動は 1 ターンに 1 回までです": "Only 1 life action per turn", "結婚しました  ": "Got married  ", "いい出会いはありませんでした": "You did not meet anyone special", "はずれ": "No luck",
+  "家族がふえました": "A new family member", "相手を選んでください": "Choose an opponent", "勝負は 1 ターンに 1 回までです": "Only 1 match per turn", "ゴールした人とは勝負できません": "You cannot challenge a player who has finished",
+  "相手は勝負を受けない設定です": "This player does not accept matches", "相手の所持金が足りません": "Your opponent does not have enough cash", "相手は勝負をしたばかりです": "This player just had a match",
+  "相手は勝てそうにないので受けません": "They refuse because they would probably lose", "勝ちました": "won", "負けました": "lost", "勝った +": "won +", "負けた -": "lost -", "フリーターに昇進はありません": "Part-timers cannot be promoted",
+  "もう Lv3 です": "You are already Lv3", "仕事の行動は 1 ターンに 1 回までです": "Only 1 job action per turn", "200万円いります": "You need ¥2M", "今の仕事です": "That is your job now",
+  "転職活動は 1 ターンに 1 回までです": "You can change jobs only once per turn", "起業には 1,000万円いります": "A start-up costs ¥10M", "起業は失敗しました（500万円の損）": "the start-up failed (-¥5M)",
+  "への転職はうまくいきませんでした": " - you did not get the job", "自己投資は 1 ターンに 1 回までです": "Only 1 self-improvement per turn", "100万円いります": "You need ¥1M", "勉強": "Study", "ジム通い": "Gym", "人脈作り": "Networking",
+  "副業は一番上まで育ちました": "Your side job is at the top level", "副業は 1 ターンに 1 回までです": "Only 1 side job action per turn", "うまくいきませんでした": "it did not work out", "成功  ": "Success  ", "の特技": "'s skill",
+  "で 0円になった": ": cost ¥0", "一等が当たった": "You won the top prize", "当たった": "You won", "結婚した  ": "Got married  ", "なので残れた": ": you kept your job", "もともと自由な身": "You were free anyway", "を退職": ": job lost",
+  "特別手当": "Special pay", "？": "?", "人生ゲーム卓の準備中です": "The Life table is getting ready", "人生ゲームへ移動": "moved to Life", "子ども": "Children", "お宝": "Treasure",
+  "通るたびに給料。ぴったり止まると 1.5 倍": "Get paid each time you pass. Land on it for x1.5", "結婚していると子どもが増える（ゴールで +1,000万円）": "If married, you get a child (+¥10M at the goal)",
+  "お宝カードを 1 枚もらう（ゴールで売れる）": "Get 1 treasure card (sells at the goal)", "ビジネスか大学かを選ぶ": "Choose business or college", "必ず止まる。仕事を決めなおす": "You must stop. Choose your job again",
+  "必ず止まる。結婚するかを選ぶ": "You must stop. Choose to marry or not", "必ず止まる。家を 1 割引きで買える": "You must stop. Buy a house for 10% off", "必ず止まる。3 つの道から選ぶ": "You must stop. Choose one of 3 roads",
+  "必ず止まる。人生の勝負どころ": "You must stop. The big moment of your life", "先に着くほどボーナスが大きい": "The earlier you arrive, the bigger the bonus", "（どうするかを自分で選べる）": " (you choose what to do)", "家賃 +": "Rent +",
+  "副業 +": "Side job +", "給料 ": "Pay ", "最初の道を選ぶ": "Choose your first road", "どちらでスタートする？": "Which way do you start?", "ビジネスコース": "Business", "すぐに就職して、早くからかせぐ": "Get a job now and earn early",
+  "最初の仕事": "First job", "好きな仕事に就ける": "Get the job you like", "大学コース": "College", "奨学金 1,000万円の借金・学力 +30": "¥10M student loan, Brains +30", "人生の目標": "Life goal", "合格": "Passed", "不合格": "Failed",
+  "今の仕事を続ける": "Keep your job", "就職活動": "Job hunting", "大学を卒業した。新卒は受かりやすい": "You graduated. Jobs are easier now", "仕事の転機": "Career change",
+  "これからの働き方を決める": "Decide how you will work from now on", "会社員になる": "Become an employee", "給料 400万円・必ず受かる": "Pay ¥4M, always hired", "会社員として働きはじめた": "You started as an employee",
+  "特別ボーナス +500万円": "Special bonus +¥5M", "特別ボーナス": "Special bonus", "長年の働きが認められた": "Your years of work were rewarded", "+500万円": "+¥5M", "今の仕事で昇進": "Get promoted", "結婚記念日": "Anniversary",
+  "ふたりで旅行に行った": "You took a trip together", "お祝い +300万円": "Gift +¥3M", "大切な人と出会った。結婚する？": "You met someone special. Will you marry?", "結婚する": "Get married",
+  "全員からご祝儀。給料日に +100万円": "Gifts from all. +¥1M every payday", "助手席にパートナーが乗った": "Your partner sits next to you", "しない": "No", "+200万円・ステータス全部 +6": "+¥2M, all stats +6", "自分の道": "Your own way",
+  "自由な時間を自分に使った": "You used your free time for yourself", "+200万円  ステータス +6": "+¥2M  all stats +6", "（足りない分は借金）": " (the rest is debt)", "借りても足りません": "Not enough even with a loan",
+  "総資産 ": "Total assets ", "買わない": "Do not buy", "引っ越しはまた今度": "Moving can wait", "今回は見送った": "Not this time", "今だけ 1 割引き。家を買う？": "10% off just now. Buy a house?", "安定した道を進む": "Take the steady road",
+  "大きな勝負の道を進む": "Take the road of big bets", "世界と舞台の道を進む": "Take the road to the world stage", "堅実ルート": "Steady road", "給料日が多くて安定（外側の道）": "Many paydays, stable (outer road)",
+  "起業・投資ルート": "Start-up / investor road", "数千万円の大勝ちか大損（真ん中）": "Win or lose tens of millions (middle)", "海外・芸能ルート": "World / show road", "魅力アップと大当たり（海ぞい）": "More Charm and big hits (seaside)",
+  "人生の分岐": "Fork in life", "進む道を選ぶ": "Choose your road", "人生の転機": "Turning point", "ここからどう生きる？": "How will you live from here?", "こつこつ貯金": "Save little by little", "+600万円": "+¥6M", "貯金": "Savings",
+  "地道にお金をためた": "You saved money steadily", "大勝負に出る": "Take a big gamble", "大成功": "Big success", "失敗": "Failed", "勝負に勝った": "You won the gamble", "勝負に負けた": "You lost the gamble", "+3,500万円": "+¥35M",
+  "-1,000万円": "-¥10M", "学び直し": "Study again", "ステータス全部 +10・昇進": "All stats +10 and a promotion", "新しいことを学んだ": "You learned something new", "ステータス +10": "All stats +10", "起業のチャンス": "Start-up chance",
+  "1,000万円で会社を作る？": "Start a company for ¥10M?", "会社を作る": "Start a company", "もう社長です": "You already own a company", "1,000万円いります": "You need ¥10M", "起業成功": "Start-up worked", "起業失敗": "Start-up failed",
+  "会社社長になった": "You now own a company", "会社はうまくいかなかった": "The company did not work out", "-500万円": "-¥5M", "ボーナス +": "Bonus +", "ぴったり止まって 1.5 倍": "Landed on it: x1.5",
+  "お宝カードを手に入れた": "You got a treasure card", "ゴールで売れる": "Sells at the goal", "おいっ子": "Nephew", "親せきの子と遊んだ": "You played with a young relative", "魅力+6": "Charm +6", "にぎやかな旅になった": "The trip got lively",
+  "ふたご誕生": "Twins born", "子ども誕生": "Baby born", "後ろの席に子どもが乗った": "A child sits in the back seat", "何も起きなかった": "Nothing happened", "制限時間になりました。最終精算をします": "Time is up. Final results are next",
+  "全員がゴールしました。最終精算をします": "Everyone reached the goal. Final results are next", "時間切れのため、自動で進めます（続くと Bot に交代します）": "Time is up: a move was made for you (if this goes on, a Bot takes over)", "仕事": "Job",
+  "大学": "College", "海外": "World", "（1〜6 人・1 人でも Bot と遊べる）": " (1-6 players, or alone with Bots)", "大学生": "Student", "リアル人生ゲーム": "The Real Life Game",
+  "全 60 マス + 3 つの分かれ道": "60 spaces + 3 ways to go", "ルーレットを回す・資産や仕事の操作": "Spin the wheel / money and job", "ルーレット": "Wheel", "できごと": "Event", "操作が終わったらターン終了": "End your turn when you are done",
+  "副業": "Side job", "お店": "Shop", "制限時間": "Time limit", "1 ターンの時間": "Time per turn", "合計が 2〜6 人になるように選んでください": "Choose 2-6 players in all", "ルーレットを回して 60 マス先へ": "Spin the wheel and travel 60 spaces",
+  "資産や仕事はいつでも変えられる": "Change your money and job at any time", "ゴールのあと、総資産が多い人の勝ち": "After the goal, the most assets win", "最終精算": "Final results", "所持金": "Cash", "不動産": "Houses",
+  "株・仮想通貨": "Stocks / crypto", "子どもの幸福": "Children's joy", "借金の返済": "Debt paid back", "総資産": "Total assets", "位 ": " ", "所持金 ": "Cash ", "独身": "Single", "  副業 +": "  Side job +", "保険 ": "Insured ",
+  "ルーレットが回っています": "The wheel is spinning", "車が進んでいます": "The car is moving", " の番です": "'s turn", "株・通貨": "Invest", "保険": "Insure", "借金": "Debt", "仮想通貨 ": "Crypto ", "株 ": "Stocks ",
+  "1口 ": "1 unit ", "持っていません": "None", "全部 売る": "Sell all", "そんなに持っていません": "You do not have that many", "景気: ": "Economy: ", "  相場は毎ターン動く": "  prices move every turn", "買う": "Buy", "売る": "Sell",
+  "一番高い家は自宅。2 軒目から家賃が入る": "Your best house is home. Others pay rent", "（加入中）": " (joined)", "一度入ると、ゴールまで続く": "Once you join, it lasts until the goal", "借金 ": "Debt ",
+  "ゴールで返す額 ": "To pay at the goal ", "今返せば、利息 20% は付かない": "Pay now to avoid the 20% interest", "500万円 返す": "Pay back ¥5M", "借金はありません": "You have no debt", "所持金がありません": "You have no cash",
+  "2,000万円 借りる": "Borrow ¥20M", "お金が足りないと自動で 2,000万円借りる": "If you run short, ¥20M is borrowed for you", "転職活動": "Change jobs", "  30 の仕事から選ぶ": "  choose from 30 jobs", "目安 ": "Needs ",
+  "だれでもなれる": "Open to anyone", "特技 ": "Skill ", "200万円・受かると Lv が上がる": "¥2M. Pass to raise your Lv", "数字は成功率。ステータスが高いほど上がる": "Numbers are odds. Better stats help",
+  "転職すると Lv1 から。落ちると体力 -3": "A new job starts at Lv1. If you fail, Body -3", "今の仕事を押すと、昇進試験を受けられる": "Click your job for a promotion exam", "自己投資": "Self-improvement",
+  "  1 ターンに 1 回・100万円": "  once per turn, ¥1M", "ジム": "Gym", "転職・起業・できごとの成功率が上がる": "Better odds for jobs, start-ups and events", "今 ": "Now ", "していない": "None", "次 ": "Next ",
+  "副業を大きくする": "Grow the side job", "副業を始める": "Start a side job", "お店を大きくする": "Grow the shop", "お店を売る": "Sell the shop", "好景気で 1.3 倍、不況で 0.7 倍になる": "x1.3 in a boom, x0.7 in bad times", "暮らし": "Life",
+  "  1 ターンに 1 つ": "  1 per turn", "人生の目標 ": "Life goal ", "  達成中": "  done", "  まだ": "  not yet", "勝負": "Match", "  相手を選ぶ": "  choose an opponent", " 勝率 ": " win ",
+  "ほかの人からの勝負: 受ける": "Matches from others: accept", "ほかの人からの勝負: 受けない": "Matches from others: refuse", "ルーレットを回す": "Spin the wheel", "進み方を変えるには 100万円いります": "It costs ¥1M to change your pace",
+  "終わる前に、もう一度操作できます": "You can still act before you end", "資産メニュー": "Money menu", "転職・昇進": "Jobs", "副業・お店": "Side job / shop", "暮らし・目標": "Life / goal", "制限時間 ": "Time limit ",
+  "景気 ": "Economy ", "  既婚": "  married", "  子": "  children ", "--- 人生ゲームの遊び方 ---": "--- How to play Life ---",
+  "番になったら「ルーレットを回す」（中央のルーレットを押しても回る）。出た数だけ車が進み、止まったマスのできごとが起きる": "On your turn, click \"Spin the wheel\" (or the wheel in the middle). The car moves that many spaces, and the space you land on makes something happen",
+  "赤いマスでは必ず止まって、仕事・結婚・家・進む道などを自分で選ぶ。緑のマスは通るだけで給料がもらえる": "You always stop on red spaces and choose your job, marriage, house or road. Green spaces pay you just for passing",
+  "自分の番の間は、株と仮想通貨・不動産・保険・借金の返済・転職・昇進試験・副業・お店・自己投資・暮らし・勝負をいつでもできる。進み方（ゆっくり / 急ぐ）も選べる。学力・体力・魅力が高いほど成功しやすい": "On your turn you can always trade stocks and crypto, buy houses and insurance, pay back debt, change jobs, take the promotion exam, run a side job or shop, improve yourself, do life actions and play matches. You can also choose your pace (slow / hurry). Higher Brains, Body and Charm give better odds",
+  "お金が足りなくなると自動で 2,000万円ずつ借りる（ゴールで 20% の利息。先に返せば利息なし）": "If you run out of money, ¥20M is borrowed for you (20% interest at the goal, none if you pay early)",
+  "最初に選ぶ「人生の目標」をかなえると、精算で +2,000万円。先着ボーナスは 1 着 3,000万円 / 2 着 2,000万円 / 3 着 1,000万円。全員がゴールするか時間が来たら、総資産が一番多い人の優勝": "Reach the life goal you chose at the start for +¥20M at the end. Arrival bonus: 1st ¥30M / 2nd ¥20M / 3rd ¥10M. When everyone finishes or time runs out, the most total assets win",
+  "マスをクリックすると説明が出ます": "Click a space to see what it does", "コマンド: !life（この説明） !lfsit !lfstand !lfstart !lfstats !lfreset": "Commands: !life (this help) !lfsit !lfstand !lfstart !lfstats !lfreset",
+  "人生ゲーム卓の近くで使ってください": "Please use this near a Life table", "人生ゲームに参加する": "Join Life", "テーブルでエラーが発生したため試合をリセットしました。": "An error happened at the table, so the game was reset.",
+  "カードラウンジへようこそ！ テーブルの席の目印か卓をクリックで着席。G キーでランキング。コマンドは !help で確認できます。": "Welcome to the Card Lounge! Click a seat marker or a table to sit. Press G for the ranking. Type !help for the commands.",
+  // そのほか
+  "日本語": "日本語", "言語 / Language": "Language / 言語", "English（英語）": "English", "表示する言葉を切り替えます。メニュー・名札・案内がすべて変わります。": "Changes the language of every menu, label and message.", "日本語にする": "日本語", "場 ": "Pile ", "合計人数": "Players", "言葉の切り替え: !en で英語、!ja で日本語（右のボタンとメニューの「言語」でも切り替わります）": "Language: !en for English, !ja for Japanese (the button on the right and the menu also switch it)", "勝利目標": "Goal", "通過ボーナス": "GO bonus", "ステータス": "all stats", "お祝い金": "Bonus", "ご祝儀": "Wedding gifts", "生命": "Life", "火災": "Fire", "自動車": "Car",
+  "打": " drop", "成": "+", "不成": "=",
+};
+var EN_FORMS = [
+  // カードゲーム・共通
+  ["コイン: {}   試合数: {}   勝利数: {}", "Coins: {}   Games: {}   Wins: {}"], ["{} が着席しました（{}番席）。", "{} sat down (seat {})."], ["設定変更: {} を {} にしました。", "Setting changed: {} is now {}."],
+  ["不明なゲームです。1〜{} で指定してください。", "Unknown game. Please choose 1-{}."], ["{} → {} に投票", "{} voted for {}"], ["ルール: {}\n", "Rules: {}\n"], ["現在 {} 票 / {} 人", "Votes: {} / {} players"],
+  ["オーナー: {}\n", "Owner: {}\n"], ["試合数 {}   勝利数 {}\n", "Games {}   Wins {}\n"], ["勝率 {}%", "Win rate {}%"], ["{} 勝 / {} 試合", "{} wins / {} games"],
+  ["座ると卓の上にゲームのボタンが出るので、遊びたいゲームをクリック。{}秒で締め切り。", "When you sit, game buttons appear on the table. Click the game you want to play. Voting closes in {} seconds."],
+  ["コイン {}   {} 試合 {} 勝（勝率 {}%）\n", "Coins {}   {} games {} wins (win rate {}%)\n"], ["\n{} ランク\n", "\n{} rank\n"], ["（次の {} まで {}）\n", " ({} more: {})\n"], ["{} が {}位で上がり！", "{} finished {#}!"],
+  ["{} は {} 人必要です。", "{} needs {} players."], ["{} 開始！（{}人）{}", "{} starts! ({} players){}"], ["CPU（{}）", "CPU ({})"], ["{}位 {}（{}）", "{#}: {} ({})"], ["結果 - {}:  {}", "Results - {}:  {}"],
+  ["{} ランク: {}  {} RP（{}{}）", "{} rank: {}  {} RP ({}{})"], ["{} が{}で {} に昇格しました！", "{} was promoted in {}: now {}!"], ["{}で {} に降格しました。", "{}: demoted to {}."],
+  ["+{} コイン（合計 {}）", "+{} coins (total {})"], ["全員パス。{} から再開。", "Everyone passed. {} leads again."], ["{}カードを {} 枚選んで「{}」をクリックしてください。", "{}Choose cards ({}) and click \"{}\"."],
+  ["{}カードを {} 枚選んでください。", "{}Please choose cards: {}."], ["7渡し！ {} が {} に {} 枚渡しました。", "7 pass! {} gave {} cards: {}."], ["{} から {} を受け取りました。", "You got a card from {}: {}."],
+  ["10捨て！ {} が {} 枚捨てました。", "10 discard! {} discarded cards: {}."], ["反則上がり！ {} は最下位になります。", "Foul finish! {} drops to last place."], ["{} 場が流れました。{} から再開。", "{} The pile is cleared. {} leads again."],
+  ["5飛ばし！ {} を飛ばします。", "5 skip! Skipping {}."], ["{} が 3{} を持っているので先攻です。", "{} has the 3{} and goes first."], ["弱すぎます。{}カードが必要です。", "Too weak. You need a {} card."],
+  ["縛り中です。{} のカードしか出せません。", "Suit lock: only {} cards."], ["縛り！ {} しか出せません。", "Suit lock! Only {} cards now."], ["7渡し: {} が渡すカードを選んでいます。", "7 pass: {} is choosing cards to give."], ["10捨て: {} が捨てるカードを選んでいます。", "10 discard: {} is choosing cards to discard."],
+  ["縛り: {}\n", "Suit lock: {}\n"], ["{}縛り {}", "{}Lock {}"], ["{} に渡すカードを {} 枚クリックで選び「渡す」", "Give cards to {}: click {} and press \"Give\""],
+  ["捨てるカードを {} 枚クリックで選び「捨てる」", "Click {} cards and press \"Discard\""], ["{} が {} を抜いた！", "{} drew {}!"], ["{} が {} から 1 枚引く……", "{} draws a card from {}..."],
+  ["ペア！ {} と {} を捨てた", "Pair! Discarded {} and {}"], ["{} ペア！ {} {}", "{} pair! {} {}"], ["{} を引きました{}", "You drew {}{}"], ["{} があなたの {} を引きました。", "{} drew your {}."],
+  ["{} が {} から引きました{}", "{} drew from {}{}"], ["{} が {} 位で上がり！", "{} finished {#}!"], ["{} と {}、どちらかがババを持っている……", "{} and {}: one of them has the Joker..."],
+  ["ババを持っていたのは {}！", "The Joker was with {}!"], ["捨てたペア: {} 組", "Discarded pairs: {}"], ["同じ数字のペアを捨てる: 全部で {} 組", "Discarding pairs: {} in all"],
+  ["ババに手がかかっている……！（{} が選んでいます）", "A hand is on the Joker...! ({} is choosing)"], ["捨てたペア: {} 組\n", "Discarded pairs: {}\n"], ["{} → {} から引く\n", "{} draws from {}\n"],
+  ["{} の {} 枚のうち {} 枚目を選択中\n", "{}: {} cards, choosing no. {}\n"], ["ペア {}組", "Pairs {}"], ["{} は {} 枚引くか、{} を重ねる。", "{} must draw {} or stack a {}."],
+  ["{} は {} 枚引いてスキップ。", "{} drew {} and is skipped."], ["出せません。色（{}）か数字・記号を合わせてください。", "You cannot play that. Match the color ({}) or the number / symbol."], ["{} は {} 枚引きました。", "{} drew {} cards."],
+  ["{} は出せるまで {} 枚引きました。", "{} drew {} cards to find a playable one."], ["{} は UNO 宣言忘れ！ {} 枚追加。", "{} forgot to call UNO! {} extra cards."], ["\n向き: {}   山札: {}\n", "\nDirection: {}   Pile: {}\n"],
+  ["重ね中: {} 枚\n", "Stacked: {} cards\n"], ["+{} が重なっています", "+{} stacked"], ["{} が場の {} 枚を引き取ります。", "{} takes the {} cards on the pile."],
+  ["1〜{} 枚選んで「出す」をクリックしてください。", "Choose 1-{} cards and click \"Play\"."], ["出せるのは最大 {} 枚です。", "You can play up to {} cards."], ["{}: 「{}」を {} 枚", "{}: \"{}\" x {}"],
+  ["   場: {} 枚\n", "   Pile: {} cards\n"], ["{} が「{}」を {} 枚  ダウト？ 残り{}秒\n", "{} played \"{}\" x {}  Doubt? {}s left\n"], ["「{}」を {} 枚", "\"{}\" x {}"], ["場 {}枚", "Pile {}"],
+  ["「{}」として出す", "Play as \"{}\""], ["1〜4 枚クリックで選び「出す」（「{}」として出す）", "Click 1-4 cards, then \"Play\" (as \"{}\")"], ["  {}位", "  {#}"], ["{}枚 {}", "{} cards: {}"], ["あと{}枚選ぶ", "Choose {} more"],
+  ["{}位 {} {}", "{#} {} {}"], ["{}票{}", "Votes {}{}"], ["あなたの手札（{}枚）\n", "Your hand ({} cards)\n"], ["> {}枚目: ", "> Card {}: "], ["  |  投票中  残り{}秒\n", "  |  Voting  {}s left\n"],
+  ["{}   {}票\n", "{}   votes: {}\n"], ["参加者: {}\n", "Players: {}\n"], ["{}  残り{}秒", "{}  {}s left"], ["投票中: {}（B で変更）  残り{}秒", "Your vote: {} (B to change)  {}s left"],
+  ["B キーで投票メニュー  残り{}秒", "Press B for the vote menu  {}s left"], ["{}残り{}秒", "{}{}s left"], ["あなたの番  残り{}秒  -  {}", "Your turn  {}s left  -  {}"], ["{} の番{}", "{}'s turn{}"], ["  残り{}秒", "  {}s left"],
+  ["{}（{}）を観戦中  -  {}", "Watching {} ({})  -  {}"], ["投票メニュー（{} に投票中）", "Vote menu (voted for {})"], ["投票を切替（次: {}）", "Change vote (next: {})"], ["投票する（{}）", "Vote ({})"],
+  ["あなたは {} 番席にいます。「席を立つ」で離席できます。", "You are in seat {}. Use \"Leave seat\" to stand up."], ["{}. {} - {}{}  着席 {}/{}", "{}. {} - {}{}  seated {}/{}"], ["（{}）", " ({})"],
+  ["[照準] 目の位置 {} / 向き {} / 体 {} / ブロック {} / 枠 {}", "[aim] eye {} / direction {} / body {} / block {} / frame {}"], ["[照準] 世界 {} / 届いたクリック: {}", "[aim] world {} / clicks received: {}"],
+  // オセロ・将棋・チェス
+  ["{} {}（{}枚返し）", "{} {} ({} flipped)"], ["黒 {} - 白 {}", "Black {} - White {}"], ["黒 {}   白 {}\n", "Black {}   White {}\n"], ["（{}を取る）", " (takes {})"], ["{}の駒: {}\n", "{} pieces: {}\n"],
+  ["  持ち駒: {}\n", "  In hand: {}\n"], ["（{}になる）", " (becomes {})"], ["  取った駒: {}{}\n", "  Captured: {}{}\n"], ["{}（{}）", "{} ({})"], ["あと {} 秒で CPU と始まります", "A CPU game starts in {} s"],
+  ["遊ぶゲームをクリック（選ぶ人: {}）", "Click a game to play (chosen by {})"], ["あなたの番（{}）  黄色の印のマスをクリックして石を置く", "Your turn ({})  Click a yellow marked square to place a disc"],
+  ["あなたの番（{}）  {}: 緑のマスか赤のマス（駒を取る）をクリック", "Your turn ({})  {}: click a green square, or a red one to capture"], ["あなたの番（{}）  {}", "Your turn ({})  {}"], ["[卓{}] {}", "[Table {}] {}"],
+  ["その席は {} が使っています", "{} is using that seat"], ["{} がCPUから {} を引き継ぎました", "{} takes over {} from the CPU"], ["{} が{}に着席しました", "{} sat down ({})"],
+  ["{} が退席（{}）したため投了扱い", "{} left ({}): counted as resigning"], ["{} が退席（{}）。CPUが {} を引き継ぎます", "{} left ({}). A CPU takes over {}"], ["{} が席を立ちました（{}）", "{} left the seat ({})"],
+  ["ゲームはホスト（{}）が選びます", "The host ({}) chooses the game"],
+  ["{} を選択。相手を待っています（{}秒後にCPU対戦。「今すぐ CPU と始める」ですぐ開始）", "{} chosen. Waiting for a player (CPU game in {} s; click \"Start with a CPU now\" to begin)"],
+  ["{} 開始  {}: {} / {}: {}", "{} starts  {}: {} / {}: {}"], ["{}（{}）の勝ち", "{} ({}) wins"], ["終局: {}  {}", "Game over: {}  {}"], ["コイン +{}（所持 {}）", "Coins +{} (you have {})"],
+  ["[卓{}] 次のゲームを盤の上のボタンで選べます", "[Table {}] Choose the next game with the buttons on the board"], ["（{} 秒でクイーンになります）", " (queen in {} s)"], ["{}  卓 {}\n", "{}  Table {}\n"],
+  ["{}（{}）{}\n", "{} ({}){}\n"], [" 残り {}秒", "  {} s left"], ["相手待ち: あと {}秒でCPU対戦", "Waiting: CPU game in {} s"], ["始まり方: {}\n", "Opening: {}\n"], ["CPU（{}）の戦法: {} / {}\n", "CPU ({}) plan: {} / {}\n"],
+  ["{} が時間切れ。CPUが代わりに指します（あと{}回で負け）", "{} ran out of time. A CPU moves instead ({} more and you lose)"],
+  ["3. 友だちと対戦は、もう 1 人が反対側の席に座ると始まる（{} 秒来なければ CPU と開始）", "3. A game with a friend starts when someone takes the other seat (if nobody comes in {} s, a CPU plays)"],
+  // モノポリー
+  ["  参加者 {} 人", " {} in"], ["（いま {} 人）", " ({} now)"], ["{} が Bot から {} のコマを引き継ぎました", "{} takes over the {} piece from a Bot"], ["{} が参加しました（{} 人）", "{} joined ({} players)"],
+  ["{} が退席（{}）。Bot が引き継ぎます", "{} left ({}). A Bot takes over"], ["{} が退席しました（{}）", "{} left ({})"], ["{} の性格: {}（{}）", "{} is {} ({})"], ["{} のサイコロ: {} と {}{}", "{} rolled {} and {}{}"],
+  ["{}  サイコロ {} + {}{}", "{}  Dice {} + {}{}"], ["{} は保釈金 {} を払って出所", "{} paid the {} bail and left jail"], ["{} のサイコロ: {} と {}", "{} rolled {} and {}"],
+  ["{} は 3 回失敗したので保釈金 {} を払って出所", "{} missed 3 times, so paid the {} bail and left jail"], ["{} は {}（{}）を買うお金がありません", "{} cannot afford {} ({})"], ["{} は {} を買えない", "{} cannot buy {}"],
+  ["{} は {} の {} に止まり、通行料 {} を払います", "{0} landed on {2} (owner: {1}) and pays {3} rent"], ["{} → {}  通行料 {}", "{} -> {}  rent {}"], ["{} は {} {} を払います", "{} pays {}: {}"],
+  ["{} {} が払えません。盤の「建物を売る」「抵当」で資金を作ってから「支払う」を押してください", "{} You cannot pay {}. Raise cash with \"Sell building\" or \"Mortgage\", then press \"Pay\""], ["まだ {} 足りません", "You still need {}"],
+  ["{} は {} {} を支払いました", "{} paid {}: {}"], ["{} は破産しました{}", "{} went bankrupt{}"], ["（資産は {} へ）", " (everything goes to {})"], ["{} の{}カード: {}", "{} drew a {} card: {}"],
+  ["{} が {} を {} で購入しました", "{} bought {} for {}"], ["{} が {} を購入", "{} bought {}"], ["{} が {} グループを独占しました（通行料 2 倍・建設できます）", "{} now owns all of {} (double rent, houses allowed)"],
+  ["{} が {} を独占", "{} owns all of {}"], ["{} は {} を見送りました", "{} did not buy {}"], ["{} は {} を見送り", "{} passed on {}"], ["{} が {} に{}を建てました（{}）", "{0} built {2} on {1} ({3})"],
+  ["家（{} 軒目）", "house no. {}"], ["{} が {} に{}", "{0}: {2} on {1}"], ["家 {} 軒目", "House no. {}"], ["{} が {} の建物を売りました", "{} sold a building on {}"], ["{} が {} の建物を売却", "{} sold a building on {}"],
+  ["{} が {} を抵当に入れました（+{}）", "{} mortgaged {} (+{})"], ["{} が {} を抵当に", "{} mortgaged {}"], ["{} が {} の抵当を解除しました（{}）", "{} paid back the mortgage on {} ({})"], ["{} が {} の抵当を解除", "{} paid back {}"],
+  ["渡す [{}] / もらう [{}]", "Give [{}] / Get [{}]"], ["{} を {} と交換", "{} for {}"], ["交渉成立: {} と {}（{}）", "Trade done: {} and {} ({})"], ["交渉成立: {} と {}", "Trade done: {} and {}"],
+  ["交渉は取り消されました（{}）", "The trade was cancelled ({})"], ["{} から交渉の提案です。盤の「承諾する」「断る」を押してください（{} 秒）", "{} offers you a trade. Press \"Accept\" or \"Refuse\" on the board ({} s)"],
+  ["（{} の色がそろうため）", " ({} would complete a color)"], ["時間切れのため自動で進めました（あと {} 回で Bot に交代）", "Time out: a move was made for you ({} more and a Bot takes over)"],
+  ["所持金が目標の {} に達しました", "Cash reached the goal of {}"], ["ゲーム終了: {}（{}）", "Game over: {} ({})"], ["{}位 {}（資産 {}）", "{#} {} (assets {})"], ["ゲーム開始\n{} 人", "Start game\n{} players"],
+  ["{}の所持金は {} なので、これ以上は増やせません", "{0} has only {1}, so you cannot add more"], ["ゾロ目に挑戦\n{} 回目", "Try doubles\n{} of 3"], ["釈放カードを使う\n{} 枚", "Use a card\n({} left)"],
+  ["あと {} 足りません", " {} more needed"], ["価格 {}  通行料 {}", "Price {}  Rent {}"], ["ホテル {}  建設費 {}", "Hotel {}  House cost {}"], ["持ち主: {}{}", "Owner: {}{}"], ["（家 {}）", " (houses: {})"],
+  ["ルール変更: {} {}", "Rule changed: {} {}"], ["残り {} 秒", "{} s left"], ["参加者 {} 人 / ホストが開始できます", "{} players / the host can start"], ["  家 {} 軒", "  Houses {}"],
+  ["通行料 {}（独占すると {}）", "Rent {} (full set: {})"], ["参加者 {} 人\n", "{} players\n"], ["  残り {} 秒", "  {} s left"], ["制限時間 残り {}\n", "Time left {}\n"], ["  土地{}{}{}\n", "   Lots{}{}{}\n"],
+  ["持ち主: {}{}\n", "Owner: {}{}\n"], ["通行料 {}\n", "Rent {}\n"], ["通行料 {}（独占 {}）\n", "Rent {} (full set {})\n"], ["\n交渉: {} → {}\n", "\nTrade: {} -> {}\n"], ["渡す: {}\n", "Gives: {}\n"],
+  ["もらう: {}\n", "Gets: {}\n"], ["盤の「承諾する」「断る」を押す  残り {} 秒\n", "Press \"Accept\" or \"Refuse\" on the board  {} s left\n"], ["--- {} ヘルプ ---", "--- {} help ---"],
+  ["{} 戦績: 勝ち {} / 試合 {}  コイン {}", "{} record: wins {} / games {}  Coins {}"],
+  // カタン
+  ["最長交易路（+2 点）: {}  街道 {} 本", "Longest Road (+2 points): {}  {} roads"], ["最大騎士力（+2 点）: {}  騎士 {} 枚", "Largest Army (+2 points): {}  {} knights"], ["{} が{}を建てました", "{0} built: {1}"],
+  ["銀行の{}が足りません", "The bank is short of {}"], ["サイコロ {}  {}", "Dice {}  {}"], ["銀行に{}が足りません", "The bank is short of {}"], ["{}は {} 枚ごとに 1 枚と交換できます", "{}: {} for 1"],
+  ["この枚数なら {} 枚もらえます（今は {} 枚）", "For this many you can get {} (now {})"], ["[CATAN TRADE] {} -> Bank: {} -> {}（銀行・港と交換: {} → {}）", "[CATAN TRADE] {0} -> Bank: {1} -> {2}"],
+  ["[CATAN TRADE] {}: Give {} -> Want {}（渡す: {} → 欲しい: {}）", "[CATAN TRADE] {0}: Give {1} -> Want {2}"], ["ACCEPT: {}（{} の {} と {} の {} を交換）", "ACCEPT: {0} ({1}'s {2} for {3}'s {4})"],
+  ["[CATAN TRADE] {}: {} の {} と {} の {} なら交換します", "[CATAN TRADE] {0}: I would trade {1}'s {2} for {3}'s {4}"], ["{} が Bot から {} を引き継ぎました", "{} takes over {} from a Bot"],
+  ["{} が席を立ちました（{}）。Bot が引き継ぎます（性格: {}）", "{} left ({}). A Bot takes over (style: {})"],
+  ["目標 {} 点 / 1 ターン {} 秒 / 優勝 {} コイン（参加費なし）", "Goal {} points / {} s per turn / winner gets {} coins (free to enter)"], ["{} {} 枚", "{}: {}"], ["{} が {} 枚捨てました", "{} discarded {} cards"],
+  ["{} が盗賊を{} のタイルへ動かしました", "{0} moved the robber to {1}"], ["{} が {} から資源を 1 枚うばいました", "{} stole 1 resource from {}"], ["{} が発展カードを買いました（残り {} 枚）", "{} bought a development card ({} left)"],
+  ["引いたカード: {}（{}）", "You drew: {} ({})"], ["{} が発展カード「{}」を使いました", "{} played the \"{}\" card"], ["{} が全員の{}を独占しました（{} 枚）", "{0} took all the {1} from everyone ({2} cards)"],
+  ["優勝: {}  {} 点", "Winner: {}  {} points"], ["{}位 {} {}点", "{#} {} {} pts"], ["優勝コイン +{}（所持 {}）", "Winner coins +{} (you have {})"], ["（いま {} 人・もうすぐ始まります）", " ({} now, starting soon)"],
+  ["  参加 {} 人 + Bot {} 人  ", "  {} players + {} Bots  "], ["  {} 点", "  {} points"], ["無料の街道を置く（あと {} 本）", "Place a free road ({} left)"], ["{}はもう全部使いました（{} 個まで）", "{}: all used (max {})"],
+  ["合計 {} 人", "{} in all"], ["優勝すると {} コイン", "Winner gets {} coins"], ["カードを {} 枚捨てる", "Discard {} cards"], ["あと {} 枚えらぶ", "Choose {} more"], ["あと {} 枚えらんでください", "Please choose {} more"],
+  ["資源 {} 枚 / {} 点", "{} resources / {} pts"], ["発見: 資源を {} 枚もらう", "Discovery: get {} resources"], ["目標勝利点 {} 点", "{} points to win"], ["制限時間 {} 秒", "{} s per turn"], ["Bot {} 人", "{} Bots"],
+  ["{}  目標 {} 点\n", "{}  Goal {} points\n"], ["参加 {} 人\n", "{} players\n"], ["盤か席をクリックで参加\n優勝 {} コイン / 参加費なし", "Click the board or a seat to join\nWinner gets {} coins / free to enter"],
+  ["資源 {}  発展 {}  騎士 {}  道 {}\n", "Cards {}  Dev {}  Knights {}  Roads {}\n"], ["{}\n{}  発展{}\n", "{}\n{}  Dev {}\n"], ["カタン 戦績: 優勝 {} / 試合 {}  コイン {}", "Catan record: wins {} / games {}  Coins {}"],
+  // 人生ゲーム
+  ["{} は約束手形で {}を借りました（借金 {}）", "{} borrowed {} with a promissory note (debt {})"], ["{} が昇進: {} Lv{}（給料 {}）", "{} was promoted: {} Lv{} (pay {})"],
+  ["{} が{}になりました（給料 {}）", "{0} is now: {1} (pay {2})"], ["{} が{}を {} 口{}ました（{}）", "{0}: {3} {1} x{2} ({4})"], ["{} が{}を買いました（{}）", "{0} bought: {1} ({2})"], ["{} が{}を売りました（{}）", "{0} sold: {1} ({2})"],
+  ["{} が{}に入りました", "{} joined: {}"], ["{} が借金を {}返しました（残り {}）", "{} paid back {} of debt ({} left)"], ["借金が {}をこえるので借りられません", "You cannot borrow: the debt would go over {}"],
+  ["{} が {}借りました（借金 {}）", "{} borrowed {} (debt {})"], ["{} が{}を開きました", "{} opened: {}"], ["{} の{}が Lv{} になりました", "{0}: {1} is now Lv{2}"], ["子どもが {} 人になりました", "You now have {} children"],
+  ["{}当たりました", "You won {}"], ["魅力 {}", "Charm {}"], ["{} が {} に{}をいどみ、{}（{}）", "{0} challenged {1} to {2}: {3} ({4})"], ["{}に勝った +{}", "Won the {}: +{}"], ["{}に負けた -{}", "Lost the {}: -{}"],
+  ["{} は昇進試験に落ちました", "{} failed the promotion exam"], ["{} の{}", "{0}: {1}"], ["{} が{}（{} {}）", "{0}: {1} ({2} {3})"], ["{} の副業「{}」は{}", "{0}'s side job \"{1}\": {2}"],
+  ["成功（毎ターン +{}）", "success (+{} every turn)"], ["ご祝儀 {}  お祝い金 {}", "Wedding gifts {}  Bonus {}"], ["お宝カード「{}」（ゴールで {}）", "Treasure card \"{}\" ({} at the goal)"], ["Lv{} に昇進", "Promoted to Lv{}"],
+  ["お宝「{}」", "Treasure \"{}\""], ["株 {}万円", "Stocks {$}"], ["仮想通貨 {}万円", "Crypto {$}"], ["土地の値段 {}", "Land price {}"], ["（成功すると {}。{}が高いほど有利）", " (if it works: {0}. Higher {1}, better odds)"],
+  ["（{}で 0円）", " ({0}: ¥0)"], ["制限時間 {} / 1 ターン {} 秒 / 優勝 {} コイン（参加費なし）", "Time limit {} / {} s per turn / winner gets {} coins (free to enter)"], ["{} は「{}」で進みます（{}）", "{0}'s style: {1} - {2}"],
+  ["{} のルーレット: {}", "{} spun {}"], ["{} の仕事が大当たり（給料 {} 倍）", "{} had a great year at work (pay x{})"], ["{} が仕事中にお宝を見つけました", "{} found treasure at work"], ["{} の給料日 {}", "{}: payday {}"],
+  ["{} が大学に入りました（奨学金の借金 1,000万円・学力 {}）", "{0} entered college (¥10M student loan, Brains {1})"], ["かなえると、精算で +{}", "Reach it for +{} at the end"], ["{} が人生の目標を決めました", "{} chose a life goal"],
+  ["給料 {}  成功率 {}", "Pay {}  Success {}"], ["{}になった", "New job: {}"], ["{}として働きはじめた", "New job: {}"], ["給料 {}", "Pay {}"], ["{} Lv{} になる", "Become {} Lv{}"], ["{}を手に入れた", "You got: {}"],
+  ["成功率 {}  +3,500万円 / -1,000万円", "Success {}  +¥35M / -¥10M"], ["成功率 {}  成功で社長 / 失敗 -500万円", "Success {}  win: owner / lose: -¥5M"],
+  ["{} が借金を利息つきで返しました（{}）", "{} paid back the debt with interest ({})"], ["{} 番目にゴールした", "{0} reached the goal {#1}"], ["  借金の返済 -{}", "  Debt paid -{}"],
+  ["子ども {} 人  ゴールで +{}", "Children {}  +{} at the goal"], ["優勝: {}  総資産 {}", "Winner: {}  Total assets {}"], ["{}位 {}  {}", "{#} {}  {}"], ["{}位 ", "{#} "], ["  総資産 {}", "  Total {}"],
+  ["{} マス進む", "Move {}"], ["  子ども {}  お宝 {}", "  Children {}  Treasure {}"], ["  借金 {}", "  Debt {}"], ["{} 番目にゴールしました", "{} reached the goal {#}"], ["{}口 = {}", "{} units = {}"],
+  ["最大{}口", "Max {}"], ["{}口 買う", "Buy {}"], ["{}口 売る", "Sell {}"], ["家賃 +{}万円  ", "Rent +{$}  "], ["{} 軒", "You own {}"], ["{} 返す", "Pay back {}"],
+  ["昇進試験を受ける（{}）", "Take the promotion exam ({})"], ["応募する（成功率 {}）", "Apply (success {})"], ["{} +{}万円", "{} +{$}"], ["費用 {}  成功率 {}", "Cost {}  Success {}"], ["毎ターン {}〜{}万円", "{$}-{$} every turn"],
+  ["{}で Lv{}", "{}: Lv{}"], ["{}になる", "You get {}"], [" {}万", "  {$}"], ["達成していると、精算で +{}", "If done, +{} at the end"], ["{}（{}）{}", "{} ({}){}"], ["{}万円", "{$}"], ["1 ターン {} 秒", "{} s per turn"],
+  ["盤をクリックで参加\n優勝 {} コイン / 参加費なし", "Click the board to join\nWinner gets {} coins / free to enter"], ["残り時間 {}:{}\n", "Time left {}:{}\n"], ["{}着ゴール", "Finished {#}"],
+  ["人生ゲーム 戦績: 優勝 {} / 試合 {}  最高総資産 {}  コイン {}", "Life record: wins {} / games {}  Best assets {}  Coins {}"],
+  // そのほか
+  ["{} 位で上がり！", "You finished {#}!"], ["ルール変更: 合計人数（足りない分は Bot） {}", "Rule changed: players in all {}"], ["合計人数 {} 人", "Players {}"], ["ゴールで +{}", "+{} at the goal"], ["{}番席 空き", "Seat {}: free"], ["{} の{}への転職はうまくいきませんでした", "{} did not get the job: {}"], ["{}で 0円になった", "{}: cost ¥0"],
+];
+var JA_RE = /[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]/;
+var JA_LET = /[\u3041-\u30fa\u3400-\u9fff]/; // かな・漢字
+var LANG = {}, LANG_OUT = [], BASE_EN = false, EVER_EN = false, SYNC = []; // LANG: pid → true（英語の人だけ）, LANG_OUT: みんなと違う言葉の人
+var TAGS = {}; // メッシュ id → { nameTagInfo, interactionPrompt, p: { pid → その人だけの物 } }（日本語が入っている物だけ）
+var TR_CACHE = {}, TR_N = 0, TR_IDX = null, TR_JOB = null, TR_FORMS = [], TR_PICK = {}, TR_MEMO = {}, TR_NAMES = [];
+var TR_MARK = {"（": " (", "）": ")", "「": "\"", "」": "\"", "、": ", ", "。": ". ", "・": ", ", "〜": "-", "！": "!", "？": "?", "：": ": ", "＋": "+", "－": "-", "＞": ">", "　": " "};
+var TR_UNIT = {枚: " cards", 人: " players", 点: " points", 票: " votes", 組: " pairs", 回: " times", 本: " roads", 手: " moves", 口: " units", 軒: " houses", マス: " spaces", 秒: "s", 分: " min", 個: ""};
+var TR_SHOGI = {玉: "K", 王: "K", 飛: "R", 角: "B", 金: "G", 銀: "S", 桂: "N", 香: "L", 歩: "P", 龍: "+R", 馬: "+B", 成銀: "+S", 成桂: "+N", 成香: "+L", 全: "+S", 圭: "+N", 杏: "+L", と: "+P"};
+function isEn(pid) { return !!LANG[pid]; }
+function enNth(n) { return n + (n % 100 > 10 && n % 100 < 14 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th"); }
+function enYen(n) { return "¥" + (n < 100 ? n * 10 + "K" : String(Math.round(n) / 100).replace(/^\d+/, (d) => d.replace(/\B(?=(\d{3})+$)/g, ",")) + "M"); } // n: 万円
+function enNum(s) { return Number(String(s || "0").replace(/,/g, "")); }
+// 名前に日本語が入っている人は、名前だけ訳さないで残す
+function hideNames(s) { TR_NAMES.forEach((n, i) => { if (s.indexOf(n) >= 0) s = s.split(n).join(String.fromCharCode(0xe000 + i)); }); return s; }
+function showNames(s) { return TR_NAMES.length ? s.replace(/[\ue000-\uf8ff]/g, (c) => TR_NAMES[c.charCodeAt(0) - 0xe000] || "") : s; }
+// 辞書を引ける形にする。量が多いので、起動してから少しずつ進める（n: 進める数）
+function trReady(n) {
+  var J = TR_JOB || (TR_JOB = {step: 0, i: 0, idx: {}, forms: [], list: Object.keys(EN_WORDS)});
+  var add = (k, v) => { if (!k.trim() || TR_SHOGI[k]) return; var a = J.idx[k[0]] = J.idx[k[0]] || []; if (!a.some((q) => q[0] === k)) a.push([k, v]); };
+  var word = (k, v) => { if (JA_RE.test(k) && EN_WORDS[k] === undefined) EN_WORDS[k] = v; };
+  var lines = (k, v, fn) => { var a = k.trim().split("\n"), b = v.trim().split("\n"); if (a.length > 1 && a.length === b.length) a.forEach((x, i) => fn(x, b[i])); }; // 1 行ずつでも引けるように
+  var work = [(k) => { var v = EN_WORDS[k]; word(k.trim(), v.trim()); lines(k, v, word); if (/^(大富豪|UNO|ババ抜き): /.test(k)) word(k.split(": ")[1], v.split(": ")[1]); }, (k) => add(k, EN_WORDS[k]), (f) => {
+    var n = 0, e = f[1].replace(/\{([$#]?)\}/g, (_, m) => `{${m}${n++}}`);
+    J.forms.push([f[0].trim(), e.trim()]);
+    var p = f[0].split("{}"), q = e.split(/\{[$#]?\d\}/), o = (e.match(/\d(?=\})/g) || []).join("");
+    if (q.length === p.length && o === "0123456789".slice(0, o.length)) p.forEach((x, i) => { if (JA_LET.test(x) && x.trim().length > 1) add(x, q[i]); }); // ほかの文とつながっているとき用
+    if (n) { var at = 0; lines(f[0], e, (x, y) => { var from = at; at += x.split("{}").length - 1; if (at === from) word(x, y); else if (JA_RE.test(x)) J.forms.push([x, y.replace(/(\{[$#]?)(\d)\}/g, (_, a, d) => a + (d - from) + "}")]); }); }
+    if (/\S\n\S/.test(f[0])) J.forms.push([f[0].trim().replace(/\n/g, " "), e.trim().replace(/\n/g, " ")]);
+  }, (k) => J.idx[k].sort((a, b) => b[0].length - a[0].length)];
+  while (n-- > 0) {
+    if (J.i < J.list.length) { work[J.step](J.list[J.i++]); continue; }
+    J.i = 0; J.step++;
+    if (J.step === 4) break;
+    J.list = J.step === 1 ? Object.keys(EN_WORDS) : J.step === 2 ? EN_FORMS : Object.keys(J.idx);
+  }
+  if (J.step < 4) return;
+  TR_FORMS = J.forms.map((f) => {
+    var p = f[0].split("{}");
+    return {p, e: f[1], w: p.join("").replace(/[\x00-\x7f]/g, "").length};
+  }).sort((a, b) => b.w - a.w);
+  TR_IDX = J.idx; TR_JOB = null;
+}
+// 文 s が形 f に合えば、{} に入っている文の配列
+function trMatch(f, s) {
+  var p = f.p, out = [], at = p[0].length, n = p.length - 1, end = s.length - p[n].length;
+  if (at > end || s.slice(0, at) !== p[0] || s.slice(end) !== p[n]) return null;
+  for (var i = 1; i < n; i++) { var j = p[i] ? s.indexOf(p[i], at) : at; if (j < 0 || j + p[i].length > end) return null; out.push(s.slice(at, j)); at = j + p[i].length; }
+  out.push(s.slice(at, end));
+  return out;
+}
+function trFill(f, args, raw) {
+  return f.e.replace(/\{([$#]?)(\d)\}/g, (_, m, i) => m === "$" ? enYen(enNum(raw[i])) : m === "#" ? enNth(enNum(raw[i])) : args[i]);
+}
+function trMarks(s) { return s.replace(/[\u3000-\u30ff\uff00-\uffef]/g, (c) => TR_MARK[c] === undefined ? c : TR_MARK[c]).replace(/^ (?=\()/, ""); } // 記号だけの文
+// 文の最初と最後の文字が合う形だけを返す（全部の形を毎回調べると重い）
+function trForms(s) {
+  var a = s[0], b = s[s.length - 1];
+  return TR_PICK[a + b] || (TR_PICK[a + b] = TR_FORMS.filter((f) => { var q = f.p[f.p.length - 1]; return (!f.p[0] || f.p[0][0] === a) && (!q || q[q.length - 1] === b); }));
+}
+// 全部が分かる言葉のときだけ訳す（分からなければ null）。同じ切れはしは 1 回しか調べない
+function trKnown(s, d) {
+  var m = TR_MEMO[s];
+  if (m && (m[0] !== null || m[1] <= d)) return m[0];
+  m = trLook(s, d);
+  TR_MEMO[s] = [m, d];
+  return m;
+}
+function trLook(s, d) {
+  if (!JA_LET.test(s)) return JA_RE.test(s) ? trMarks(s) : s;
+  var w = EN_WORDS[s], m, q, i;
+  if (TR_SHOGI[s]) return TR_SHOGI[s];
+  if ((i = "ワイルド".indexOf(s)) >= 0 && s.length === 1) return "Wild"[i]; // ワイルドは 1 文字ずつ色を変えて出す
+  if (w !== undefined) return w;
+  m = /^(\s*)([\s\S]*?)(\s*)$/.exec(s);
+  if (m[1] || m[3]) { w = trKnown(m[2], d); return w === null ? null : m[1] + w + m[3]; }
+  if ((m = /^([+-]?)(?:([\d,]+)億)?(?:([\d,]+)万)?円?$/.exec(s))) return m[1] + enYen(enNum(m[2]) * 10000 + enNum(m[3]));
+  if ((m = /^(\d+)位$/.exec(s))) return enNth(Number(m[1]));
+  if ((m = /^([\d,]+) ?(\D+)$/.exec(s)) && TR_UNIT[m[2]] !== undefined) return m[1] + TR_UNIT[m[2]];
+  if ((m = /^(木|石|鉄|金|ダイヤ)([ⅠⅡⅢ])$/.exec(s))) return (EN_WORDS[m[1]] || "Gold") + " " + m[2];
+  if ((m = /^(成.|.)(×?\d*)$/.exec(s)) && TR_SHOGI[m[1]]) return TR_SHOGI[m[1]] + m[2];
+  if ((m = /^([▲△])(\d)([一二三四五六七八九])(成.|.)(打|成|不成)?$/.exec(s)) && TR_SHOGI[m[4]]) return m[1] + TR_SHOGI[m[4]] + (m[5] === "打" ? "*" : "-") + m[2] + "abcdefghi"["一二三四五六七八九".indexOf(m[3])] + (m[5] === "成" ? "+" : m[5] === "不成" ? "=" : "");
+  if ((m = /^(先手の|後手の|白の|黒の)(.+)$/.exec(s)) && (w = trKnown(m[2], d)) !== null) return EN_WORDS[m[1]] + w;
+  if ((m = /^([^「]+)「(.+)」$/.exec(s)) && (q = trKnown(m[1], d)) !== null && (w = trKnown(m[2], d)) !== null) return q + " \"" + w + "\"";
+  if ((m = /^([^「]+)「([^」]+)」(.+)$/.exec(s)) && (q = trKnown(m[1], d)) !== null && (w = trKnown(m[2], d)) !== null && (i = trKnown(m[3], d)) !== null) return q + " \"" + w + "\"" + (/^[:(]/.test(i) ? "" : " ") + i; // 名前「見出し」説明
+  if ((m = /^(赤|青|黄|緑) ?(.+)$/.exec(s)) && (w = trKnown(m[2], d)) !== null) return EN_WORDS[m[1]] + " " + w;
+  if ((m = /^([^\d+-]+)([+-]?[\d,]+)$/.exec(s)) && EN_WORDS[m[1]] !== undefined) return EN_WORDS[m[1]].trim() + " " + m[2]; // 体力+5
+  if ((m = /^([^（]+)（([^）]+)）$/.exec(s)) && (q = trKnown(m[1], d + 1)) !== null && (w = trKnown(m[2], d + 1)) !== null) return q + (EN_WORDS["（" + m[2] + "）"] || " (" + w + ")");
+  if (d > 4) return null;
+  if ((m = /^\[([^\]]+)\]$/.exec(s))) return (q = trKnown(m[1], d + 1)) === null ? null : "[" + q + "]";
+  if ((m = /^\[([^\]]+)\] ([\s\S]*)$/.exec(s)) && (q = trKnown(m[1], d + 1)) !== null && (w = trKnown(m[2], d)) !== null) return "[" + q + "] " + w; // [卓の名前] 文
+  for (var f of trForms(s)) {
+    var a = trMatch(f, s);
+    if (!a) continue;
+    q = a.map((x) => trKnown(x, d + 1));
+    if (q.every((x) => x !== null)) return trFill(f, q, a);
+  }
+  // いくつかの文が並んでいるとき
+  for (q of ["\n", "  ", " → ", ": ", " / ", ", ", "・", "、", " "]) {
+    if (s.indexOf(q) < 0) continue;
+    w = s.split(q).map((x) => trKnown(x, d + 1));
+    if (w.every((x) => x !== null)) return w.join(q === "・" || q === "、" ? ", " : q);
+  }
+  return null;
+}
+// 分かる言葉を長い順にさがして、つなげる
+function trWords(s) {
+  var out = "", word = false, put = (t, w) => { if (word === "q" && /^[A-Za-z0-9¥+]/.test(t)) out += " "; else if ((w || word) && /[A-Za-z0-9)]$/.test(out) && /^[A-Za-z0-9("¥]/.test(t)) out += " "; out += t; word = w; };
+  for (var i = 0; i < s.length;) {
+    var c = s[i], m = null, r;
+    if (!/\d/.test(s[i - 1] || "") && /[\d+-]/.test(c)) {
+      r = s.slice(i, i + 24);
+      if ((m = /^[+-]?(?:[\d,]+億)?(?:[\d,]+万)?円/.exec(r)) && /\d/.test(m[0]) || (m = /^\d+位/.exec(r)) || ((m = /^\d+(枚|人|点|票|組|回|本|口|軒|マス|秒|分|個)/.exec(r)))) { put(trKnown(m[0], 9), true); i += m[0].length; continue; }
+    }
+    if ((c === "▲" || c === "△") && (m = /^[▲△]\d[一二三四五六七八九](成[銀桂香]|.)(打|成|不成)?/.exec(s.slice(i, i + 8))) && (r = trKnown(m[0], 9)) !== null) { put(r, true); i += m[0].length; continue; }
+    if ((r = s.indexOf(c === "（" ? "）" : c === "「" ? "」" : "\u0000", i)) > 0) { // かっこの中は、ひとまとまりで訳す
+      m = s.slice(i, r + 1); i = r + 1;
+      r = trKnown(m, 1);
+      if (r === null) { r = trKnown(m.slice(1, -1), 1); r = TR_MARK[c] + (r === null ? trWords(m.slice(1, -1)) : r).trim() + TR_MARK[m[m.length - 1]]; }
+      out += (/[A-Za-z0-9…+]$/.test(out) && /^["(]/.test(r) ? " " : "") + r; word = "q";
+      continue;
+    }
+    if ((m = (TR_IDX[c] || []).filter((q) => s.slice(i, i + q[0].length) === q[0])[0])) { put(m[1], true); i += m[0].length; continue; }
+    if (TR_MARK[c] !== undefined) { out += TR_MARK[c]; word = false; } else put(c, false);
+    i++;
+  }
+  return out;
+}
+function tr(s) {
+  if (typeof s !== "string" || !JA_RE.test(s)) return s;
+  var c = TR_CACHE[s];
+  if (c !== undefined) return c;
+  if (!TR_IDX) trReady(1e9);
+  if (++TR_N > 3000) { TR_CACHE = {}; TR_N = 1; }
+  TR_MEMO = {};
+  var h = hideNames(s), t = trKnown(h, 0);
+  if (t === null) {
+    for (var f of trForms(h)) { // 中の文に分からない言葉があっても、文の形を優先する
+      var a = f.w > 5 && trMatch(f, h);
+      if (a) { t = trFill(f, a.map((x) => { var q = trKnown(x, 1); return q === null ? trWords(x) : q; }), a); break; }
+    }
+    if (t === null) t = h.split("\n").map((x) => { var q = trKnown(x, 1); return q === null ? trWords(x) : q; }).join("\n");
+  }
+  t = t.replace(/ +(?='s )/g, "").replace(/(^|[^\d.,])1 (cards|players|points|votes|pairs|roads|knights|houses|spaces|units|times|wins|games|coins|resources|moves|turns)\b/g, (_, a, b) => a + "1 " + b.slice(0, -1));
+  return (TR_CACHE[s] = showNames(t));
+}
+// 英語の文を、幅 w（全角 = 1）で単語ごとに折り返す
+function foldEn(s, w) {
+  var out = [];
+  tr(s).split("\n").forEach((line) => {
+    var a = "";
+    line.split(" ").forEach((q) => { if (a && emLen(a + " " + q) > w) { out.push(a); a = q; } else a = a ? a + " " + q : q; });
+    if (a.trim()) out.push(a);
+  });
+  return out;
+}
+// その卓の人の言葉。0: 日本語だけ / 1: 英語だけ / 2: 両方
+function langsOf(ids) { var n = ids.filter(isEn).length; return !n ? 0 : n === ids.length ? 1 : 2; }
+// 文字・名札・メニューの中の文を全部訳した写しを作る
+function trAll(v) {
+  if (typeof v === "string") return tr(v);
+  if (!v || typeof v !== "object") return v;
+  if (Array.isArray(v)) return v.map(trAll);
+  var o = {};
+  for (var k in v) o[k] = trAll(v[k]);
+  return o;
+}
+function trFor(pid, v) { return isEn(pid) ? trAll(v) : v; }
+// 名札: { content, backgroundColor, border, fit: [K, w, max], en: 英語の中身 }。fit があれば、訳したあとの長さで文字の大きさを決め直す
+function tagView(en, o) {
+  if (!o || typeof o !== "object") return en ? tr(o) : o;
+  var c = o.content, r = {}, n = 0, px;
+  if (en && c) {
+    c = (o.en || c).map((t) => ({str: tr(t.str), style: t.style}));
+    if (o.fit) {
+      c.forEach((t) => { n += emLen(t.str); });
+      px = fitPx(o.fit[0], Math.max(0.6, n), o.fit[1], o.fit[2]) + "px";
+      c.forEach((t) => { var s = {}; for (var k in t.style) s[k] = t.style[k]; s.fontSize = px; t.style = s; });
+    }
+  }
+  r.content = c;
+  if (o.backgroundColor) r.backgroundColor = o.backgroundColor;
+  if (o.border) r.border = o.border;
+  return r;
+}
+function hasJa(v) { return !!v && (typeof v === "string" ? JA_RE.test(v) : !!v.en || (v.content || []).some((t) => JA_RE.test(t.str))); }
+function sendAll(id, key, val) { try { api.setTargetedPlayerSettingForEveryone(id, key, val, true); } catch (e) {} }
+function sendOne(pid, id, key, val) { try { api.setOtherEntitySetting(pid, id, key, val); } catch (e) {} }
+function isText(key) { return key === "nameTagInfo" || key === "interactionPrompt" || key === CFG.render.labelSetting; }
+function setAll(id, key, val) {
+  if (!isText(key)) return sendAll(id, key, val);
+  var r = TAGS[id], ja = hasJa(val), old = r && r[key] !== undefined;
+  if (r) for (var q in r.p) delete r.p[q][key];
+  if (ja) { if (!r) r = TAGS[id] = {p: {}}; r[key] = val; } else if (r) delete r[key];
+  sendAll(id, key, tagView(BASE_EN, val));
+  if (ja || old) LANG_OUT.forEach((p) => sendOne(p, id, key, tagView(!BASE_EN, val)));
+}
+function setFor(pid, id, key, val) {
+  if (!pid) return;
+  if (!isText(key)) return sendOne(pid, id, key, val);
+  var r = TAGS[id];
+  if (r || hasJa(val)) { if (!r) r = TAGS[id] = {p: {}}; (r.p[pid] = r.p[pid] || {})[key] = val; }
+  sendOne(pid, id, key, tagView(isEn(pid), val));
+}
+// 英語の人・日本語の人を数え直す。多いほうの言葉を、みんなに送る名札に使う
+function countLang() {
+  var ids = playerIds(), n = ids.filter(isEn).length;
+  BASE_EN = n * 2 > ids.length;
+  LANG_OUT = ids.filter((p) => isEn(p) !== BASE_EN);
+  var names = [];
+  ids.forEach((p) => { var a = pname(p); if (a.length > 1 && JA_RE.test(a)) for (var n = a.length; n > Math.min(3, a.length - 1); n--) if (names.indexOf(a.slice(0, n)) < 0) names.push(a.slice(0, n)); }); // 長い名前は途中で切って出すので、短くした形も覚える
+  if (names.join() !== TR_NAMES.join()) { TR_NAMES = names.sort((a, b) => b.length - a.length); TR_CACHE = {}; }
+}
+// 見えている名札を、その人の言葉で送り直す（少しずつ）
+function syncLang(pid) { if (EVER_EN) { SYNC = SYNC.filter((q) => q.pid !== pid); SYNC.push({pid, ids: Object.keys(TAGS)}); } }
+function tickLang() {
+  var q = SYNC[0], n = 60;
+  if (!TR_IDX) trReady(60);
+  if (!q) return;
+  if (!online(q.pid)) { SYNC.shift(); return; }
+  while (n-- && q.ids.length) {
+    var id = q.ids.pop(), r = TAGS[id];
+    if (r) ["nameTagInfo", "interactionPrompt", CFG.render.labelSetting].forEach((key, i, a) => {
+      var own = r.p[q.pid], v = own && own[key] !== undefined ? own[key] : r[key];
+      if (v !== undefined && a.indexOf(key) === i) sendOne(q.pid, id, key, tagView(isEn(q.pid), v));
+    });
+  }
+  if (!q.ids.length) SYNC.shift();
+}
+function loadLang(pid) {
+  var v = null;
+  try { v = api.getPlayerDbValue(pid, CFG.rewards.dbPrefix + "lang"); } catch (e) {}
+  if (v === "en") LANG[pid] = EVER_EN = true; else delete LANG[pid];
+  countLang(); syncLang(pid);
+}
+function setLang(pid, en) {
+  if (en) LANG[pid] = EVER_EN = true; else delete LANG[pid];
+  try { api.setPlayerDbValue(pid, CFG.rewards.dbPrefix + "lang", en ? "en" : "ja"); } catch (e) {}
+  countLang(); syncLang(pid); redrawLang(pid);
+  msg(pid, en ? "Language: English. Type !ja to change back." : "表示を日本語にしました。!en で英語に変わります。", COL.accent);
 }
 
 /* ==== [3] CARDS
@@ -973,10 +1749,10 @@ function castVote(pid, key) {
 /* ----- B キーのメニュー（Bloxd のショップ画面） -----
  *   カテゴリ: vote（ゲーム投票） / stats（成績） / help（遊び方）
  *   項目はプレイヤーごと（createShopItemForPlayer）。変化した時だけ作り直す。 */
-var MENU_CATS = [["vote", "ゲーム投票", 30], ["rules_daifugo", "大富豪のルール", 28], ["rules_uno", "UNO のルール", 27], ["settings", "テーブル設定", 25], ["stats", "あなたの成績", 20], ["help", "遊び方", 10]];
+var MENU_CATS = [["vote", "ゲーム投票", 30], ["rules_daifugo", "大富豪のルール", 28], ["rules_uno", "UNO のルール", 27], ["settings", "テーブル設定", 25], ["stats", "あなたの成績", 20], ["help", "遊び方", 10], ["lang", "言語 / Language", 5]];
 function shopCall(fn, args) {
   if (typeof api[fn] !== "function") return false;
-  try { api[fn].apply(api, args); return true; } catch (e) { logErr("shop:" + fn, e); return false; }
+  try { api[fn].apply(api, args.map((a, i) => i ? trFor(args[0], a) : a)); return true; } catch (e) { logErr("shop:" + fn, e); return false; }
 }
 function T2(str, color, size, bold) { return S(str, color, bold, size); }
 function voteBar(T) { var total = CFG.timing.voteSec * 1000; return {type: "ProgressBar", progress: clamp((T.voteEnd - now()) / total, 0, 1), colours: [COL.gold, COL.warn], backgroundColour: "rgba(255,255,255,0.15)"}; }
@@ -1049,6 +1825,7 @@ function menuItems(pid) {
     ["ロビーオーナー", "最初に座った人がオーナー。卓の上の「ルール設定」で人数・持ち時間・ルールを変えたり、「すぐ開始」で始められる。", "Block of Gold"],
     ["UNO の山札", "卓の上の黒い山札か「引く」をクリックで引く。引いたカードを出さないなら「パス」をクリック。", "Red Concrete"],
   ].forEach((h, i) => items.push(["help", "h" + i, {image: h[2], customTitle: [T2(h[0], C.accent, "15px", true)], description: [T2(h[1], C.text, "13px")], buyButtonText: "OK", canBuy: false, sortPriority: 50 - i}]));
+  items.push(["lang", "lang", {image: "Book", customTitle: [T2("言語 / Language", C.gold, "16px", true)], description: [T2("表示する言葉を切り替えます。メニュー・名札・案内がすべて変わります。", C.text, "13px")], buyButtonText: isEn(pid) ? "日本語にする" : "English（英語）", canBuy: true, sortPriority: 10}]);
   return items;
 }
 function refreshMenu(pid, force) {
@@ -1097,6 +1874,7 @@ function onShopBuy(pid, cat, item, input) {
     if (item === "start") ownerStart(pid); else if (/^o[0-9]+$/.test(item)) changeOpt(pid, Number(item.slice(1)), input);
     return refreshMenu(pid);
   }
+  if (cat === "lang") return setLang(pid, !isEn(pid));
   if (cat !== "vote" || String(item).indexOf("g_") !== 0) return;
   castVote(pid, String(item).slice(2));
   var p = prec(pid);
@@ -1267,13 +2045,16 @@ function boardUpdate(pid, rp, cat) {
   list.sort((a, b) => b.rp - a.rp);
   boardSave(cat, list.slice(0, CFG.rank.boardSize));
 }
+function rankVals(pid) { var rp = dbGet(pid, "rp"); return {rank: tierLabel(rp), rp, bgrank: tierLabel(dbGet(pid, "bg_rp"))}; }
 // Bloxd 標準のリーダーボード（Tab）にもランクを出す
 function showRankTag(pid) {
   if (!CFG.rank.enabled) return;
-  var rp = dbGet(pid, "rp"), brp = dbGet(pid, "bg_rp"), t = CFG.rank.tiers[tierOf(rp)];
+  var t = CFG.rank.tiers[tierOf(dbGet(pid, "rp"))];
   setOpt(pid, "lobbyLeaderboardInfo", { name: {displayName: "名前", sortPriority: 0}, rank: {displayName: "カード", sortPriority: 1}, rp: {displayName: "カードRP", sortPriority: 2}, bgrank: {displayName: "ボード", sortPriority: 3} });
   try {
-    api.setTargetedPlayerSettingForEveryone(pid, "lobbyLeaderboardValues", {rank: tierLabel(rp), rp, bgrank: tierLabel(brp)}, true);
+    var vals = rankVals(pid);
+    api.setTargetedPlayerSettingForEveryone(pid, "lobbyLeaderboardValues", vals, true);
+    playerIds().forEach((q) => { if (isEn(q)) sendOne(q, pid, "lobbyLeaderboardValues", trAll(vals)); });
     api.setTargetedPlayerSettingForEveryone(pid, "colorInLobbyLeaderboard", t[2], true);
   } catch (e) {}
 }
@@ -2733,6 +3514,8 @@ function refreshCardVis(p) {
 }
 function labelObj(content, bg, border) {
   var o = {content};
+  if (content.fit) o.fit = content.fit;
+  if (content.en) o.en = content.en;
   if (bg) o.backgroundColor = bg;
   if (border && CFG.render.labelSetting === "nameTagInfo") o.border = {colour: border, style: "solid"};
   return o;
@@ -3135,13 +3918,14 @@ function killCenter(T, k) {
   for (var i in C.names) killMesh(C.names[i].id);
   delete T.view.centers[k];
 }
+function fitted(toks, w, max) { toks.fit = [{min: 14, pad: 0.3, unit: 0.0105}, w, max]; return toks; } // 英語にしたときの幅と大きさの上限を覚えておく
 // 幅 w（ブロック）に収まるいちばん大きい文字にする
 function fitToks(toks, w, max) {
   var n = 0;
   toks.forEach((t) => { for (var i = 0; i < t.str.length; i++) n += t.str[i] === " " ? 0.3 : t.str.charCodeAt(i) < 256 ? 0.62 : 1; });
   var px = Math.round(clamp((w - 0.3) / (Math.max(1, n) * 0.0105), 14, max)) + "px";
   toks.forEach((t) => { t.style.fontSize = px; });
-  return toks;
+  return fitted(toks, w, max);
 }
 function tagName(name) { return name.slice(0, /^[\x00-\xff]*$/.test(name) ? 9 : 6); }
 function countTok(pl) { var n = pl.hand.length; return pl.out ? S(pl.place + "位", "#9ccc65", true) : S(n + "枚", n <= 1 ? "#ff9a8f" : n <= 3 ? "#ffb74d" : WHITE, true); }
@@ -3214,7 +3998,9 @@ function renderCenterFor(T, M, key, cdir) {
     if (C.deckTag && C.deckKey !== info.deck) {
       C.deckKey = info.deck;
       var dt = info.deck.split(" ");
-      setAll(C.deckTag, R.labelSetting, labelObj(fitToks([S(dt[0] + " ", "#c3ccd3", true), S(dt[1], WHITE, true)], 1, 17), "#11161b"));
+      dt = fitToks([S(dt[0] + " ", "#c3ccd3", true), S(dt[1], WHITE, true)], 1, 17);
+      dt.en = [dt[0], {str: info.deck.replace(/\D/g, ""), style: dt[1].style}];
+      setAll(C.deckTag, R.labelSetting, labelObj(dt, "#11161b"));
     }
   }
   // 全員の名前と残り枚数（手番の人は金色、ババ抜きで引かれる人は赤）
@@ -3228,6 +4014,7 @@ function renderCenterFor(T, M, key, cdir) {
     if (!N.id) return;
     N.key = nk;
     var tok = say ? [S(`「${say}」`, "#ffe082", true)] : [S(tagName(p.name) + " ", turn ? "#ffd24a" : WHITE, true), countTok(p)];
+    if (!say && !p.out) tok.en = [tok[0], {str: "" + p.hand.length, style: tok[1].style}]; // 英語の名札は枚数を数字だけにする（長いとボタンに重なる）
     setAll(N.id, R.labelSetting, labelObj(fitToks(tok, 1.95, 19), say ? "#5b2a86" : turn ? "#6a4300" : pi === tgt ? "#7a1c1c" : COL.tagBg, turn ? "#ffd24a" : pi === tgt ? PINK : null));
   });
 }
@@ -3260,6 +4047,7 @@ var GREY = [95, 105, 120], DARK = [70, 78, 88], GREEN = [30, 150, 70], RED = [20
 var TBTN = {play: ["出す", GREEN], draw: ["引く", BLUE], pass: ["パス", GREY], doubt: ["ダウト！", RED], uno: ["UNO！", RED], mix: ["まぜる", GREY]};
 var GAME_COL = {daifugo: GOLD, oldmaid: [120, 60, 170], uno: [200, 45, 45], doubt: BLUE};
 var OPT_SHORT = {fillTo: "人数", turnSec: "持ち時間", jokers: "ジョーカー", handSize: "最初の手札", drawUntil: "出せるまで引く", stack: "+2/+4 重ね", unoPenalty: "UNO忘れの罰", playUntilOne: "最後まで続ける", tempo: "演出"};
+var OPT_EN = {fillTo: "Players", turnSec: "Time", jokers: "Jokers", handSize: "Hand", drawUntil: "Redraw", stack: "Stack", unoPenalty: "UNO fine", playUntilOne: "Play all", tempo: "Pace"}; // ボタンの英語は短く
 var OPT_UNIT = {fillTo: "人", turnSec: "秒", jokers: "枚", handSize: "枚", unoPenalty: "枚"};
 // カードの卓を 3D ボタンだけで操作するか（メッシュを使えない設定のときはキー操作のボタンを出す）
 function meshUi() { return CFG.render.meshes && CFG.render.handFlat; }
@@ -3292,8 +4080,8 @@ function resultBoard(T, M) {
     {id: "plate", txt: "", on: true, plate: true, col: [20, 28, 34], u: 0, v: 0.28, w: 1.66, h: (n + 1) * dv + 0.12, y: 0.2},
     {id: "head", txt: "結果", on: true, plain: true, px: 18, tc: "#ffd24a", u: 0, v: top, w: 1.5, h: dv, y: 0.2},
   ].concat(M.places.map((pi, i) => {
-    var p = M.players[pi];
-    return {id: "r" + i, txt: `${i + 1}位 ${tagName(p.name)} ${M.H.title(M, i + 1, n)}`, on: true, plain: true, fit: 1.86, px: 17, tc: i ? WHITE : "#ffd24a", u: 0, v: top - (i + 1) * dv, w: 1.5, h: dv, y: 0.2};
+    var p = M.players[pi], en = enNth(i + 1) + " " + tagName(p.pid ? p.name : tr(p.name)), et = " " + tr(M.H.title(M, i + 1, n));
+    return {id: "r" + i, en: en.length + et.length < 19 ? en + et : en, txt: `${i + 1}位 ${tagName(p.name)} ${M.H.title(M, i + 1, n)}`, on: true, plain: true, fit: 1.86, px: 17, tc: i ? WHITE : "#ffd24a", u: 0, v: top - (i + 1) * dv, w: 1.5, h: dv, y: 0.2};
   }));
 }
 // 試合前: 投票の画面と、ルール設定の画面
@@ -3307,7 +4095,7 @@ function lobbyButtons(T, pid, pr) {
     RULE_OPTS.forEach((o, i) => {
       if (o[0] !== tab) return;
       var v = optGet(T, o), txt = `${OPT_SHORT[o[1]] || o[2].split(": ")[1]} ${o[1] === "tempo" ? ["", "ゆっくり", "ふつう", "はやい"][v] : optText(v) + (OPT_UNIT[o[1]] || "")}`;
-      L.push({id: "o" + i, txt, tip: o[4], on: own, fit: 1.52, px: 17, col: v === false ? GREY : o[3] ? BLUE : GREEN, u: ((k % 3) - 1) * 1.6, v: 0.5 - Math.floor(k / 3) * 0.5, w: 1.52, h: 0.42, y: 0.06});
+      L.push({id: "o" + i, txt, en: OPT_EN[o[1]] && OPT_EN[o[1]] + " " + (o[1] === "tempo" ? ["", "slow", "normal", "fast"][v] : optText(v)), tip: o[4], on: own, fit: 1.52, px: 17, col: v === false ? GREY : o[3] ? BLUE : GREEN, u: ((k % 3) - 1) * 1.6, v: 0.5 - Math.floor(k / 3) * 0.5, w: 1.52, h: 0.42, y: 0.06});
       k++;
     });
     put([{id: "page_vote", txt: "戻る", on: true, px: 20, col: GREY}, start], -2.05, 0.44, 1.5);
@@ -3328,7 +4116,7 @@ function killButtons(v) {
   v.btns = []; v.btnSig = "";
 }
 // 名札の幅を測って、ボタンからはみ出さない文字の大きさにする
-function btnToks(b, txt, px, col, lite) { var t = [S(txt, col, true, px + "px")]; return b.fit || lite ? fitToks(t, b.fit || Math.max(b.w, 1), px) : t; }
+function btnToks(b, txt, px, col, lite) { var t = [S(txt, col, true, px + "px")]; if (b.en && txt === b.txt) t.en = [{str: b.en, style: t[0].style}]; return b.fit || lite ? fitToks(t, b.fit || Math.max(b.w, 1), px) : fitted(t, Math.max(b.w, 1), px); }
 // v: 作ったメッシュを覚えておく所, d: 本人の席の向き, lite: メッシュを節約する（名札だけで作る）
 function drawBtnList(T, v, pid, d, list, lite) {
   var R = CFG.render, ax = flatAxes(d), K = CFG.camera, back = -(T.r + K.back), sig = pid + d + (lite ? "l" : "") + list.map((b) => [b.id, b.u, b.v, b.w, b.h, b.sub != null]).join("|"), own = {own: pid};
@@ -3364,7 +4152,7 @@ function drawBtnList(T, v, pid, d, list, lite) {
     var bg = b.plain ? COL.tagBg : `rgb(${b.col.map((c) => Math.round(c * 0.62)).join()})`, col = b.tc || (b.on ? WHITE : "#c3ccd3");
     var clear = b.plain && b.y > 0.1; // 板の上の字は、地の色なし
     if (q.tag) setAll(q.tag, R.labelSetting, labelObj(btnToks(b, b.txt + (lite && b.sub ? " " + b.sub : ""), b.px, col, lite), clear ? "rgba(20, 28, 34, 0)" : bg));
-    if (q.sub) setAll(q.sub, R.labelSetting, labelObj([S(b.sub, b.hot ? "#ffe03a" : WHITE, true, "16px")], bg));
+    if (q.sub) setAll(q.sub, R.labelSetting, labelObj(fitted([S(b.sub, b.hot ? "#ffe03a" : WHITE, true, "16px")], b.w, 16), bg));
   });
 }
 function drawButtons(T, M, pi, v, pr, n) {
@@ -3647,6 +4435,7 @@ function buttonsFor1(p) {
   var hasB = b.some((x) => x.keycode === "KeyB");
   if (CFG.menu.enabled && !hasB && !MONO.isSeated(p.pid)) b = b.concat([btn("menu", "bars", "KeyB", "メニュー")]);
   if (CFG.rank.enabled) b = b.concat([btn("rank", "trophy", "KeyG", "ランキング")]);
+  if (!AIM.seated(p.pid)) b = b.concat([btn("lang", "globe", "KeyL", isEn(p.pid) ? "日本語" : "English（英語）")]);
   return b;
 }
 function buttonsFor0(p) {
@@ -3703,13 +4492,13 @@ function updateUi(p) {
     CATAN.dirtyHud(p.pid);
     LIFE.dirtyHud(p.pid);
   }
-  if (p.lbUntil) { var lk = "lb" + LB_VER; if (p.hudKey !== lk) { p.hudKey = lk; setOpt(p.pid, "RightInfoText", tidyInfo(lbHud(p))); } } else if (!T) {
+  if (p.lbUntil) { var lk = "lb" + LB_VER; if (p.hudKey !== lk) { p.hudKey = lk; setOpt(p.pid, "RightInfoText", tidyInfo(trFor(p.pid, lbHud(p)))); } } else if (!T) {
     if ((p.hudKey || p.midKey) && !BG.ownsHud(p.pid) && !MONO.ownsHud(p.pid) && !CATAN.ownsHud(p.pid) && !LIFE.ownsHud(p.pid)) clearHud(p); // ボードゲーム卓・モノポリーの表示中は消さない
   } else {
     var hk = `${T.i}:${T.ver}:${p.ver}:${p.t}:${T.state === "vote" ? secsLeft(T.voteEnd) : ""}${T.match && T.match.phase === "doubt" ? secsLeft(T.match.d.end) : ""}`;
     if (hk !== p.hudKey) {
       p.hudKey = hk;
-      var hud = tidyInfo(buildHud(T, p));
+      var hud = tidyInfo(trFor(p.pid, buildHud(T, p)));
       // 拒否されたら、色なしの文字だけで出し直す
       if (!setOpt(p.pid, "RightInfoText", hud)) setOpt(p.pid, "RightInfoText", hud.map((t) => typeof t.str === "string" ? t.str : "").join(""));
       if (p.menuKey) refreshMenu(p.pid);
@@ -3719,6 +4508,17 @@ function updateUi(p) {
   }
   var b = buttonsFor(p), bk = JSON.stringify(b);
   if (bk !== p.btnKey) { p.btnKey = bk; setOpt(p.pid, "customButtons", b.length ? b : null); }
+}
+
+// 言葉を切り替えたとき: 画面の文字・ボタン・メニュー・ランクの表を作り直す
+function redrawLang(pid) {
+  var p = prec(pid);
+  p.hudKey = "lang"; p.midKey = p.btnKey = p.menuKey = ""; p.menuCats = false;
+  [BG, MONO, CATAN, LIFE].forEach((g) => g.dirtyHud(pid));
+  showRankTag(pid);
+  if (CFG.rank.enabled) playerIds().forEach((q) => sendOne(pid, q, "lobbyLeaderboardValues", trFor(pid, rankVals(q))));
+  if (p.t >= 0) markDirty(TABLES[p.t]);
+  refreshMenu(pid, true);
 }
 
 /* 観戦対象の判定と自動離席（1秒ごと） */
@@ -3791,6 +4591,7 @@ function onButton(pid, id) {
   if (id === "keys") return PRESS.toggle(pid);
   if (id === "leave") return leaveSeat(pid, false);
   if (id === "vote") return cycleVote(pid);
+  if (id === "lang") return setLang(pid, !isEn(pid));
   if (id.indexOf("bg_") === 0) return BG.button(pid, id);
   if (id.indexOf("mo_") === 0) return MONO.button(pid, id);
   if (id.indexOf("ct_") === 0) return CATAN.button(pid, id);
@@ -3880,11 +4681,18 @@ var HELP = [
   "カードラウンジ - コマンド一覧（卓の上のボタンでも操作できます）:", "!sit [卓番号] 着席  !leave 離席  !vote 1-4 投票  !tables 卓一覧  !stats 戦績",
   "!play 1 3 5（手札の番号）  !pass  !draw  !doubt  !uno  !color r|b|y|g  !pick 番号", "ボードゲーム卓（オセロ / 将棋 / チェス）: !bg でヘルプ   モノポリー: !mono でヘルプ   カタン: !catan でヘルプ   人生ゲーム: !life でヘルプ",
   "カードの卓は、卓の上のカードとボタンをクリックするだけで遊べます（投票・ルール設定・離席も同じ）。",
+  "言葉の切り替え: !en で英語、!ja で日本語（右のボタンとメニューの「言語」でも切り替わります）",
 ];
 function handleCommand(pid, text) {
   var parts = words(text), c = (parts[0] || "").toLowerCase(), args = parts.slice(1), p = prec(pid), h;
   if (c === "aim") { AIM.report(pid); PRESS.report(pid); return true; }
   switch (c) {
+    case "en":
+    case "english": setLang(pid, true); return true;
+    case "ja":
+    case "jp": setLang(pid, false); return true;
+    case "lang":
+    case "language": setLang(pid, args[0] ? /^en/i.test(args[0]) : !isEn(pid)); return true;
     case "help":
     case "cards": HELP.forEach((l, i) => msg(pid, l, i ? COL.text : COL.accent)); return true;
     case "sit":
@@ -4272,8 +5080,8 @@ function mkMesh(type, opts, tag, prompt, pos, T, noHit) {
 function fitTag(parts, bg, w, max) {
   var n = 0;
   parts.forEach((p) => { n += emLen(p[0]); });
-  var px = fitPx({min: 14, max: 36, pad: 0.3, unit: 0.0105}, Math.max(1, n), w, max) + "px";
-  return {content: parts.map((p) => ({str: p[0], style: {color: p[1], fontSize: px, fontWeight: "700"}})), backgroundColor: bg};
+  var K = {min: 14, max: 36, pad: 0.3, unit: 0.0105}, px = fitPx(K, Math.max(1, n), w, max) + "px";
+  return {content: parts.map((p) => ({str: p[0], style: {color: p[1], fontSize: px, fontWeight: "700"}})), backgroundColor: bg, fit: [K, w, max]};
 }
 function tagObj(text, fg, bg, size) { return {content: [{str: text, style: {color: fg, fontSize: size, fontWeight: "900"}}], backgroundColor: bg}; }
 function boxOpts(z, col) { return glowBox(z[0], z[1], z[2], col, CFG.piece.glow); }
@@ -6177,7 +6985,7 @@ function askChoice(T, side, r) {
   var seat = T.seats[side];
   T.pending = {side, pid: seat.pid, choices: r.choices, until: now() + CFG.promoteAskMs, req: null, pick: !!r.pick};
   if (r.pick) { render(T); msg(seat.pid, r.title + `（${Math.round(CFG.promoteAskMs / 1000)} 秒でクイーンになります）`, "#ffee58"); return; } // 盤の横に並ぶ駒から選ぶ
-  try { T.pending.req = api.addUiRequest(seat.pid, {type: "standard", title: r.title}, CFG.promoteAskMs); } catch (e) {}
+  try { T.pending.req = api.addUiRequest(seat.pid, {type: "standard", title: trFor(seat.pid, r.title)}, CFG.promoteAskMs); } catch (e) {}
   msg(seat.pid, r.title + "  /nari で成る、/narazu で成らない も使えます", "#ffee58");
 }
 function resolvePending(T, k) {
@@ -6425,7 +7233,7 @@ return {
   isSeated(pid) { return READY && !!findSeat(pid); },
   dist(pid) { var T = nearestTable(pid, CFG.viewDist); return T ? Math.sqrt(dist2(ppos(pid), T.center)) : 1e9; },
   ownsHud(pid) { return !!infoCache[pid]; },
-  dirtyHud(pid) { if (infoCache[pid]) infoCache[pid] = "dirty"; },
+  dirtyHud(pid) { if (infoCache[pid]) infoCache[pid] = "dirty"; delete MID[pid]; },
   meshCount() { return MESH_COUNT; },
   tableCount() { return CFG.boardTables.length; },
   owns(id) { return !!MESH_HIT[id]; },
@@ -6633,9 +7441,12 @@ function delMesh(id) {
 }
 function movMesh(id, x, y, z, h) { if (id != null) setPos(id, x, meshY(y, h), z); }
 var TAGKEY = {};
-function setTag(id, content, bg) {
+function setTag(id, content, bg, fit, en) {
   if (id == null) return;
-  var o = content ? {content, backgroundColor: bg || "#263238"} : null, k = JSON.stringify(o);
+  var o = content ? {content, backgroundColor: bg || "#263238"} : null, k;
+  if (o && fit) o.fit = fit;
+  if (o && en) o.en = en;
+  k = JSON.stringify(o);
   if (TAGKEY[id] === k) return;
   TAGKEY[id] = k;
   setAll(id, "nameTagInfo", o);
@@ -6650,7 +7461,7 @@ function fitTag(id, parts, bg, w, max) {
   var K = CFG.text, n = 0;
   parts.forEach((p) => { p.str = p.str.replace(/\n/g, " "); n += emLen(p.str); });
   var px = fitPx(K, Math.max(1, n), w, max);
-  setTag(id, parts.map((p) => ({str: p.str, style: {color: p.style.color, fontWeight: "700", fontSize: px + "px"}})), bg);
+  setTag(id, parts.map((p) => ({str: p.str, style: {color: p.style.color, fontWeight: "700", fontSize: px + "px"}})), bg, [K, w, max], parts.en);
 }
 // 名札だけを出すための小さいメッシュ
 function mkText(pos, pid) { return mkBox(0.04, 0.02, 0.04, null, pos, {block: B.slab, pid}); }
@@ -8002,11 +8813,18 @@ function wrap(text, n) {
   text.split(/(?=（)/).forEach((t) => { while (t.length > n + 2) { out.push(t.slice(0, n)); t = t.slice(n); } out.push(t); });
   return out;
 }
+// カードの説明を行に分ける。英語の人もいるときは、英語の行（en）も付ける
+function cardRows(text) {
+  var L = tableLang(), en = L ? foldEn(text, 15.5) : [], ja = L === 1 ? en : wrap(text, 15), out = [];
+  for (var k = 0; k < Math.max(ja.length, L === 2 ? en.length : 0); k++) { out.push([S(ja[k] || " ", WHITE)]); if (L === 2) out[k].en = [S(en[k] || " ", WHITE)]; }
+  return out;
+}
+function tableLang() { return langsOf(M.seats.filter((x) => x).map((x) => x.pid)); }
 function deedCol(i) { return TILES[i].t === "prop" ? GROUPS[TILES[i].g][2] : [150, 160, 170]; }
 function cardContent() {
   if (M.phase !== "play") return null;
   if (M.sub === "buy" && buyable(M.offer)) return {k: "deed" + M.offer, col: deedCol(M.offer), lines: deedLines(M.offer)};
-  if (M.sub === "read" && M.card) return {k: "card", deck: M.card.kind, hit: true, col: DECK_COLOR[M.card.kind], lines: [[S(M.card.name, M.card.kind === "chance" ? "#ffb74d" : "#90caf9")]].concat(wrap(M.card.text, 15).map((t) => [S(t, WHITE)]))};
+  if (M.sub === "read" && M.card) return {k: "card", deck: M.card.kind, hit: true, col: DECK_COLOR[M.card.kind], lines: [[S(M.card.name, M.card.kind === "chance" ? "#ffb74d" : "#90caf9")]].concat(cardRows(M.card.text))};
   var t = M.trade, P = cur();
   if (!t && M.ui.mode === "trade" && !P.bot) { var d = draftOf(P.pid); t = {from: M.turn, to: d.to, give: Object.keys(d.give).map(Number), get: Object.keys(d.get).map(Number), giveCash: d.giveCash, getCash: d.getCash}; }
   if (!t) return null;
@@ -8219,7 +9037,7 @@ var SP = {u: 13.75, w: 7.2, v: -0.1, d: 18.6, max: 6}; // 中央の u, 幅, 中�
 function sideItems() {
   var o = {}, play = M.phase === "play", c = play ? cur() : null, C = CFG.colors, L = SP.u - SP.w / 2 + 0.2, R = SP.u + SP.w / 2 - 0.2, W0 = SP.w - 0.4, t = now();
   function box(k, u, v, w, d, col, y) { o[k] = {b: [u, v, w, d, y || 0.08], c: col}; }
-  function text(k, parts, bg, side, x, v, w, px) { o[k] = {t: parts, bg, s: side, x, v, w, px}; }
+  function text(k, parts, bg, side, x, v, w, px, en) { o[k] = {t: parts, bg, s: side, x, v, w, px, en}; }
   box("base", SP.u, SP.v, SP.w, SP.d, [16, 26, 38], 0.02);
   // 1. だれの番か・残り時間・今すること
   var tc = c ? C[c.c][2] : [40, 90, 130], td = dark(tc, 0.4), wait = M.trade ? M.trade.until : M.deadline, who = M.trade ? M.players[M.trade.to] : c;
@@ -8260,9 +9078,12 @@ function sideItems() {
     [play || M.phase === "over" ? "結果は上の一覧です" : "青い札: ルールを変える", "V: 席を立つ"].forEach((x, k) => text("t" + (k + 1), [S(x, WHITE)], "#24313f", "l", L, 2.4 + k, W0, 50));
   }
   // 4. できごと: 新しい物が下。長い文は折り返す
-  var lines = [];
-  for (var q = M.log.length - 1; q >= 0; q--) { var w = fold(M.log[q][0], 15.8); if (lines.length + w.length > SP.max) break; lines = w.map((x) => [x, M.log[q][1]]).concat(lines); }
-  lines.forEach((x, k) => text("log" + k, [S(x[0], x[1])], "#101a26", "l", L, 4.72 + k * 0.74, W0, 40));
+  var LN = tableLang(), logs = (en) => {
+    var lines = [];
+    for (var q = M.log.length - 1; q >= 0; q--) { var w = (en ? foldEn : fold)(M.log[q][0], 15.8); if (lines.length + w.length > SP.max) break; lines = w.map((x) => [x, M.log[q][1]]).concat(lines); }
+    return lines;
+  }, A = logs(LN === 1), E = LN === 2 ? logs(true) : [];
+  for (var k = 0; k < Math.max(A.length, E.length); k++) { var x = A[k] || [" ", WHITE], e = E[k] || [" ", WHITE]; text("log" + k, [S(x[0], x[1])], "#101a26", "l", L, 4.72 + k * 0.74, W0, 40, LN === 2 ? [S(e[0], e[1])] : null); }
   return o;
 }
 function countAll(pi) { var n = 0; BUYABLE.forEach((i) => { if (M.own[i].o === pi) n++; }); return n; }
@@ -8286,18 +9107,21 @@ function drawSide() {
   var seen_ = M.phase !== "idle" && humansSeated() > 0, want = seen_ ? sideItems() : {}, k, t = M.view;
   for (k in M.side) if (!want[k]) { delMesh(M.side[k].id); delete M.side[k]; }
   M.sideOk = seen_;
+  // 文字の大きさと、幅の半分（fitTag と同じ計算）
+  var LN = tableLang(), size = (t, x) => { var n = t.reduce((a, q) => a + emLen(q.str), 0), px = Math.round(Math.max(CFG.text.min, Math.min(x.px, (x.w - 0.1) / (Math.max(1, n) * CFG.text.unit)))); return [px, (n * px * CFG.text.unit) / 2 + 0.05]; };
+  var toks = (t, px) => t.map((q) => ({str: q.str, style: {color: q.style.color, fontWeight: "700", fontSize: px + "px"}}));
   for (k in want) {
-    var x = want[k], had = M.side[k], sig = JSON.stringify(x), p, d;
+    var x = want[k], had = M.side[k], sig = LN + JSON.stringify(x), p, d;
     if (had && had.sig === sig) continue;
     if (x.b) {
       p = at(t, x.b[0], x.b[1]); d = dims(t, x.b[2], x.b[3]); p[1] += x.b[4];
       if (!had) had = {id: mkBox(d[0], 0.05, d[1], x.c, p)}; else { movMesh(had.id, p[0], p[1], p[2], 0.05); recolor(had.id, d[0], 0.05, d[1], x.c); }
     } else {
-      // fitTag と同じ計算で文字の大きさを決め、端がそろう位置に置く
-      var n = x.t.reduce((a, q) => a + emLen(q.str), 0), px = Math.round(Math.max(CFG.text.min, Math.min(x.px, (x.w - 0.1) / (Math.max(1, n) * CFG.text.unit)))), half = (n * px * CFG.text.unit) / 2 + 0.05;
+      // 端がそろう位置に置く。日本語と英語の人がいるときは、長いほうに合わせる
+      var ja = LN === 1 ? trAll(x.t) : x.t, en = LN === 2 ? x.en || trAll(x.t) : null, a = size(ja, x), b = en ? size(en, x) : a, half = Math.max(a[1], b[1]);
       p = lab(at(t, x.s === "l" ? x.x + half : x.x - half, x.v)); p[1] += 0.16;
       if (!had) had = {id: mkBox(0.04, 0.02, 0.04, null, p, {block: B.ring})}; else movMesh(had.id, p[0], p[1], p[2], 0.02);
-      setTag(had.id, x.t.map((q) => ({str: q.str, style: {color: q.style.color, fontWeight: "700", fontSize: px + "px"}})), x.bg);
+      setTag(had.id, toks(ja, a[0]), x.bg, null, en && toks(en, b[0]));
     }
     if (had.id === null) { M.sideOk = false; delete M.side[k]; continue; } // メッシュが足りないときは、画面の文字に戻す
     had.sig = sig; M.side[k] = had;
@@ -8335,7 +9159,7 @@ function hud(pid) {
     var props = BUYABLE.filter((i) => M.own[i].o === qi).length;
     out.push(S("■ ", C[Q.c][1], true, "16px"), S(Q.name + "  ", Q.out ? "#9aa5ab" : Q === c ? "#ffe03a" : WHITE, true, "16px"));
     add(Q.out ? "破産\n" : money(Q.cash), Q.out ? "#9aa5ab" : WHITE, true, "16px");
-    if (!Q.out) add(`  土地${props}${Q.jail ? "  収監中" : ""}${Q.jailCards ? "  釈放券" + Q.jailCards : ""}\n`, dim, false, "14px");
+    if (!Q.out) add(`  土地 ${props}${Q.jail ? "  収監中" : ""}${Q.jailCards ? "  釈放券" + Q.jailCards : ""}\n`, dim, false, "14px");
   });
   // 今いるマスの情報（自分の番なら自分、それ以外は手番の人）
   var i = c.pos, T = TILES[i];
@@ -9477,7 +10301,7 @@ function tag(id, parts, bg, w, max) {
   if (parts) {
     parts.forEach((p) => { n += emLen(p.str); });
     var px = fitPx(X, Math.max(0.6, n), w, max);
-    o = {content: parts.map((p) => ({str: p.str, style: {color: p.style.color, fontWeight: "700", fontSize: px + "px"}})), backgroundColor: bg};
+    o = {content: parts.map((p) => ({str: p.str, style: {color: p.style.color, fontWeight: "700", fontSize: px + "px"}})), backgroundColor: bg, fit: [X, w, max]};
   }
   var k = JSON.stringify(o);
   if (TAGKEY[id] === k) return;
@@ -11046,7 +11870,7 @@ function tag(id, parts, bg, w, max) {
   if (parts) {
     parts.forEach((p) => { n += emLen(p.str); });
     var px = fitPx(C.text, Math.max(0.6, n), w, (max || 60) * C.text.scale);
-    o = {content: parts.map((p) => ({str: p.str, style: {color: p.style.color, fontWeight: "700", fontSize: px + "px"}})), backgroundColor: bg};
+    o = {content: parts.map((p) => ({str: p.str, style: {color: p.style.color, fontWeight: "700", fontSize: px + "px"}})), backgroundColor: bg, fit: [C.text, w, (max || 60) * C.text.scale]};
   }
   var k = JSON.stringify(o);
   if (TAGKEY[id] === k) return;
@@ -11343,10 +12167,10 @@ function layout(T, pid, U) {
   function back() { big("m:", 0, 8.9, 5, 1.5, "plain", "戻る"); }
   // 下の空いた所: 押したマスの説明と、できごとの記録
   function logs(v0, rows) {
-    var out = [], q = U.info >= 0 ? CELL[U.info] : null;
-    if (q) out = [[`${cellName(T, U.info)}（${KIND[q.k][0]}）`, "#fff176"]].concat(fold(cellTip(T, U.info), 16).map((x) => [x, WHITE]));
+    var out = [], q = U.info >= 0 ? CELL[U.info] : null, turn = isEn(pid) ? foldEn : fold;
+    if (q) out = [[`${cellName(T, U.info)}（${KIND[q.k][0]}）`, "#fff176"]].concat(turn(cellTip(T, U.info), 16).map((x) => [x, WHITE]));
     var rest = [];
-    for (var i = T.log.length - 1; i >= 0 && out.length + rest.length < rows; i--) { var f = fold(T.log[i][0], 16).map((x) => [x, T.log[i][1]]); if (out.length + rest.length + f.length > rows) break; rest = f.concat(rest); }
+    for (var i = T.log.length - 1; i >= 0 && out.length + rest.length < rows; i--) { var f = turn(T.log[i][0], 16).map((x) => [x, T.log[i][1]]); if (out.length + rest.length + f.length > rows) break; rest = f.concat(rest); }
     out.concat(rest).forEach((x, i) => note("log" + i, v0 + i, [S(x[0], x[1])], 56, "#101a26"));
   }
   add("panel", 0, 0, PV.w, PV.d, {box: [22, 34, 46], lines: [], low: true});
@@ -11806,6 +12630,7 @@ function sweepOldMeshes() {
 
 tick = (ms) => {
   if (!SWEPT) safe("sweep", sweepOldMeshes);
+  safe("lang", tickLang);
   safe("board", () => BG.tick(ms));
   safe("estate", () => MONO.tick(ms));
   safe("catan", () => CATAN.tick(ms));
@@ -11825,11 +12650,11 @@ tick = (ms) => {
     }
     if (T.dirty && t - T.lastRender >= 120) { T.dirty = false; T.lastRender = t; safe("render" + i, () => renderTable(T)); }
   }
-  if (TICK_N % 20 === 0) safe("scan", scanPlayers);
+  if (TICK_N % 20 === 0) { safe("scan", scanPlayers); if (EVER_EN) safe("langs", countLang); }
   if (TICK_N % 5 === 0) { for (var pid in PL) ((p) => { safe("ui", () => updateUi(p)); })(PL[pid]); }
 };
 
-onPlayerJoin = (pid) => { safe("join", () => { prec(pid); showRankTag(pid); msg(pid, "カードラウンジへようこそ！ テーブルの席の目印か卓をクリックで着席。G キーでランキング。コマンドは !help で確認できます。", COL.accent); }); };
+onPlayerJoin = (pid) => { safe("lang", () => loadLang(pid)); safe("join", () => { prec(pid); showRankTag(pid); msg(pid, "カードラウンジへようこそ！ テーブルの席の目印か卓をクリックで着席。G キーでランキング。コマンドは !help で確認できます。", COL.accent); if (!isEn(pid)) msg(pid, "English: type !en  (or press the globe button / open the menu)", COL.gold); }); };
 
 onPlayerLeave = (pid) => {
   safe("aimLeave", () => { AIM.leave(pid); PRESS.leave(pid); });
@@ -11838,6 +12663,7 @@ onPlayerLeave = (pid) => {
   safe("catanLeave", () => CATAN.leave(pid));
   safe("lifeLeave", () => LIFE.leave(pid));
   safe("boardLeave", () => BG.leave(pid));
+  safe("langLeave", () => { delete LANG[pid]; countLang(); });
 };
 
 onPlayerPressedButton = (pid, buttonId) => { safe("button", () => onButton(pid, buttonId)); };

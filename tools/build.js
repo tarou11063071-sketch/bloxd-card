@@ -6,7 +6,7 @@ const root = path.join(__dirname, ".."), src = process.argv[2] || path.join(root
 const LIMIT = 512000;
 // 名前を変えない物: 設定（CFG）と、tools/sim_test.js が中をのぞくための名前
 const KEEP = ("CFG MESH TABLES PL CATAN LIFE MONO BG AIM PRESS RULE_OPTS GAME_HANDLERS sit onButton startMatch renderTable markDirty optGet omTarget hallBounds " +
-  "snapDir setPhase nextActive leaveSeat isJoker endMatch doAction activeCount").split(" ");
+  "tr foldEn trAll trFor tagView tidyInfo TAGS LANG SYNC setLang snapDir setPhase nextActive leaveSeat isJoker endMatch doAction activeCount").split(" ");
 // いちばん外側の名前は $ から始める（Bloxd や、ほかのコードの短い名前とぶつからないように）
 const AZ = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const dollar = { get(n) { let s = ""; do { s = AZ[n % 52] + s; n = Math.floor(n / 52) - 1; } while (n >= 0); return "$" + s; } };

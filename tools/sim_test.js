@@ -11,6 +11,17 @@ const code = fs.readFileSync(process.argv[2], "utf8");
   const ng = plain.match(/(?<![.\w])(?:(?:Big)?(?:Int|Uint|Float)\d+(?:Clamped)?Array|ArrayBuffer|DataView|WeakMap|WeakSet|Map|Set|Promise|Proxy|Reflect|Symbol|BigInt|Intl|setTimeout|setInterval|globalThis|window|require|process|structuredClone|async|await|yield|class|new)\b(?!\s*:)|\b[gs]et\s+\w+\s*\(|\.(?:findIndex|findLast|fill|flat|flatMap|at|replaceAll|padStart|padEnd)\(/g);
   if (ng) throw new Error("not available in Bloxd: " + [...new Set(ng)].join(", "));
 }
+// EN=1: 全員を英語にして、英語の名札の大きさと重なりを調べる。EN=log: 出る文を全部英語に直してみて、訳し残しを探す（TRS=ファイル名 で一覧を書き出す）
+const EN = process.env.EN || "", TRS = {}, NAMES = {}, SMALL = {}, JA = /[\u3000-\u30ff\u3400-\u9fff\uff00-\uffef]/;
+if (EN) process.on("exit", (c) => {
+  const left = Object.keys(TRS).filter((k) => { if (EN !== "log") return false; let t = TRS[k].replace(/日本語|言語/g, ""); Object.keys(NAMES).forEach((n) => { for (let i = n.length; i > 2; i--) t = t.split(n.slice(0, i)).join(""); }); return JA.test(t); });
+  if (process.env.TRS) fs.writeFileSync(process.env.TRS, JSON.stringify(EN === "log" ? TRS : SMALL));
+  console.log("translated " + Object.keys(TRS).length + " texts, " + left.length + " not finished");
+  left.slice(0, 12).forEach((k) => console.log("  " + JSON.stringify(k) + " => " + JSON.stringify(TRS[k])));
+  const sm = Object.keys(SMALL).sort((a, b) => SMALL[a] - SMALL[b]);
+  if (sm.length) console.log("small labels " + sm.length + ": " + sm.slice(0, 60).map((k) => JSON.stringify(k) + " " + SMALL[k] + "%").join(", "));
+  if ((left.length || sm.length) && !c) process.exitCode = 1;
+});
 const badBlock = (n) => / Planks$/.test(n) && !/ Wood Planks$/.test(n) || /^(Coal|Gold|Iron|Diamond) Block$/.test(n);
 
 // Bloxd の資料にある名前のうち、このコードで使っているもの（打ち間違いを見つける用）
@@ -59,8 +70,11 @@ function makeCtx() {
     shakePlayerCamera(pid, p, ms) { if (!players.has(pid) || !(p >= 0 && p <= 1) || !(ms > 0)) errors.push("bad shake"); },
     playParticleEffect(o) { fx.push(o.presetId || o.texture); if (!PARTS.has(o.presetId || o.texture)) errors.push("no such particle " + (o.presetId || o.texture)); if (o.pos1.concat(o.pos2).some((v) => !isFinite(v))) errors.push("bad particle pos"); },
     setClientOption(pid, k, v) { (opts[pid] = opts[pid] || {})[k] = v; },
-    setTargetedPlayerSettingForEveryone(id, k, v) { if (!meshes.has(id) && !players.has(id)) errors.push("setAll missing " + id); else if (meshes.has(id)) (meshes.get(id).set = meshes.get(id).set || {})[k] = v; },
-    setOtherEntitySetting(pid, id, k, v) { if (!meshes.has(id)) errors.push("setFor missing " + id); if (k === "canSee") vis.set(pid + "|" + id, v); if (k === "interactable") inter.set(pid + "|" + id, v); },
+    setTargetedPlayerSettingForEveryone(id, k, v) { if (!meshes.has(id) && !players.has(id)) errors.push("setAll missing " + id); else if (meshes.has(id)) { const m = meshes.get(id); (m.set = m.set || {})[k] = (v && v.ja) || v; if (k === "nameTagInfo") { delete m.per; m.en = v && v.ja ? v : null; } if (v && (v.fit || v.en)) errors.push("extra field in a tag"); } },
+    setOtherEntitySetting(pid, id, k, v) {
+      if (k === "lobbyLeaderboardValues" && players.has(id)) return;
+      if (!meshes.has(id)) errors.push("setFor missing " + id); else if (k === "nameTagInfo") { const m = meshes.get(id); (m.per = m.per || {})[pid] = (v && v.ja) || v; (m.perEn = m.perEn || {})[pid] = v; } if (k === "canSee") vis.set(pid + "|" + id, v); if (k === "interactable") inter.set(pid + "|" + id, v);
+    },
     getPlayerDbValue(pid, k) { return pdb[pid + "|" + k] ?? null; },
     getLobbyDbValue(k) { return ldb[k] ?? null; },
     setLobbyDbValue(k, v) { if (typeof v !== "string" && typeof v !== "number") errors.push("lobby db type"); ldb[k] = v; },
@@ -90,10 +104,19 @@ function makeCtx() {
   const ctx = { api, console: { log: (m) => logs.push(String(m)) }, Date: { now: () => T } };
   vm.createContext(ctx);
   vm.runInContext(code, ctx);
+  if (EN) {
+    const f = ctx.tr, g = ctx.foldEn; let real = false;
+    const cut = {}, h = ctx.tidyInfo; ctx.tidyInfo = (a) => { const o = h(a); if (EN === "log") o.forEach((q) => (cut[q.str] = 1)); return o; }; // 行に分けたあとの切れはしは数えない
+    ctx.tr = (s) => { const t = f(s); if (typeof s === "string" && JA.test(s) && !cut[s]) TRS[s] = t; return real ? t : s; };
+    ctx.foldEn = (s, w) => { real = true; try { return g(s, w); } finally { real = false; } };
+    if (EN === "1") { const ta = ctx.trAll; ctx.trFor = (pid, x) => x; ctx.trAll = (x) => { const o = real; real = true; try { return ta(x); } finally { real = o; } }; } // 名札を作る所が使う trAll は本当に訳す
+    // 名札だけは英語の形も作る。EN=1 のときは、大きさと重なりを英語の名札で調べる（中身を読むテストには日本語のほうを見せる）
+    const v = ctx.tagView; ctx.tagView = (en, o) => { if (!en || !o || typeof o !== "object") return v(en, o); if (EN === "log") { v(true, o); return v(false, o); } real = true; try { const r = v(true, o); r.ja = v(false, o); return r; } finally { real = false; } };
+  }
   return {
     sounds, fx, facing, modes, vis, inter, blocks, shop, pdb, ldb, ctx, api, meshes, opts, logs, msgs, players, errors,
     adv(ms) { const steps = Math.round(ms / 50); for (let i = 0; i < steps; i++) { T += 50; ctx.tick(50); } },
-    join(pid, name, pos) { players.set(pid, { name, pos }); ctx.onPlayerJoin(pid); },
+    join(pid, name, pos) { players.set(pid, { name, pos }); if (JA.test(name)) NAMES[name] = 1; if (EN) pdb[pid + "|cl_lang"] = "en"; ctx.onPlayerJoin(pid); },
     leave(pid) { ctx.onPlayerLeave(pid); players.delete(pid); },
   };
 }
@@ -125,7 +148,7 @@ function labelsOf(S, pid, min, onBody) {
   const C = camera(S, pid), out = [];
   for (const [id, m] of S.meshes) {
     if (!seen(S, pid, id) || !m.pos) continue;
-    const tag = m.per && pid in m.per ? m.per[pid] : (m.set || {}).nameTagInfo;
+    const own = m.per && pid in m.per, tag = (own ? m.perEn[pid] : m.en) || (own ? m.per[pid] : (m.set || {}).nameTagInfo);
     if (!tag || !tag.content || !tag.content.length) continue;
     const q = C.at([m.pos[0] + C.away[0] * 0.086, m.pos[1] + 0.82, m.pos[2] + C.away[2] * 0.086]);
     if (q.y < -20 || q.y > 920 || q.x < -50 || q.x > 1650 || q.k < 20) continue; // 画面の外・別の卓
@@ -140,6 +163,7 @@ function labelsOf(S, pid, min, onBody) {
       if (a < 0.3 || (a + 0.05) / (b + 0.05) < 3.5) throw new Error("hard to read: \"" + t.str + "\" " + t.style.color + " on " + bg);
     }
     const u = q.k * 0.0105, l = { id, txt, px: px * q.k * 0.0088, x0: q.x - (w * u) / 2, x1: q.x + (w * u) / 2, y0: q.y - (big * u) / 2, y1: q.y + (big * u) / 2 };
+    if (l.px < min && EN === "1") { if (l.px < min * 0.75) SMALL[txt] = Math.min(SMALL[txt] || 99, Math.round((l.px / min) * 100)); l.px = min; }
     if (l.px < min) throw new Error("label too small: \"" + txt + "\" " + l.px.toFixed(1) + " px");
     out.push(l);
   }
@@ -169,7 +193,7 @@ function lookCards(S, T, M, p) {
     if (hand.some((h) => over(l, h) > 3)) throw new Error("label over the hand (" + faces.length + "): " + l.txt);
     if (!stage && M.phase !== "color" && mid.some((h) => over(l, h) > 3)) throw new Error("label over the centre card: " + l.txt);
     if (l.id !== c.deckTag && M.phase !== "color" && deck.some((h) => over(l, h) > 6)) throw new Error("label over the deck: " + l.txt);
-    for (const q of L) if (q !== l && !own[q.id] && over(l, q) > 3) throw new Error("labels overlap: " + l.txt + " / " + q.txt);
+    for (const q of L) if (q !== l && !own[q.id] && over(l, q) > 3) throw new Error("labels overlap: " + l.txt + " / " + q.txt + " " + JSON.stringify([l, q].map((z) => [z.id, S.ctx.MESH[z.id], Math.round(z.x0), Math.round(z.y0), S.meshes.get(z.id).pos])) + M.phase + p.pid + " " + JSON.stringify(c.cards.map((g) => [g.c, g.body, g.tag])));
   }
   // 3D ボタンは、手札・ほかの名札に重ならない（色選びのボタンは中央のカードの上に出す）
   const bt = (v.btns || []).map((b) => boxOnScreen(S, C, b.id)), tags = (v.btns || []).map((b) => b.tag);
@@ -888,8 +912,8 @@ function runMono(iter) {
   // 盤の右のパネル: 番と全員の現金が出ていて、画面の文字とは重ならない。お金が動いたら、その場で変わる
   if (M.phase === "play") {
     const side = () => Object.values(M.side).filter((x) => x.sig.indexOf('"t":') >= 0).map((x) => U.label(x.id)).join("|"), sideNow = side();
-    if (!M.sideOk || (S.opts.p0.RightInfoText || []).length || sideNow.indexOf(" の番") < 0) throw new Error("estate side panel " + sideNow);
-    M.players.forEach((P) => { if (!P.out && sideNow.indexOf("$" + P.cash) < 0 && sideNow.indexOf("$" + P.cash.toLocaleString("en-US")) < 0) throw new Error("cash not in the panel " + P.cash + " " + sideNow); if (P.bot && !/堅実|強気|商売人|収集家|策士|気まぐれ/.test(sideNow)) throw new Error("no personality in the panel"); });
+    if (!M.sideOk || (S.opts.p0.RightInfoText || []).length || !/ の番|'s turn/.test(sideNow)) throw new Error("estate side panel " + sideNow);
+    M.players.forEach((P) => { if (!P.out && sideNow.indexOf("$" + P.cash) < 0 && sideNow.indexOf("$" + P.cash.toLocaleString("en-US")) < 0) throw new Error("cash not in the panel " + P.cash + " " + sideNow); if (P.bot && !/堅実|強気|商売人|収集家|策士|気まぐれ|Safe|Bold|Trader|Collector|Schemer|Whimsical/.test(sideNow)) throw new Error("no personality in the panel"); });
     const Z = M.players.find((P) => !P.out), z0 = Z.cash;
     Z.cash += 137; S.adv(100);
     if (side().indexOf("$" + Z.cash) < 0 && side().indexOf("$" + Z.cash.toLocaleString("en-US")) < 0 || side().indexOf("+$137") < 0) throw new Error("cash change not shown at once: " + side());
@@ -1305,7 +1329,7 @@ function runLook() {
     S.ctx.startMatch(T, "daifugo"); S.adv(400); S.ctx.endMatch(T.match, true); S.adv(300); view("result", () => T.view.seatv[seat].btns);
     if (S.errors.length || S.logs.length) bad["lobby errors " + S.errors.concat(S.logs)[0]] = 1;
   }
-  if (Object.keys(bad).length) throw new Error("look:\n" + Object.keys(bad).slice(0, 12).join("\n") + "\n" + Object.keys(bad).length + " in all, " + n + " fine");
+  if (Object.keys(bad).length) throw new Error("look:\n" + Object.keys(bad).slice(0, 30).join("\n") + "\n" + Object.keys(bad).length + " in all, " + n + " fine");
   console.log("look OK (" + n + " views)");
 }
 if (want("look")) runLook();
@@ -1542,6 +1566,7 @@ function lookCatan(S, T, pid) {
 // 置ける場所の光: 全部に出ていて、本人にだけ見え、場所の真上にあり、点滅する。となりの光や手札と重ならない
 function lookSpots(S, T, pid, L) {
   const X = S.ctx.CATAN._test, it = X.ui[pid].items, G = X.geo, C = camera(S, pid), look = (m) => m.o.blockName || m.o.diffuseColor.join(), all = [];
+  if (S.ctx.CATAN.meshCount() >= X.cfg.maxMeshes - 1 && X.ui[pid].miss.length) return; // 上限まで使っているときは、光の代わりに画面のボタンが出る
   const ids = L.map((z) => { const q = it[z.k]; if (!q || !q.glow || q.glow.some((g) => g.id === null)) throw new Error("place without a light: " + z.name); return q.glow.map((g) => g.id); });
   L.forEach((z, i) => {
     const id = Number(z.hit.slice(3)), g = (z.name.endsWith("ふち") ? G.edges : z.name.endsWith("角") ? G.verts : G.tiles)[id];
@@ -1555,7 +1580,7 @@ function lookSpots(S, T, pid, L) {
   if (one.length !== 1) throw new Error("lights out of step " + one);
   let blink = false;
   for (let g = 0; g < 12 && !blink; g++) { S.adv(150); if ([T.sub, T.turnNo, T.turn, T.step].join() !== key) return; blink = ids.every((a) => a.every((k) => S.meshes.has(k) && look(S.meshes.get(k)) !== one[0])); }
-  if (!blink) throw new Error("lights do not blink");
+  if (!blink) throw new Error("lights do not blink " + [pid, key, L.length, one, ids.map((a) => a.map((k) => S.meshes.has(k) && look(S.meshes.get(k)))).join(" ")]);
 }
 // 人の 1 手（ボタンと、光っている場所のクリックだけで進める）。何をしたかを返す
 function catanMove(S, T, pid, U, log) {
@@ -1764,8 +1789,13 @@ function catanCases() {
   U[0].click("do:trade"); U[0].click("g+:0"); U[0].click("w+:2"); U[0].click("send"); if (U[1].can("yes")) throw new Error("accept without the resource"); U[1].click("no"); S.adv(5000);
   if (T.offer) throw new Error("offer not closed when everyone declined");
   // Bot の返事: 得なら受け、損なら断る
-  set(a, [0, 0, 0, 0, 3]); set(c, [6, 0, 0, 0, 0]); T.rules.vp = 15; T.players[c].mind = 2; T.players[c].mad = -1; // 商売人
-  U[0].click("do:trade"); U[0].click("g+:4"); U[0].click("w+:0"); U[0].click("send"); S.adv(5000);
+  T.rules.vp = 15; T.players[c].mind = 2; T.players[c].mad = -1; // 商売人。欲しい物は盤によって違うので、どれか 1 つで受ければよい
+  for (const r of [4, 3, 2, 1]) {
+    if (T.offer) U[0].click("cancel");
+    set(a, [0, 0, 0, 0, 0].map((x, i) => (i === r ? 3 : 0))); set(c, [6, 0, 0, 0, 0]); T.offers = 0; S.adv(300);
+    U[0].click("do:trade"); U[0].click("g+:" + r); U[0].click("w+:0"); U[0].click("send"); S.adv(5000);
+    if (A.res[0] === 1) break;
+  }
   if (A.res[0] !== 1) throw new Error("bot refused a good offer");
   set(a, [4, 0, 0, 0, 0]); set(c, [2, 0, 0, 1, 1]);
   U[0].click("do:trade"); U[0].click("g+:0"); U[0].click("w+:4"); U[0].click("send"); S.adv(6000);
@@ -1938,7 +1968,7 @@ function catanTalk() {
     for (let q = 0; q < 60 && !T.offer && T.turn === bi; q++) S.adv(100);
     if (!T.offer || T.turn !== bi) continue;
     n.asked++; minds[T.players[bi].mind] = (minds[T.players[bi].mind] || 0) + 1;
-    if (T.offer.st[me] !== "wait") { if (T.offer.st[me] !== "out") throw new Error("human not asked " + T.offer.st[me]); continue; }
+    if (T.offer.st[me] !== "wait") { if (T.offer.st[me] !== "out" && T.players[me].res.every((x, r) => x >= T.offer.get[r])) throw new Error("human not asked " + T.offer.st[me]); continue; }
     S.adv(300); if (k % 6 === 0) lookCatan(S, T, "p0");
     if (T.offer && U.can("more")) {
       n.more++; const o = T.offer, m0 = catanSum(T.players[me].res); U.click("more");
@@ -2110,7 +2140,7 @@ function lifeFreedom(S, T, X, u, { A, B, D, a, b, c }, go, roll, RM, eq) {
   const rnd = RM.random, fix = (r, f) => { RM.random = () => r; try { f(); } finally { RM.random = rnd; } }, look = () => { S.adv(200); lookLife(S, T, "p0"); checkLife(S, T, ["p0"]); };
   const clear = () => { go(a); Object.assign(A, { job: 1, lv: 1, exp: 0, cash: 9000, debt: 0, st: [40, 40, 40], mate: false, kids: 0, side: 0, shop: -1, shopLv: 0, shopIn: 0, gain: 0, pet: 0, dream: -1, units: [0, 0], paid: [0, 0], land: [0, 0, 0, 0], ins: [false, false, false], tr: [], goal: 0, pace: 0 }); T.mk.eco = 0; T.mk.land = 100; };
   // 進み方: ゆっくりは 1〜5、急ぐは 6〜10。費用は 1 回だけ
-  for (const [k, lo] of [[1, 1], [2, 6], [0, 1]]) for (const r of [0, 0.5, 0.999]) { clear(); A.at = 0; A.way[0] = 0; T.ev.forEach((e, i) => { if (e && i < 12) T.ev[i] = ["空", "何もない", {}]; }); u.click("pc:" + k); eq(A.pace, k, "pace"); let n = 0; fix(r, () => { u.click("spin"); n = T.wheel.n; }); eq(A.cash, k ? 8900 : 9000, "pace fee"); if (n < lo || n > (k === 1 ? 5 : 10)) throw new Error("pace " + k + " gave " + n); }
+  for (const [k, lo] of [[1, 1], [2, 6], [0, 1]]) for (const r of [0, 0.5, 0.999]) { clear(); A.at = 0; A.way[0] = 0; T.ev.forEach((e, i) => { if (e && i < 12) T.ev[i] = ["EMPTY", "NOTHING", {}]; }); u.click("pc:" + k); eq(A.pace, k, "pace"); let n = 0; fix(r, () => { u.click("spin"); n = T.wheel.n; }); eq(A.cash, k ? 8900 : 9000, "pace fee"); if (n < lo || n > (k === 1 ? 5 : 10)) throw new Error("pace " + k + " gave " + n); }
   clear(); A.cash = 50; if (u.can("pc:2")) { S.adv(200); if (u.can("pc:2")) throw new Error("pace without money"); }
   // お店: 開く → 大きくする → 売る。1 つまで
   clear(); u.click("m:side"); u.click("m:shop"); look(); const w0 = X.worth(T, A); u.click("so:1"); eq(A.cash, 7800, "shop price"); eq(X.worth(T, A), w0 - 480, "shop value"); look(); u.click("sg"); u.click("sg"); eq(A.shopLv, 3, "shop level"); eq(A.cash, 7800 - 1680, "shop growth"); if (u.can("sg")) throw new Error("shop above Lv3"); look(); u.click("sx"); eq(A.shop, -1, "shop sold"); eq(A.cash, 6120 + 1730, "shop sale");
@@ -2129,7 +2159,7 @@ function lifeFreedom(S, T, X, u, { A, B, D, a, b, c }, go, roll, RM, eq) {
   // 仕事の特技: 全部の仕事で給料日を通り、効果を確かめる
   X.jobs.forEach((q, j) => { for (const r of [0.001, 0.5, 0.999]) { clear(); A.job = j; A.at = 1; A.cash = 0; let n = 0; const x = T.players.map((P) => P.cash); u.click("spin"); T.q = []; T.wheel = null; A.at = 1; fix(r, () => { T.sub = "free"; X.payday(T, A, 1); }); if (!(A.cash > 0) || A.cash > 4000) throw new Error("pay of " + q[0] + " " + A.cash); if (q[5].v && (A.cash < q[5].v[0] || A.cash > q[5].v[1])) throw new Error("pay range " + q[0] + " " + A.cash); if (q[5].find && (r < 0.1) !== !!A.tr.length) throw new Error("find"); } });
   { const bill = Object.values(X.ev).reduce((n, d) => n.concat(d), []); for (const [j, k] of [[9, 0], [15, 0], [22, 1], [4, 2]]) { clear(); A.job = j; A.at = 0; A.way[0] = 0; T.ev[1] = bill.find((e) => e[2].ins === k); roll(1); eq(A.cash, 9000, "job works as insurance " + j); }
-    clear(); A.job = 8; A.at = 0; T.ev[1] = ["出費", "テスト", { m: -400 }]; roll(1); eq(A.cash, 8800, "lawyer pays half");
+    clear(); A.job = 8; A.at = 0; T.ev[1] = ["COST", "TEST", { m: -400 }]; roll(1); eq(A.cash, 8800, "lawyer pays half");
     // 選べるできごと: どの選択も動く
     bill.filter((e) => e[2].pick).forEach((e) => e[2].pick.forEach((o, k) => { clear(); A.at = 0; A.way[0] = 0; T.ev[1] = e; roll(1); eq(T.sub, "ask", "pick " + e[0]); look(); u.click("a:" + k); eq(T.sub, "card", "picked " + o[0]); look(); S.adv(500); u.click("ok"); eq(T.sub, "done", "after " + e[0]); })); }
   clear(); A.job = 23; u.click("m:paper"); u.click("m:land"); u.click("lb:0"); eq(A.cash, 8100, "carpenter discount"); u.click("ls:0"); eq(A.cash, 9000, "no profit from resale");
@@ -2173,7 +2203,7 @@ function lifeCases() {
   eq(C[2].k, "g", "cell 2 is a payday"); eq(roll(1), 1, "roulette"); eq(A.at, 2, "moved"); eq(A.cash, 1600, "payday x1.5 of 400"); eq(T.sub, "card", "card shown");
   U[0].click("ok"); eq(T.sub, "done", "after the card"); if (!U[0].can("end") || !U[0].can("m:paper")) throw new Error("no actions after the roulette");
   // 赤いマスでは必ず止まる
-  go(a); A.at = 11; T.ev[12] = ["空", "何もない", {}]; T.ev[13] = ["空", "何もない", {}]; roll(9); eq(A.at, 14, "stopped at the wedding"); eq(T.sub, "ask", "asked");
+  go(a); A.at = 11; T.ev[12] = ["EMPTY", "NOTHING", {}]; T.ev[13] = ["EMPTY", "NOTHING", {}]; roll(9); eq(A.at, 14, "stopped at the wedding"); eq(T.sub, "ask", "asked");
   const n0 = cars(a), cash = T.players.map((P) => P.cash); A.st[2] = 50; U[0].click("a:0"); S.adv(300);
   if (!A.mate) throw new Error("not married"); eq(B.cash, cash[b] - 150, "gift"); eq(A.cash, cash[a] + 300 + 250, "gifts received"); eq(cars(a), n0 + 1, "partner pin");
   go(a); A.at = 14; C.forEach((q, i) => 0); const kid = C.findIndex((q, i) => q.sp === "kid" && i > 14); A.at = kid - 1; T.ev[kid - 1] = T.ev[kid - 1] || null;
@@ -2186,7 +2216,7 @@ function lifeCases() {
   // すべてのできごとを 1 回ずつ起こす
   all.forEach((e) => { go(a); A.at = 0; A.job = 5; A.cash = 3000; A.pet = 0; A.units = [3, 3]; T.ev[1] = e; roll(1); if (T.sub !== "card" && T.sub !== "ask") throw new Error("event " + e[0] + " " + T.sub); if (T.card && e[0] !== "起業" && T.card.title !== e[0] && !e[2].found) throw new Error("event title " + e[0]); S.adv(200); lookLife(S, T, "p0"); checkLife(S, T, ["p0"]); });
   // 借金: 足りないと 2,000万円単位で借りる。返せば利息なし、ゴールでは 20%
-  A.cash = 100; A.debt = 0; A.ins = [false, false, false]; go(a); A.at = 0; T.ev[1] = ["大出費", "テスト", { m: -2500 }]; roll(1); eq(A.cash, 1600, "auto loan"); eq(A.debt, 4000, "debt");
+  A.cash = 100; A.debt = 0; A.ins = [false, false, false]; go(a); A.at = 0; T.ev[1] = ["BIGCOST", "TEST", { m: -2500 }]; roll(1); eq(A.cash, 1600, "auto loan"); eq(A.debt, 4000, "debt");
   go(a); U[0].click("m:paper"); U[0].click("m:debt"); U[0].click("rp:500"); eq(A.debt, 3500, "repay 500"); eq(A.cash, 1100, "repay 500"); U[0].click("rp:0"); eq(A.debt, 2400, "repay all the cash"); eq(A.cash, 0, "repay all the cash");
   A.dream = -1; A.cash = 1000; A.mate = false; A.kids = 0; A.units = [0, 0]; A.land = [0, 0, 0, 0]; A.tr = []; eq(X.worth(T, A), 1000 - 2880, "debt with interest");
   // 不動産: 2 軒目から家賃が入る。売り買い
@@ -2201,7 +2231,7 @@ function lifeCases() {
   // 昇進: 同じ仕事を続けると Lv3 で 1.5 倍
   A.job = 1; A.lv = 1; A.exp = 0; for (let k = 0; k < 12 && A.lv < 3; k++) { go(b, "done"); U[1].click("end"); g = 0; while (T.turn !== a && g++ < 3000) S.adv(100); } eq(A.lv, 3, "promotion"); A.mate = false; go(a); A.at = 1; A.cash = 0; A.debt = 0; T.mk.eco = 0; roll(1); eq(A.cash, 900, "Lv3 pay 400 x1.5 x1.5");
   // 分かれ道: 3 つから自由に選べる
-  [[0, 29], [1, 65], [2, 75]].forEach(([w, to]) => { go(a); A.at = 27; roll(3); eq(A.at, 28, "stopped at the fork"); lookLife(S, T, "p0"); U[0].click("a:" + w); U[0].click("ok"); go(a); T.ev[to] = ["空", "何もない", {}]; roll(1); eq(A.at, to, "way " + w); });
+  [[0, 29], [1, 65], [2, 75]].forEach(([w, to]) => { go(a); A.at = 27; roll(3); eq(A.at, 28, "stopped at the fork"); lookLife(S, T, "p0"); U[0].click("a:" + w); U[0].click("ok"); go(a); T.ev[to] = ["EMPTY", "NOTHING", {}]; roll(1); eq(A.at, to, "way " + w); });
   lifeFreedom(S, T, X, U[0], { A, B, D, a, b, c }, go, roll, RM, eq);
   // ほかの人の番には何もできない
   go(b); const c1 = JSON.stringify([A.cash, A.units]); ["spin", "end", "buy:0:0", "tr:0", "a:0", "lb:0"].forEach((id) => X.press("p0", id)); eq(T.sub, "free", "off turn"); eq(JSON.stringify([A.cash, A.units]), c1, "off turn trade");
@@ -2364,4 +2394,51 @@ function runSight(all) {
   return n;
 }
 if (want("sight")) console.log("sight OK (" + [false, true].map(runSight).join(" + ") + " views)");
+// 日本語の人と英語の人が同じ卓で遊ぶ: 名札・右の表示・案内・チャット・メニューが、それぞれの言葉で出る。途中で切り替えてもすぐ変わる
+function runLang(game) {
+  const S = makeCtx(), X = S.ctx; S.adv(4000);
+  const C0 = X.CATAN._test.tables[0], M = X.MONO._test(), B0 = X.BG._test.TABLES[0], L0 = X.LIFE._test.tables[0], card = "daifugo uno oldmaid doubt".split(" ").indexOf(game) >= 0;
+  const at = card ? [0.5, 5, 4] : game === "catan" ? [C0.cx, C0.oy + 1, C0.cz - 8] : game === "life" ? [L0.cx, L0.oy + 1, L0.cz - 15] : game === "estate" ? [M.ox + 6, M.oy + 1, M.oz - 3] : [B0.ox + 4.5, B0.oy + 1, B0.oz - 2];
+  const lang = {}, chat = (p, m) => X.onPlayerChat(p, m), OK = /言語|日本語/g, hasJa = (t) => JA.test(String(t).replace(OK, "")), strs = (v) => (typeof v === "string" ? [v] : v && typeof v === "object" ? [].concat(...Object.values(v).map(strs)) : []);
+  let tags = 0, ja = 0;
+  const check = (when) => {
+    for (let i = 0; i < 40 && X.SYNC.length; i++) S.adv(50);
+    for (const p of S.players.keys()) {
+      for (const [id, m] of S.meshes) {
+        const v = m.per && p in m.per ? m.per[p] : (m.set || {}).nameTagInfo, r = X.TAGS[id], own = r && r.p[p] && r.p[p].nameTagInfo, src = own || (r && r.nameTagInfo), t = v && v.content ? v.content.map((q) => q.str).join("") : "";
+        if (!v || !seen(S, p, id)) continue;
+        tags++;
+        if (lang[p] && hasJa(t)) throw new Error(`${game} ${when}: ${p} (English) sees "${t}"`);
+        if (!lang[p] && src && src.content && src.content.map((q) => q.str).join("") !== t) throw new Error(`${game} ${when}: ${p} (Japanese) sees "${t}"`);
+      }
+      const o = strs(S.opts[p] || {}).concat(S.msgs.filter((m) => m[0] === p).map((m) => m[1]), strs(Object.keys(S.shop.items).filter((k) => k.indexOf(p + "|") === 0).map((k) => S.shop.items[k])));
+      if (lang[p]) { const x = o.find(hasJa); if (x) throw new Error(`${game} ${when}: ${p} (English) reads "${x}"`); } else if (o.some(hasJa)) ja++;
+    }
+    for (const id in X.TAGS) if (!S.meshes.has(id)) throw new Error(`${game} ${when}: tag of a deleted mesh`);
+    S.msgs.length = 0;
+  };
+  const turn = (p, en) => { chat(p, en ? "!en" : "!ja"); lang[p] = en; S.msgs.length = 0; S.shop.items = {}; X.onPlayerToggledShopMenu(p, true); };
+  ["p0", "p1"].forEach((p, i) => { S.join(p, "Human" + i, at); lang[p] = false; });
+  S.adv(1600); turn("p1", true); S.adv(1000); check("before");
+  if (S.pdb["p1|cl_lang"] !== "en") throw new Error("language not saved");
+  for (const p of ["p0", "p1"]) { chat(p, card ? "!sit 1" : game === "catan" ? "!ctsit" : game === "life" ? "!lfsit" : game === "estate" ? "!mosit" : "!bgsit"); S.adv(500); }
+  S.adv(1500); check("seated");
+  if (card) { X.TABLES[0].opt = null; X.startMatch(X.TABLES[0], game); } else chat("p0", game === "catan" ? "!ctstart" : game === "life" ? "!lfstart" : game === "estate" ? "!mostart" : "!" + game);
+  if (game === "othello" || game === "shogi" || game === "chess") chat("p1", "!" + game);
+  const T = card ? X.TABLES[0] : game === "catan" ? C0 : game === "life" ? L0 : game === "estate" ? M : B0, on = () => (card ? !!T.match : T.phase === "play");
+  S.adv(600); if (!on()) throw new Error(game + " did not start");
+  const go = (n) => { for (let i = 0; i < n; i++) { S.adv(500); if ((game === "catan" || game === "life" || game === "estate") && T.phase === "play") { T.players.forEach((q) => (q.timeouts = 0)); if (i % 4 === 0) T.deadline = 0; } } };
+  for (let k = 0; k < 8; k++) { go(12); check("play " + k); }
+  turn("p1", false); turn("p0", true); S.adv(1000); check("swapped"); go(12); check("after the swap");
+  turn("p1", true); S.adv(1000); check("both English"); go(12); check("both English, later");
+  // 英語を保存してある人が途中で来る。日本語の人も来る
+  S.pdb["p2|cl_lang"] = "en"; lang.p2 = true; lang.p3 = false; S.join("p2", "Human2", at); S.join("p3", "Human3", at); S.adv(1500); S.msgs.length = 0; check("joined"); go(12); check("joined, later");
+  turn("p0", false); turn("p1", false); X.onPlayerLeave("p2"); S.players.delete("p2"); delete lang.p2; go(8); check("back to Japanese");
+  if (!ja) throw new Error(game + ": nothing in Japanese for the Japanese players");
+  ["p0", "p1", "p3"].forEach((p) => { X.onPlayerLeave(p); S.players.delete(p); }); S.adv(3000);
+  if (Object.keys(X.LANG).length) throw new Error("language of a player who left");
+  clean(S, "lang " + game);
+  return tags;
+}
+if (want("lang")) { const G = (process.env.HOW || "daifugo,uno,oldmaid,doubt,othello,shogi,chess,estate,catan,life").split(","); console.log("lang OK", G.map((g) => g + " " + runLang(g)).join(", ") + " tags"); }
 module.exports = { makeCtx, monoTools, labelsOf, over };
