@@ -1915,9 +1915,10 @@ function checkLife(S, T, pids) {
   const X = S.ctx.LIFE._test, bad = (m) => { throw new Error("life: " + m + " " + [T.phase, T.sub, T.no]); };
   if (T.phase === "play" || T.phase === "over") {
     T.players.forEach((P) => {
-      const n = [P.cash, P.debt, P.at, P.job, P.lv, P.kids, P.side].concat(P.st, P.units, P.paid, P.land);
+      const n = [P.cash, P.debt, P.at, P.job, P.lv, P.kids, P.side, P.shop + 1, P.shopLv, P.shopIn, P.dream + 1, P.pace].concat(P.st, P.units, P.paid, P.land);
       if (n.some((x) => typeof x !== "number" || !isFinite(x) || x < 0 || Math.round(x) !== x)) bad("bad number " + JSON.stringify(P));
       if (P.st.some((x) => x > 100) || P.kids > 4 || P.lv < 1 || P.lv > 3 || P.side > 3 || P.at >= X.cell.length || P.land.reduce((a, b) => a + b) > 6) bad("limit " + JSON.stringify(P));
+      if (P.shopLv > 3 || (P.shop >= 0) !== !!P.shopLv || !isFinite(P.gain)) bad("shop " + JSON.stringify(P));
       if (P.kids && !P.mate) bad("child without a partner");
       if ((P.at === 59) !== !!P.goal && !(T.turn === T.players.indexOf(P) && (T.sub === "move" || T.sub === "card"))) bad("goal flag " + P.at + " " + P.goal);
     });
@@ -1974,11 +1975,11 @@ function lifeMove(S, T, pid, u, log) {
   }
   const L = u.zones().filter((z) => !z.off && !/^(leave|help|spin|end)$/.test(z.hit));
   const z = pick(L); if (!z) return false;
-  const c0 = P.cash, w0 = X.worth(T, P), a = z.hit.split(":"), p = a[0] === "buy" || a[0] === "sell" ? Math.max(1, Math.round(a[1] === "1" ? T.mk.coin : T.mk.stock)) : 0, had = P.units.slice(), no = T.no;
+  const sum = () => X.worth(T, P) - (X.dreamOk(T, P) ? X.cfg.dreamBonus : 0), c0 = P.cash, w0 = sum(), a = z.hit.split(":"), p = a[0] === "buy" || a[0] === "sell" ? Math.max(1, Math.round(a[1] === "1" ? T.mk.coin : T.mk.stock)) : 0, had = P.units.slice(), no = T.no;
   hit(z.hit);
   if (T.no !== no || T.phase !== "play") return true;
-  if (p) { const d = P.units[a[1]] - had[a[1]]; if (!d || (d > 0) !== (a[0] === "buy") || P.cash !== c0 - d * p || X.worth(T, P) !== w0) throw new Error("trade " + z.hit + " " + [d, p, c0, P.cash]); }
-  if (a[0] === "rp" && !(P.cash < c0 && X.worth(T, P) >= w0)) throw new Error("repay " + [c0, P.cash]);
+  if (p) { const d = P.units[a[1]] - had[a[1]]; if (!d || (d > 0) !== (a[0] === "buy") || P.cash !== c0 - d * p || sum() !== w0) throw new Error("trade " + z.hit + " " + [d, p, c0, P.cash]); }
+  if (a[0] === "rp" && !(P.cash < c0 && sum() >= w0)) throw new Error("repay " + [c0, P.cash]);
   return true;
 }
 function runLife(iter, humans, log) {
@@ -2024,7 +2025,7 @@ function runLife(iter, humans, log) {
   if (T.phase !== "over") throw new Error("life did not finish " + T.sub);
   if (!time && !T.players.every((P) => P.goal)) throw new Error("finished before everyone reached the goal");
   // 最終精算: 内わけの合計と順位
-  T.result.forEach((r, i) => { const P = T.players[i]; if (r.cash + r.land + r.paper + r.tr + r.kids + r.debt !== r.sum || r.kids !== P.kids * 1000 || r.debt !== -Math.round(P.debt * 1.2)) throw new Error("result " + JSON.stringify(r)); });
+  T.result.forEach((r, i) => { const P = T.players[i]; if (r.cash + r.land + r.paper + r.tr + r.kids + r.dream + r.debt !== r.sum || r.kids !== P.kids * 1000 || r.debt !== -Math.round(P.debt * 1.2)) throw new Error("result " + JSON.stringify(r)); });
   if (T.rank.some((i, k) => k && T.result[T.rank[k - 1]].sum < T.result[i].sum)) throw new Error("life rank");
   T.players.forEach((p, i) => { if (!p.pid) return; const q = (k) => S.pdb[Object.keys(S.pdb).find((x) => x.startsWith(p.pid + "|") && x.endsWith(k))] || 0, w = i === T.rank[0] ? 1 : 0; if (q("life_play") !== 1 || q("life_win") !== w || q("coins") !== 100 * w || q("life_best") !== Math.max(0, T.result[i].sum)) throw new Error("life reward " + [q("life_play"), q("life_win"), q("coins"), q("life_best"), T.result[i].sum]); });
   S.adv(400); pids.forEach((p) => lookLife(S, T, p));
@@ -2038,6 +2039,40 @@ function runLife(iter, humans, log) {
   if (S.msgs.some((m) => EMOJI.test(m[1]))) throw new Error("emoji in chat: " + S.msgs.find((m) => EMOJI.test(m[1]))[1]);
   clean(S, "life");
   return { maxM, looks, turns: T.no, ways: Object.keys(ways).length };
+}
+// 自由な行動: 進み方・お店・暮らし・勝負・昇進試験・仕事の特技・人生の目標・選べるできごと
+function lifeFreedom(S, T, X, u, { A, B, D, a, b, c }, go, roll, RM, eq) {
+  const rnd = RM.random, fix = (r, f) => { RM.random = () => r; try { f(); } finally { RM.random = rnd; } }, look = () => { S.adv(200); lookLife(S, T, "p0"); checkLife(S, T, ["p0"]); };
+  const clear = () => { go(a); Object.assign(A, { job: 1, lv: 1, exp: 0, cash: 9000, debt: 0, st: [40, 40, 40], mate: false, kids: 0, side: 0, shop: -1, shopLv: 0, shopIn: 0, gain: 0, pet: 0, dream: -1, units: [0, 0], paid: [0, 0], land: [0, 0, 0, 0], ins: [false, false, false], tr: [], goal: 0, pace: 0 }); T.mk.eco = 0; T.mk.land = 100; };
+  // 進み方: ゆっくりは 1〜5、急ぐは 6〜10。費用は 1 回だけ
+  for (const [k, lo] of [[1, 1], [2, 6], [0, 1]]) for (const r of [0, 0.5, 0.999]) { clear(); A.at = 0; A.way[0] = 0; T.ev.forEach((e, i) => { if (e && i < 12) T.ev[i] = ["空", "何もない", {}]; }); u.click("pc:" + k); eq(A.pace, k, "pace"); let n = 0; fix(r, () => { u.click("spin"); n = T.wheel.n; }); eq(A.cash, k ? 8900 : 9000, "pace fee"); if (n < lo || n > (k === 1 ? 5 : 10)) throw new Error("pace " + k + " gave " + n); }
+  clear(); A.cash = 50; if (u.can("pc:2")) { S.adv(200); if (u.can("pc:2")) throw new Error("pace without money"); }
+  // お店: 開く → 大きくする → 売る。1 つまで
+  clear(); u.click("m:side"); u.click("m:shop"); look(); const w0 = X.worth(T, A); u.click("so:1"); eq(A.cash, 7800, "shop price"); eq(X.worth(T, A), w0 - 480, "shop value"); look(); u.click("sg"); u.click("sg"); eq(A.shopLv, 3, "shop level"); eq(A.cash, 7800 - 1680, "shop growth"); if (u.can("sg")) throw new Error("shop above Lv3"); look(); u.click("sx"); eq(A.shop, -1, "shop sold"); eq(A.cash, 6120 + 1730, "shop sale");
+  // 暮らし: 1 ターンに 1 つ
+  clear(); u.click("m:life"); look(); if (u.can("li:1")) throw new Error("child without marriage"); fix(0, () => u.click("li:0")); eq(A.mate, true, "found a partner"); if (u.can("li:3")) throw new Error("two life actions"); look();
+  go(a); u.click("m:life"); u.click("li:1"); eq(A.kids, 1, "child"); go(a); A.kids = 4; u.click("m:life"); S.adv(200); if (u.can("li:1")) throw new Error("five children"); u.click("li:4"); eq(A.pet, 1, "pet"); go(a); u.click("m:life"); if (u.can("li:4")) throw new Error("two pets");
+  { const n = A.cash; u.click("li:5"); eq(A.cash, n, "helping is free"); go(a); u.click("m:life"); fix(0, () => u.click("li:3")); eq(A.cash, n + 4900, "first prize"); go(a); const m = A.cash; u.click("m:life"); fix(0.99, () => u.click("li:3")); eq(A.cash, m - 100, "losing ticket"); }
+  // 勝負: 合計は変わらない。人は「受ける」にしたときだけ相手になる。Bot は不利すぎる勝負を受けない
+  clear(); B.cash = D.cash = 5000; B.goal = D.goal = 0; B.open = false; B.hitNo = D.hitNo = 0; B.st = [40, 40, 40]; D.st = [40, 40, 40]; u.click("m:meet"); look();
+  if (u.can("vs:" + b)) throw new Error("duel with a person who said no"); u.click("vs:" + c); look(); u.click("bet:1000"); fix(0, () => u.click("du:0")); eq(A.cash, 10000, "duel won"); eq(D.cash, 4000, "duel lost"); if (u.can("du:0")) throw new Error("two duels");
+  go(a); D.hitNo = 0; D.st = [0, 40, 40]; A.st[0] = 100; u.click("m:meet"); u.click("vs:" + c); if (u.can("du:0") || !u.can("du:1")) throw new Error("bot takes a hopeless duel");
+  B.open = true; go(a); u.click("m:meet"); u.click("vs:" + b); fix(0.99, () => u.click("du:1")); eq(A.cash, 9000, "duel lost to a person"); eq(B.cash, 6000, "person won"); go(a); u.click("m:meet"); if (u.can("vs:" + b)) throw new Error("same person twice in a round"); { const o = A.open; u.click("open"); eq(A.open, !o, "duel switch"); }
+  // 昇進試験と借り入れ
+  clear(); u.click("m:job"); u.click("j:1"); look(); fix(0, () => u.click("exam")); eq(A.lv, 2, "exam"); eq(A.cash, 8800, "exam fee"); if (u.can("exam")) throw new Error("two exams");
+  clear(); u.click("m:paper"); u.click("m:debt"); look(); u.click("br"); u.click("br"); eq(A.debt, 4000, "borrowed"); eq(A.cash, 13000, "borrowed"); if (u.can("br")) throw new Error("no loan limit");
+  // 仕事の特技: 全部の仕事で給料日を通り、効果を確かめる
+  X.jobs.forEach((q, j) => { for (const r of [0.001, 0.5, 0.999]) { clear(); A.job = j; A.at = 1; A.cash = 0; let n = 0; const x = T.players.map((P) => P.cash); u.click("spin"); T.q = []; T.wheel = null; A.at = 1; fix(r, () => { T.sub = "free"; X.payday(T, A, 1); }); if (!(A.cash > 0) || A.cash > 4000) throw new Error("pay of " + q[0] + " " + A.cash); if (q[5].v && (A.cash < q[5].v[0] || A.cash > q[5].v[1])) throw new Error("pay range " + q[0] + " " + A.cash); if (q[5].find && (r < 0.1) !== !!A.tr.length) throw new Error("find"); } });
+  { const bill = Object.values(X.ev).reduce((n, d) => n.concat(d), []); for (const [j, k] of [[9, 0], [15, 0], [22, 1], [4, 2]]) { clear(); A.job = j; A.at = 0; A.way[0] = 0; T.ev[1] = bill.find((e) => e[2].ins === k); roll(1); eq(A.cash, 9000, "job works as insurance " + j); }
+    clear(); A.job = 8; A.at = 0; T.ev[1] = ["出費", "テスト", { m: -400 }]; roll(1); eq(A.cash, 8800, "lawyer pays half");
+    // 選べるできごと: どの選択も動く
+    bill.filter((e) => e[2].pick).forEach((e) => e[2].pick.forEach((o, k) => { clear(); A.at = 0; A.way[0] = 0; T.ev[1] = e; roll(1); eq(T.sub, "ask", "pick " + e[0]); look(); u.click("a:" + k); eq(T.sub, "card", "picked " + o[0]); look(); S.adv(500); u.click("ok"); eq(T.sub, "done", "after " + e[0]); })); }
+  clear(); A.job = 23; u.click("m:paper"); u.click("m:land"); u.click("lb:0"); eq(A.cash, 8100, "carpenter discount"); u.click("ls:0"); eq(A.cash, 9000, "no profit from resale");
+  // 人生の目標: 達成したときだけ 2,000万円
+  const make = [{ mate: true, kids: 3 }, { land: [4, 0, 0, 0] }, { st: [80, 0, 0] }, { st: [0, 80, 0] }, { st: [0, 0, 80] }, { job: 26 }, { tr: [0, 0, 0] }, { gain: 1000 }, { shop: 0, shopLv: 3, shopIn: 960 }]; eq(make.length, X.dreams.length, "dreams");
+  make.forEach((m, i) => { clear(); A.dream = i; if (X.dreamOk(T, A)) throw new Error("goal met at once " + i); Object.assign(A, m); if (!X.dreamOk(T, A)) throw new Error("goal " + i); const w = X.worth(T, A); A.dream = -1; eq(w - X.worth(T, A), 2000, "goal bonus"); });
+  clear(); A.at = 0; T.ev[1] = null; X.press("p0", "zz");
+  for (const i of [1]) { let n = 0; Object.values(X.ev).forEach((d) => d.forEach((e) => { if (!n && e[0] === "ポイ活") { T.ev[i] = e; n = 1; } })); }
 }
 // 決まった場面: 盤の形、道、給料、結婚と車のピン、保険、借金、分かれ道、転職、時間切れ、退席と途中参加、時間制限
 function lifeCases() {
@@ -2054,7 +2089,7 @@ function lifeCases() {
     while (P.at !== 59 && g++ < 90) { const o = C[P.at]; P.at = X.next(P); const q = C[P.at]; seenCells.push(P.at); const dx = Math.abs(q.x - o.x), dz = Math.abs(q.z - o.z); if (!((dx <= 3 && dz < 2) || (dz <= 2 && dx < 3) || (dx === 3 && dz === 0))) throw new Error("road gap " + seenCells.slice(-2) + " " + [dx, dz]); }
     if (P.at !== 59 || [6, 14, 23, 28, 45, 50].some((x) => seenCells.indexOf(x) < 0)) throw new Error("road " + [w0, w1] + ": " + seenCells);
   }
-  const all = Object.values(X.ev).reduce((a, d) => a.concat(d), []); if (all.length < 50 || new Set(all.map((e) => e[0])).size !== all.length || X.jobs.length !== 12) throw new Error("events " + all.length + " jobs " + X.jobs.length);
+  const all = Object.values(X.ev).reduce((a, d) => a.concat(d), []); if (all.length < 50 || new Set(all.map((e) => e[0])).size !== all.length || X.jobs.length !== 30 || X.tabs.reduce((n, t) => n.concat(t[1]), []).sort((x, y) => x - y).join() !== X.jobs.map((j, i) => i).join()) throw new Error("events " + all.length + " jobs " + X.jobs.length);
   if (all.some((e) => EMOJI.test(e[0] + e[1]))) throw new Error("emoji in an event");
   eq(X.yen(12500), "1億2,500万円", "yen"); eq(X.yen(500), "500万円", "yen"); eq(X.yen(-20000), "-2億円", "yen"); eq(X.yen(0), "0万円", "yen");
 
@@ -2084,17 +2119,17 @@ function lifeCases() {
   const bill = all.filter((e) => e[2].ins != null); if (new Set(bill.map((e) => e[2].ins)).size !== 3) throw new Error("insurance events");
   bill.forEach((e) => { for (const on of [false, true]) { go(a); A.at = 0; A.cash = 5000; A.debt = 0; A.ins = [on, on, on]; T.ev[1] = e; A.way[0] = 0; roll(1); eq(A.cash < 5000, !on, "insurance " + e[0]); } });
   // すべてのできごとを 1 回ずつ起こす
-  all.forEach((e) => { go(a); A.at = 0; A.job = 5; A.cash = 3000; A.units = [3, 3]; T.ev[1] = e; roll(1); if (T.sub !== "card" && T.sub !== "ask") throw new Error("event " + e[0] + " " + T.sub); if (T.card && e[0] !== "起業" && T.card.title !== e[0] && !e[2].found) throw new Error("event title " + e[0]); S.adv(200); lookLife(S, T, "p0"); checkLife(S, T, ["p0"]); });
+  all.forEach((e) => { go(a); A.at = 0; A.job = 5; A.cash = 3000; A.pet = 0; A.units = [3, 3]; T.ev[1] = e; roll(1); if (T.sub !== "card" && T.sub !== "ask") throw new Error("event " + e[0] + " " + T.sub); if (T.card && e[0] !== "起業" && T.card.title !== e[0] && !e[2].found) throw new Error("event title " + e[0]); S.adv(200); lookLife(S, T, "p0"); checkLife(S, T, ["p0"]); });
   // 借金: 足りないと 2,000万円単位で借りる。返せば利息なし、ゴールでは 20%
   A.cash = 100; A.debt = 0; A.ins = [false, false, false]; go(a); A.at = 0; T.ev[1] = ["大出費", "テスト", { m: -2500 }]; roll(1); eq(A.cash, 1600, "auto loan"); eq(A.debt, 4000, "debt");
   go(a); U[0].click("m:paper"); U[0].click("m:debt"); U[0].click("rp:500"); eq(A.debt, 3500, "repay 500"); eq(A.cash, 1100, "repay 500"); U[0].click("rp:0"); eq(A.debt, 2400, "repay all the cash"); eq(A.cash, 0, "repay all the cash");
-  A.cash = 1000; A.mate = false; A.kids = 0; A.units = [0, 0]; A.land = [0, 0, 0, 0]; A.tr = []; eq(X.worth(T, A), 1000 - 2880, "debt with interest");
+  A.dream = -1; A.cash = 1000; A.mate = false; A.kids = 0; A.units = [0, 0]; A.land = [0, 0, 0, 0]; A.tr = []; eq(X.worth(T, A), 1000 - 2880, "debt with interest");
   // 不動産: 2 軒目から家賃が入る。売り買い
   A.debt = 0; A.cash = 9000; T.mk.land = 100; go(a); U[0].click("m:paper"); U[0].click("m:land"); lookLife(S, T, "p0"); U[0].click("lb:0"); U[0].click("lb:0"); eq(A.land[0], 2, "houses"); eq(A.cash, 7000, "bought two flats");
-  if (U[0].can("lb:3")) throw new Error("mansion without money"); U[0].click("lb:3"); eq(A.land[3], 0, "mansion without money"); U[0].click("ls:0"); eq(A.land[0], 1, "sold"); eq(A.cash, 7950, "sale price"); A.land = [2, 0, 0, 1]; A.side = 1;
+  if (U[0].can("lb:3")) throw new Error("mansion without money"); U[0].click("lb:3"); eq(A.land[3], 0, "mansion without money"); U[0].click("ls:0"); eq(A.land[0], 1, "sold"); eq(A.cash, 7900, "sale price"); A.land = [2, 0, 0, 1]; A.side = 1;
   // 1 ターンに 1 回だけの行動
   go(a); A.cash = 9000; A.st = [40, 40, 40]; U[0].click("m:self"); U[0].click("tr:0"); eq(A.st[0], 48, "study"); eq(A.cash, 8900, "study fee"); U[0].click("tr:1"); eq(A.st[1], 40, "second training");
-  U[0].click("m:"); U[0].click("m:job"); lookLife(S, T, "p0"); U[0].click("j:8"); lookLife(S, T, "p0"); RM.random = () => 0; U[0].click("hunt"); RM.random = rnd; eq(A.job, 8, "new job"); U[0].click("j:9"); if (U[0].can("hunt")) throw new Error("second job hunt"); U[0].click("m:");
+  U[0].click("m:"); U[0].click("m:job"); lookLife(S, T, "p0"); X.tabs.forEach((t, i) => { U[0].click("jt:" + i); t[1].forEach((j) => { U[0].click("j:" + j); S.adv(200); lookLife(S, T, "p0"); }); }); U[0].click("jt:1"); U[0].click("j:8"); lookLife(S, T, "p0"); RM.random = () => 0; U[0].click("hunt"); RM.random = rnd; eq(A.job, 8, "new job"); U[0].click("j:9"); if (U[0].can("hunt")) throw new Error("second job hunt"); U[0].click("m:");
   A.did.job = false; const st = X.chance(A, 9); A.st = [95, 95, 95]; if (X.chance(A, 9) <= st + 0.2) throw new Error("stats do not help"); A.st = [40, 40, 40];
   // 毎ターンの収入: 家賃と副業
   go(c); D.bot = false; D.pid = "zz"; T.sub = "done"; const c0 = A.cash; D.bot = true; D.pid = null; let g = 0; while (T.turn !== a && g++ < 3000) { if (T.turn === b) { B.timeouts = 0; T.deadline = 0; } S.adv(100); } if (A.cash <= c0) throw new Error("no rent or side job income " + [c0, A.cash]);
@@ -2102,6 +2137,7 @@ function lifeCases() {
   A.job = 1; A.lv = 1; A.exp = 0; for (let k = 0; k < 12 && A.lv < 3; k++) { go(b, "done"); U[1].click("end"); g = 0; while (T.turn !== a && g++ < 3000) S.adv(100); } eq(A.lv, 3, "promotion"); A.mate = false; go(a); A.at = 1; A.cash = 0; A.debt = 0; T.mk.eco = 0; roll(1); eq(A.cash, 900, "Lv3 pay 400 x1.5 x1.5");
   // 分かれ道: 3 つから自由に選べる
   [[0, 29], [1, 65], [2, 75]].forEach(([w, to]) => { go(a); A.at = 27; roll(3); eq(A.at, 28, "stopped at the fork"); lookLife(S, T, "p0"); U[0].click("a:" + w); U[0].click("ok"); go(a); T.ev[to] = ["空", "何もない", {}]; roll(1); eq(A.at, to, "way " + w); });
+  lifeFreedom(S, T, X, U[0], { A, B, D, a, b, c }, go, roll, RM, eq);
   // ほかの人の番には何もできない
   go(b); const c1 = JSON.stringify([A.cash, A.units]); ["spin", "end", "buy:0:0", "tr:0", "a:0", "lb:0"].forEach((id) => X.press("p0", id)); eq(T.sub, "free", "off turn"); eq(JSON.stringify([A.cash, A.units]), c1, "off turn trade");
   // マスを押すと説明が出る
@@ -2149,7 +2185,7 @@ function lifeLoad(how) {
     S.adv(400); auto(); max = Math.max(max, S.meshes.size);
     if (S.meshes.size > 400) throw new Error("over 400");
     K.players.forEach((q) => (q.timeouts = 0)); if (K.phase === "play" && g % 5 === 0) K.deadline = 0;
-    const p = T.players[T.turn]; if (T.phase === "play" && p && !p.bot) { p.timeouts = 0; if (g % 4 === 0) T.deadline = 0; else if (lifeFree(T) && X.ui[p.pid] && !X.ui[p.pid].mode) X.press(p.pid, pick(["m:paper", "m:job", "m:self", "m:side"])); }
+    const p = T.players[T.turn]; if (T.phase === "play" && p && !p.bot) { p.timeouts = 0; if (g % 4 === 0) T.deadline = 0; else if (lifeFree(T) && X.ui[p.pid] && !X.ui[p.pid].mode) X.press(p.pid, pick(["m:paper", "m:job", "m:self", "m:side", "m:life", "m:meet", "m:shop"])); }
     if (g % 10 || T.phase !== "play") continue;
     S.adv(600); if (T.phase !== "play") break;
     const probe = () => {
@@ -2167,7 +2203,7 @@ function lifeLoad(how) {
 function lifeChaos(steps) {
   const S = makeCtx(); S.adv(5000);
   const LF = S.ctx.LIFE, X = LF._test, T = X.tables[0], all = ["p0", "p1", "p2", "p3", "p4", "p5", "p6"], online = new Set(all), at = [T.cx, T.oy + 1, T.cz - 15], chat = (p, m) => S.ctx.onPlayerChat(p, m);
-  const ODD = "ok spin end start a:0 a:9 a:-1 a:x buy:0:2 buy:9:0 buy:0:9 sell:1:2 sell:x:y lb:3 lb:9 ls:0 in:0 in:9 rp:0 rp:-5 rp:x j:99 j:3 hunt tr:0 tr:9 side m:paper m:zzz m: o:bots:9 o:time:99 o:zz:1 zz leave help".split(" ").concat("");
+  const ODD = "ok spin end start a:0 a:9 a:-1 a:x buy:0:2 buy:9:0 buy:0:9 sell:1:2 sell:x:y lb:3 lb:9 ls:0 in:0 in:9 rp:0 rp:-5 rp:x pc:9 so:9 so:x sg sx br li:9 li:x vs:9 vs:-1 du:9 du:0 bet:-500 bet:x open exam jt:9 jt:x m:meet m:life m:shop j:99 j:3 hunt tr:0 tr:9 side m:paper m:zzz m: o:bots:9 o:time:99 o:zz:1 zz leave help".split(" ").concat("");
   all.forEach((p, i) => S.join(p, "N" + i, at)); S.adv(600);
   let key = "", since = 0;
   for (let i = 0; i < steps; i++) {

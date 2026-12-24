@@ -9724,6 +9724,7 @@ var C = {
   timeOpts: [15, 20, 0], turnOpts: [30, 45], botOpts: [0, 1, 2, 3, 4, 5],
   def: {time: 20, turn: 45, bots: 3}, // 最初の設定（bots は席の数に合わせて自動で減る）
   cash: 500, loan: 2000, interest: 0.2, kidBonus: 1000, goalBonus: [3000, 2000, 1000],
+  dreamBonus: 2000, paceCost: 100, maxLoan: 4000, // 人生の目標のボーナス / 進み方を変える費用 / 自分から借りられる上限
   spinMs: 2600, spinBotMs: 1700, // ルーレットが止まるまで
   stepMs: 230,                   // 1 マス進むごとの間
   cardMs: 6000, cardBotMs: 2600, // できごとの札を出しておく時間（自分の番は「OK」ですぐ進める）
@@ -9758,13 +9759,31 @@ var C = {
   },
 };
 var KIND = {b: ["幸運", "#1f4f94"], o: ["出費・ハプニング", "#8a4600"], r: ["ストップ", "#a11d26"], g: ["給料日", "#17602c"], p: ["チャンス", "#5b1a86"]};
+var GAME = ["クイズ", "かけっこ", "ものまね"]; // 勝負の種目（学力 / 体力 / 魅力）
 var STAT = ["学力", "体力", "魅力"], STATC = ["#8ab6ff", "#8fe39a", "#ffb3d1"];
-// 職業 [名前, 給料, 必要なステータス [学, 体, 魅], 基本の成功率 %, ひとこと]
+// 職業 [名前, 給料, 必要なステータス [学, 体, 魅], 基本の成功率 %, ひとこと（特技）, 特技の効果]
+// v: 給料が変わる [下, 上, 効くステータス] / hit: [確率, 倍率] で大当たり / safe: リストラされない / ins: その保険と同じ効果 / up: 毎ターン伸びるステータス / cost: できごとの損の割合
+// land: 不動産の値段 / bad: 不況のときの給料 / kid: 子ども 1 人ごとの給料 / tax: 給料日にほかの人から集める額 / find: 給料日にお宝が出る確率 / side: 副業の収入 / fast: 昇進の早さ / skill: 副業の成功率
 var JOBS = [
-  ["フリーター", 200, [0, 0, 0], 100, "いつでもなれる"], ["会社員", 400, [20, 0, 0], 85, "安定した給料"], ["公務員", 450, [35, 0, 0], 75, "リストラされない"],
-  ["料理人", 450, [0, 20, 20], 75, "体力と魅力がいる"], ["警察官", 500, [20, 45, 0], 70, "体力がいる"], ["エンジニア", 600, [50, 0, 0], 65, "学力がいる"],
-  ["YouTuber", 750, [0, 0, 45], 60, "給料は 300〜1,200 で変わる"], ["プロスポーツ選手", 800, [0, 70, 20], 50, "高い体力がいる"], ["弁護士", 900, [70, 0, 30], 45, "高い学力がいる"],
-  ["医者", 1100, [80, 30, 0], 40, "とても高い学力がいる"], ["投資家", 700, [55, 0, 20], 55, "給料は株価につられて変わる"], ["会社社長", 1500, [60, 30, 60], 28, "起業。費用 1,000万円"],
+  ["フリーター", 200, [0, 0, 0], 100, "副業の収入が 2 倍", {side: 2}], ["会社員", 400, [20, 0, 0], 85, "昇進が 2 倍早い", {fast: 2}], ["公務員", 450, [35, 0, 0], 75, "リストラされない", {safe: 1}],
+  ["料理人", 450, [0, 20, 20], 75, "毎ターン 魅力 +2", {up: [0, 0, 2]}], ["警察官", 500, [20, 45, 0], 70, "交通事故・故障が 0円", {ins: 2}], ["エンジニア", 600, [50, 0, 0], 65, "副業の成功率 +20%", {skill: 0.2}],
+  ["YouTuber", 750, [0, 0, 45], 60, "給料は 300〜1,200万円", {v: [300, 1200, 2]}], ["プロスポーツ選手", 800, [0, 70, 20], 50, "毎ターン 体力 +2", {up: [0, 2, 0]}], ["弁護士", 900, [70, 0, 30], 45, "できごとの損が半分", {cost: 0.5}],
+  ["医者", 1100, [80, 30, 0], 40, "病気・入院が 0円", {ins: 0}], ["投資家", 700, [55, 0, 20], 55, "給料は株価につられて変わる", {}], ["会社社長", 1500, [60, 30, 60], 28, "起業。費用 1,000万円", {}],
+  ["教師", 480, [40, 0, 20], 72, "子ども 1 人で給料 +60万円", {kid: 60, safe: 1}], ["政治家", 950, [50, 0, 70], 38, "給料日に全員から 30万円", {tax: 30}], ["科学者", 700, [72, 0, 0], 52, "15% で大発明（給料 3 倍）", {hit: [0.15, 3]}],
+  ["看護師", 480, [30, 25, 0], 76, "入院が 0円・リストラなし", {ins: 0, safe: 1}], ["ゲーム開発者", 620, [50, 0, 20], 60, "20% で大ヒット（給料 2.5 倍）", {hit: [0.2, 2.5]}], ["俳優", 800, [0, 20, 60], 48, "給料は 300〜1,400万円", {v: [300, 1400, 2]}],
+  ["歌手", 700, [0, 20, 55], 52, "15% でヒット曲（給料 3 倍）", {hit: [0.15, 3]}], ["漫画家", 550, [30, 0, 25], 62, "20% で大ヒット（給料 3 倍）", {hit: [0.2, 3]}], ["プロゲーマー", 650, [25, 35, 0], 60, "給料は 200〜1,100万円（体力）", {v: [200, 1100, 1]}],
+  ["お笑い芸人", 600, [0, 15, 40], 64, "給料は 50〜1,300万円", {v: [50, 1300, 2]}], ["消防士", 500, [0, 50, 0], 70, "火事・台風・盗難が 0円", {ins: 1, safe: 1}], ["大工", 480, [0, 35, 0], 76, "不動産が 1 割引き", {land: 0.9}],
+  ["漁師", 520, [0, 40, 0], 72, "給料は 100〜1,000万円（体力）", {v: [100, 1000, 1]}], ["パイロット", 1000, [60, 55, 0], 42, "毎ターン 魅力 +2", {up: [0, 0, 2]}], ["宇宙飛行士", 1300, [75, 75, 0], 32, "毎ターン 学力 +2", {up: [2, 0, 0]}],
+  ["美容師", 430, [0, 0, 30], 78, "毎ターン 魅力 +3", {up: [0, 0, 3]}], ["農家", 430, [0, 25, 0], 82, "不況のとき給料 1.6 倍", {bad: 1.6}], ["探偵", 550, [40, 20, 0], 66, "給料日に 20% でお宝を発見", {find: 0.2}],
+];
+var JTAB = [["会社", [0, 1, 2, 12, 4, 13]], ["専門", [5, 14, 15, 9, 8, 16]], ["人気", [6, 17, 18, 19, 20, 21]], ["現場", [22, 23, 24, 7, 25, 26]], ["独立", [3, 27, 28, 29, 10, 11]]]; // 転職の画面の分け方
+var PACE = [["ふつう", "1〜10"], ["ゆっくり", "1〜5"], ["急ぐ", "6〜10"]]; // 進み方（ふつう以外は 100万円）
+var SHOP = [["屋台", 400, 20, 70], ["カフェ", 1200, 60, 160], ["IT企業", 3000, 0, 500]], SHOPLV = [0, 1, 1.7, 2.6]; // お店 [名前, 値段, 毎ターンの収入 下, 上]、Lv ごとの倍率
+// 人生の目標 [名前, 条件, たっせいしたか]
+var DREAM = [
+  ["大家族", "子どもを 3 人以上育てる", (T, P) => P.kids > 2], ["大地主", "家を 4 軒以上持つ", (T, P) => landCount(P) > 3], ["物知り", "学力を 80 以上にする", (T, P) => P.st[0] > 79], ["鉄人", "体力を 80 以上にする", (T, P) => P.st[1] > 79],
+  ["人気者", "魅力を 80 以上にする", (T, P) => P.st[2] > 79], ["高収入", "給料を 1,200万円以上にする", (T, P) => salary(T, P) >= 1200], ["お宝集め", "お宝を 3 枚以上集める", (T, P) => P.tr.length > 2], ["投資の達人", "株と通貨で 1,000万円もうける", (T, P) => P.gain >= 1000],
+  ["店の主人", "お店を Lv3 に育てる", (T, P) => P.shopLv > 2],
 ];
 var LVUP = [0, 3, 7], LVPAY = [1, 1.25, 1.5]; // 同じ仕事を続けたターン数 → Lv、Lv ごとの給料の倍率
 var LAND = [["アパート", 1000, 45], ["マンション", 2500, 115], ["タワマン", 5000, 240], ["豪邸", 10000, 500]]; // [名前, 値段, 毎ターンの家賃]
@@ -9779,6 +9798,7 @@ var MIND = [
 ];
 // できごと [マスの名前, 起きること, 効果]。m: 万円 / st: [学, 体, 魅] / sal: 給料の何倍 / ins: 保険で 0円になる種類 / pct: 所持金の割合で払う / tr: お宝 / up: 昇進 / each: ほかの人からもらう
 // stock, coin, land: 相場の倍率 / eco: 景気 / luck: [成功率 %, 効くステータス, 成功, 失敗, 成功の文, 失敗の文]
+// pick: 自分で選ぶ [[名前, 説明, 効果, Bot の選びやすさ], …]（1 番目は時間切れのときに選ばれる）
 var EV = {
   b: [
     ["SNSバズ", "投稿が大バズりした", {m: 300, st: [0, 0, 8]}], ["ボーナス", "会社の業績が好調", {sal: 0.6}], ["遺産相続", "親の遺産を相続した", {m: 1500}], ["懸賞当選", "懸賞で現金が当たった", {m: 200}],
@@ -9788,6 +9808,9 @@ var EV = {
     ["出会い", "運命の出会いがあった", {mate: 1, st: [0, 0, 8]}], ["旅行当選", "海外旅行が当たった", {m: 150, st: [0, 0, 8]}], ["AI活用", "AI で仕事が早く終わる", {m: 250, st: [8, 0, 0]}],
     ["特許", "発明を特許に出した", {luck: [45, 0, {m: 1500}, {m: 150}, "大企業が買い取った", "小さな利用料が入った"]}], ["TV出演", "番組に呼ばれた", {luck: [45, 2, {m: 900, st: [0, 0, 6]}, {m: 150}, "一躍人気者になった", "少しだけ映った"]}],
     ["市民大会", "スポーツ大会に出た", {luck: [45, 1, {m: 800, st: [0, 6, 0]}, {m: 80}, "優勝して賞金をもらった", "参加賞をもらった"]}], ["骨董市", "掘り出し物を見つけた", {tr: 1}], ["投資勉強", "投資の本を読みこんだ", {m: 100, st: [10, 0, 0]}],
+    ["大型連休", "長い休みが取れた。何をする？", {pick: [["本を読む", "学力 +12", {st: [12, 0, 0]}, 2], ["体をきたえる", "体力 +12", {st: [0, 12, 0]}, 2], ["旅に出る", "-50万円・魅力 +16", {m: -50, st: [0, 0, 16]}, 2]]}],
+    ["同窓会", "昔の友人に会った", {pick: [["楽しく話す", "魅力 +10", {st: [0, 0, 10]}, 3], ["仕事をもらう", "+250万円・体力 -4", {m: 250, st: [0, -4, 0]}, 3]]}], ["落とし物", "現金の入ったかばんを拾った", {pick: [["交番に届ける", "お礼 +100万円・魅力 +10", {m: 100, st: [0, 0, 10]}, 4], ["もらってしまう", "+400万円・魅力 -15", {m: 400, st: [0, 0, -15]}, 1]]}],
+    ["親の援助", "親がお祝いをくれるという", {pick: [["現金をもらう", "+350万円", {m: 350}, 3], ["家宝をもらう", "お宝カード 1 枚", {tr: 1}, 3], ["会社の紹介", "昇進（できなければ +200万円）", {up: 1}, 2]]}],
   ],
   o: [
     ["スマホ紛失", "スマホをなくして買い直し", {m: -15}], ["推し活", "推し活でグッズを大人買い", {m: -120, st: [0, 0, 4]}], ["税務調査", "申告もれを指摘された", {pct: 0.12, min: 100}], ["交通事故", "車で事故を起こした", {m: -900, ins: 2}],
@@ -9797,12 +9820,17 @@ var EV = {
     ["炎上", "投稿が炎上した", {m: -100, st: [0, 0, -12]}], ["愛犬入院", "ペットが手術を受けた", {m: -80, st: [0, 0, 3]}], ["車の故障", "車が動かなくなった", {m: -250, ins: 2}], ["学費", "子どもの学費を払った", {kid: -150, m: -50}],
     ["財布紛失", "財布が見当たらない", {luck: [40, 2, {st: [0, 0, 3]}, {m: -100}, "親切な人が届けてくれた", "見つからなかった"]}], ["物価高", "生活費が大きく上がった", {m: -150}], ["親の介護", "介護の費用がかかった", {m: -250}], ["空き巣", "留守中に空き巣に入られた", {m: -400, ins: 1}],
     ["寝不足", "夜ふかしで調子が悪い", {st: [-4, -6, -4]}],
+    ["残業続き", "仕事が終わらない。どうする？", {pick: [["休む", "-80万円・体力 +5", {m: -80, st: [0, 5, 0]}, 3], ["無理をする", "+150万円・体力 -12", {m: 150, st: [0, -12, 0]}, 2]]}], ["貸し借り", "友人にお金を貸してと言われた", {pick: [["ことわる", "魅力 -5", {st: [0, 0, -5]}, 2], ["貸す", "300万円。40% で 2 倍になる", {luck: [40, 2, {m: 300}, {m: -300}, "倍にして返してくれた", "返ってこなかった"]}, 2]]}],
+    ["近所もめ", "となりの家ともめた", {pick: [["あやまる", "-60万円・魅力 +4", {m: -60, st: [0, 0, 4]}, 3], ["話し合う", "学力が高いほど有利", {luck: [50, 0, {m: 100}, {m: -200}, "わかってもらえた", "もっともめた"]}, 2]]}],
   ],
   p: [
     ["宝くじ", "宝くじを 30万円分買った", {lot: 1}], ["AI起業", "AI の会社に 500万円投資", {luck: [35, 0, {m: 4000}, {m: -500}, "サービスが大ヒット", "うまくいかなかった"]}], ["株の急騰", "株価が急に上がった", {stock: 1.35}], ["通貨急騰", "仮想通貨が急に上がった", {coin: 1.7}],
     ["暴落", "世界的な不況になった", {eco: -1, stock: 0.72, coin: 0.6}], ["好景気", "景気がぐんと良くなった", {eco: 1, stock: 1.18}], ["起業", "会社を作るチャンス", {found: 1}], ["出資", "若い会社に出資した", {luck: [42, 2, {m: 2500}, {m: -600}, "会社が大きく育った", "会社がつぶれた"]}],
     ["上場株", "新しい株の抽選に当たった", {m: 600}], ["地価上昇", "土地の値段が上がった", {land: 1.25}], ["地価下落", "土地の値段が下がった", {land: 0.85}], ["絵の販売", "作った絵を売りに出した", {luck: [40, 2, {m: 1200}, {m: -100}, "世界中で話題になった", "手数料だけかかった"]}],
     ["競馬", "300万円を賭けた", {luck: [33, 1, {m: 1200}, {m: -300}, "万馬券が当たった", "はずれた"]}], ["補助金", "国の補助金が出た", {m: 400, st: [4, 0, 0]}],
+    ["投資相談", "友人の会社に出資をたのまれた", {pick: [["ことわる", "何も起きない", {}, 1], ["少し出す", "50% で +500 / -300万円", {luck: [50, 0, {m: 500}, {m: -300}, "会社が育った", "会社がつぶれた"]}, 3], ["大きく出す", "38% で +4,000 / -1,500万円", {luck: [38, 0, {m: 4000}, {m: -1500}, "会社が大化けした", "会社がつぶれた"]}, 2]]}],
+    ["引き抜き", "ほかの会社にさそわれた", {pick: [["今の会社に残る", "昇進（できなければ +200万円）", {up: 1}, 3], ["契約金をもらう", "+500万円・体力 -10", {m: 500, st: [0, -10, 0]}, 3]]}],
+    ["競売", "なぞの箱が 200万円で出ている", {pick: [["見送る", "何も起きない", {}, 1], ["箱を買う", "-200万円・お宝カード 1 枚", {m: -200, tr: 1}, 4]]}],
   ],
   // 道ごとのできごと。大学 / 起業・投資 / 海外・芸能
   ub: [["論文入賞", "論文が賞を取った", {m: 80, st: [12, 0, 0]}], ["サークル", "仲間が一気に増えた", {st: [0, 4, 12]}], ["バイト", "深夜のバイトをがんばった", {m: 80, st: [0, 6, 0]}], ["留学", "短い留学に行った", {m: -60, st: [10, 0, 8]}]],
@@ -9811,11 +9839,13 @@ var EV = {
     ["海外展開", "店を海外に広げた", {luck: [48, 2, {m: 3500}, {m: -1200}, "世界で大人気になった", "赤字で引きあげた"]}], ["大型買収", "ライバル会社を買った", {luck: [42, 0, {m: 5000}, {m: -2000}, "業界の一位になった", "借金だけが残った"]}],
     ["株式上場", "会社の上場にいどんだ", {luck: [40, 0, {m: 6000}, {m: -1000}, "上場して大金持ちに", "審査に落ちた"]}], ["新商品", "新商品がよく売れた", {m: 2000}], ["特許収入", "技術の使用料が入った", {m: 1500}],
     ["信用取引", "借りた金で株を買った", {luck: [45, 0, {m: 3000}, {m: -1800}, "読みが当たった", "大きく損をした"]}], ["新規事業", "新しい事業を始めた", {luck: [50, 0, {m: 2800}, {m: -900}, "市場を取った", "撤退した"]}],
+    ["経営判断", "会社の進む道を決める", {pick: [["堅実に進む", "+1,000万円", {m: 1000}, 2], ["攻める", "45% で +4,500 / -1,000万円", {luck: [45, 0, {m: 4500}, {m: -1000}, "大きく成長した", "赤字になった"]}, 3]]}],
   ],
   xo: [["倒産危機", "取引先がつぶれた", {m: -1500}], ["粉飾発覚", "社員の不正が見つかった", {m: -1000, st: [0, 0, -5]}], ["訴訟", "裁判を起こされた", {luck: [40, 0, {m: 300}, {m: -1200}, "裁判に勝った", "裁判に負けた"]}]],
   yb: [
     ["映画出演", "海外映画の審査を受けた", {luck: [45, 2, {m: 3500, st: [0, 0, 8]}, {m: 300}, "主役にえらばれた", "通行人の役だった"]}], ["海外公演", "公演が満員になった", {m: 1200, st: [0, 0, 8]}], ["CM契約", "大きな広告に出た", {m: 1500, st: [0, 0, 6]}],
     ["世界大会", "世界大会に出た", {luck: [42, 1, {m: 3500, st: [0, 8, 0]}, {m: 200}, "金メダルを取った", "予選で負けた"]}], ["番組司会", "人気番組の司会になった", {m: 900, st: [4, 0, 8]}], ["為替差益", "円安でもうけが出た", {m: 700}],
+    ["海外移住", "海外の会社にさそわれた", {pick: [["契約金をもらう", "+900万円", {m: 900}, 3], ["修業する", "全ステータス +10", {st: [10, 10, 10]}, 2], ["舞台に立つ", "魅力が高いほど有利", {luck: [45, 2, {m: 2800}, {m: 100}, "大スターになった", "小さな役だった"]}, 3]]}],
   ],
   yp: [["名品発見", "海外の市で名品を買った", {tr: 1, m: -50}], ["カジノ", "カジノで 800万円の勝負", {luck: [44, 2, {m: 2400}, {m: -800}, "大勝ちした", "全部負けた"]}], ["世界配信", "配信が世界で見られた", {luck: [55, 2, {m: 2600, st: [0, 0, 8]}, {m: 200}, "登録者が百万人に", "少しだけ伸びた"]}]],
   yo: [["旅券紛失", "パスポートをなくした", {m: -120}], ["欠航", "飛行機が飛ばなくなった", {m: -80}], ["文化の差", "あいさつを間違えた", {m: -60, st: [4, 0, -4]}]],
@@ -9888,14 +9918,21 @@ function pct(p) { return Math.round(p * 100) + "%"; }
 // ---- 4. お金・仕事・相場 ----
 function cur(T) { return T.players[T.turn]; }
 function best(list, f) { var b = null, bs = -1e9; list.forEach((x) => { var s = f(x) + Math.random() * 0.02; if (s > bs) { bs = s; b = x; } }); return b; }
-// 給料（YouTuber は roll のとき毎回変わる。投資家は株価、社長は景気につられる）
+// 給料（roll: 変わる仕事は毎回変わる。投資家は株価、社長は景気につられる）
 function salary(T, P, roll) {
   var pay = JOBS[P.job][1];
-  if (P.job === 6) pay = roll ? 300 + 900 * clamp(Math.random() * 0.75 + P.st[2] / 400, 0, 1) : 750;
+  var J = trait(P);
+  if (J.v && roll) pay = J.v[0] + (J.v[1] - J.v[0]) * clamp(Math.random() * 0.75 + P.st[J.v[2]] / 400, 0, 1);
+  if (J.bad && T.mk.eco < 0) pay *= J.bad;
   if (P.job === 10) pay = clamp(pay * T.mk.stock / 100, 250, 2500);
   if (P.job === 11) pay *= T.mk.eco > 0 ? 1.2 : T.mk.eco < 0 ? 0.75 : 1;
-  return Math.round((pay * LVPAY[P.lv - 1] + (P.mate ? 100 : 0)) / 10) * 10;
+  return Math.round((pay * LVPAY[P.lv - 1] + (P.mate ? 100 : 0) + (J.kid || 0) * P.kids) / 10) * 10;
 }
+function trait(P) { return JOBS[P.job][5]; } // 今の仕事の特技
+function safeFrom(P, k) { return P.ins[k] || trait(P).ins === k; } // 保険か仕事で、高い出費が 0円
+function sideIncome(P) { return SIDE[P.side][1] * (trait(P).side || 1); }
+function shopSell(P) { return Math.round(P.shopIn * 0.06) * 10; } // お店を売ったときの値段（かけたお金の 6 割）
+function dreamOk(T, P) { return P.dream >= 0 && DREAM[P.dream][2](T, P); }
 function priceOf(T, k) { return Math.max(1, Math.round(k ? T.mk.coin : T.mk.stock)); } // 1 口の値段。0: 株 / 1: 仮想通貨
 function landPrice(T, k) { return Math.round(LAND[k][1] * T.mk.land / 1000) * 10; }
 function landCount(P) { return P.land.reduce((a, n) => a + n, 0); }
@@ -9905,7 +9942,7 @@ function landWorth(T, P) { return P.land.reduce((a, n, k) => a + n * landPrice(T
 function treasure(P) { return P.tr.reduce((a, k) => a + TREASURE[k][1], 0); }
 function debtOf(P) { return Math.round(P.debt * (1 + C.interest)); }
 // 今すぐ精算したときの総資産
-function worth(T, P) { return P.cash + landWorth(T, P) + P.units[0] * priceOf(T, 0) + P.units[1] * priceOf(T, 1) + treasure(P) + P.kids * C.kidBonus - debtOf(P); }
+function worth(T, P) { return P.cash + landWorth(T, P) + P.units[0] * priceOf(T, 0) + P.units[1] * priceOf(T, 1) + treasure(P) + P.kids * C.kidBonus + shopSell(P) + (dreamOk(T, P) ? C.dreamBonus : 0) - debtOf(P); }
 function ranking(T) { return T.players.map((P, i) => i).sort((a, b) => worth(T, T.players[b]) - worth(T, T.players[a]) || (T.players[a].goal || 9) - (T.players[b].goal || 9)); }
 // お金を動かす。足りなくなったら約束手形で自動的に借りる
 function pay(T, P, n) {
@@ -9940,23 +9977,83 @@ function buyBad(T, P, k, n) { return n < 1 || P.cash < priceOf(T, k) * n ? "所�
 function trade(T, P, k, n) { // n: 口数（マイナスは売る）
   var p = priceOf(T, k);
   if (n > 0 ? buyBad(T, P, k, n) : P.units[k] < -n || !n) return false;
-  if (n > 0) P.paid[k] += n * p; else P.paid[k] = Math.round(P.paid[k] * (1 + n / P.units[k]));
+  if (n > 0) P.paid[k] += n * p; else { var was = P.paid[k]; P.paid[k] = Math.round(was * (1 + n / P.units[k])); P.gain += -n * p - (was - P.paid[k]); }
   P.units[k] += n; pay(T, P, -n * p);
   jot(T, `${cname(P)} が${k ? "仮想通貨" : "株"}を ${Math.abs(n)} 口${n > 0 ? "買い" : "売り"}ました（${yen(Math.abs(n) * p)}）`, ASH);
   return true;
 }
-function landBad(T, P, k) { return P.cash < landPrice(T, k) ? "所持金が足りません" : landCount(P) >= 6 ? "持てる家は 6 軒までです" : ""; }
+function priceFor(T, P, k) { return Math.round(landPrice(T, k) * (trait(P).land || 1) / 10) * 10; } // 大工は安く買える
+function landBad(T, P, k) { return P.cash < priceFor(T, P, k) ? "所持金が足りません" : landCount(P) >= 6 ? "持てる家は 6 軒までです" : ""; }
 function buyLand(T, P, k, price, loan) {
   if (landCount(P) >= 6 || (!loan && P.cash < price)) return false;
   P.land[k]++; pay(T, P, -price);
   say(T, `${cname(P)} が${LAND[k][0]}を買いました（${yen(price)}）`, YEL);
   return true;
 }
-function sellPrice(T, k) { return Math.round(landPrice(T, k) * 0.95 / 10) * 10; }
+function sellPrice(T, k) { return Math.round(landPrice(T, k) * 0.9 / 10) * 10; }
 function sellLand(T, P, k) { if (!P.land[k]) return false; P.land[k]--; pay(T, P, sellPrice(T, k)); jot(T, `${cname(P)} が${LAND[k][0]}を売りました（${yen(sellPrice(T, k))}）`, ASH); return true; }
 function insBad(P, k) { return P.ins[k] ? "加入ずみです" : P.cash < INS[k][1] ? "所持金が足りません" : ""; }
 function insure(T, P, k) { if (insBad(P, k)) return false; P.ins[k] = true; pay(T, P, -INS[k][1]); jot(T, `${cname(P)} が${INS[k][0]}に入りました`, ASH); return true; }
 function repay(T, P, n) { n = Math.min(n, P.debt, P.cash); if (n <= 0) return false; P.debt -= n; pay(T, P, -n); jot(T, `${cname(P)} が借金を ${yen(n)}返しました（残り ${yen(P.debt)}）`, ASH); return true; }
+function loanBad(P) { return P.debt + C.loan > C.maxLoan ? `借金が ${yen(C.maxLoan)}をこえるので借りられません` : ""; }
+function borrow(T, P) { if (loanBad(P)) return false; P.debt += C.loan; pay(T, P, C.loan); jot(T, `${cname(P)} が ${yen(C.loan)}借りました（借金 ${yen(P.debt)}）`, ORG); return true; }
+// お店: 1 人 1 つ。毎ターン、景気と運で変わる収入が入る
+function growCost(P) { return Math.round(SHOP[P.shop][1] * 0.07) * 10; }
+function shopBad(P, k) { return P.shop >= 0 ? "お店は 1 つまでです" : P.cash < SHOP[k][1] ? "所持金が足りません" : ""; }
+function growBad(P) { return P.shop < 0 ? "お店がありません" : P.shopLv > 2 ? "一番大きくなりました" : P.cash < growCost(P) ? "所持金が足りません" : ""; }
+function openShop(T, P, k) { if (shopBad(P, k)) return false; P.shop = k; P.shopLv = 1; P.shopIn = SHOP[k][1]; pay(T, P, -SHOP[k][1]); say(T, `${cname(P)} が${SHOP[k][0]}を開きました`, YEL); return true; }
+function growShop(T, P) { if (growBad(P)) return false; var n = growCost(P); P.shopLv++; P.shopIn += n; pay(T, P, -n); jot(T, `${cname(P)} の${SHOP[P.shop][0]}が Lv${P.shopLv} になりました`, MINT); return true; }
+function closeShop(T, P) { if (P.shop < 0) return false; var n = shopSell(P); jot(T, `${cname(P)} が${SHOP[P.shop][0]}を売りました（${yen(n)}）`, ASH); P.shop = -1; P.shopLv = 0; P.shopIn = 0; pay(T, P, n); return true; }
+function shopIncome(T, P) { if (P.shop < 0) return 0; var q = SHOP[P.shop]; return Math.round((q[2] + Math.random() * (q[3] - q[2])) * SHOPLV[P.shopLv] * (T.mk.eco > 0 ? 1.3 : T.mk.eco < 0 ? 0.7 : 1)); }
+// 暮らし: 1 ターンに 1 つ。[ボタン, 費用, 説明, できない理由]
+function lifeList(P) {
+  var L = [
+    P.mate ? ["家族旅行", 200, "全ステータス +5"] : ["婚活", 100, "成功率 " + pct(dateChance(P))], ["子育て", 900, P.mate ? "子ども +1 人" : "結婚すると選べる", !P.mate ? "結婚すると選べます" : P.kids > 3 ? "子どもは 4 人までです" : ""],
+    ["ひとり旅", 150, "魅力 +8・体力 +4"], ["宝くじ", 100, "一等 5,000万円"], ["ペット", 150, P.pet ? "いっしょに暮らし中" : "毎ターン 魅力 +1", P.pet ? "もう飼っています" : ""], ["人助け", 0, "魅力 +4・体力 +2"],
+  ];
+  L.forEach((q) => { q[3] = q[3] || (P.did.life ? "暮らしの行動は 1 ターンに 1 回までです" : P.cash < q[1] ? "所持金が足りません" : ""); });
+  return L;
+}
+function dateChance(P) { return clamp(0.2 + P.st[2] / 130, 0.1, 0.9); }
+function live(T, P, k) {
+  var q = lifeList(P)[k], r = Math.random(), n, t = "";
+  if (!q || q[3]) return false;
+  P.did.life = true; pay(T, P, -q[1]);
+  if (!k) { if (P.mate) { stats(P, [5, 5, 5]); t = "全ステータス +5"; } else t = r < dateChance(P) ? "結婚しました  " + marry(T, P) : "いい出会いはありませんでした"; }
+  else if (k === 1) { P.kids++; soundAll(T, "exp_levelup", 0.5, 1.3); t = `子どもが ${P.kids} 人になりました`; }
+  else if (k === 3) { n = r < 0.01 ? 5000 : r < 0.05 ? 500 : r < 0.25 ? 100 : 0; if (n) pay(T, P, n); t = n ? `${yen(n)}当たりました` : "はずれ"; }
+  else { if (k === 4) P.pet = 1; stats(P, k === 2 ? [0, 4, 8] : k === 4 ? [0, 0, 3] : [0, 2, 4]); t = k === 4 ? "家族がふえました" : `魅力 ${P.st[2]}`; }
+  (k < 2 || n > 100 ? say : jot)(T, `${cname(P)}「${q[0]}」${t}`, k < 2 ? PINK : ASH);
+  if (!P.bot) lowText(P.pid, t, 2000);
+  return true;
+}
+// 勝負: 相手とステータスで競い、かけ金を取り合う。人には、本人が「受ける」にしているときだけいどめる
+function duelChance(P, Q, k) { return clamp(0.5 + (P.st[k] - Q.st[k]) / 180, 0.15, 0.85); }
+function duelBad(T, P, i, k, bet) {
+  var Q = T.players[i];
+  return !Q || Q === P ? "相手を選んでください" : P.did.duel ? "勝負は 1 ターンに 1 回までです" : Q.goal ? "ゴールした人とは勝負できません" : !Q.bot && !Q.open ? "相手は勝負を受けない設定です" : P.cash < bet ? "所持金が足りません" : Q.cash < bet ? "相手の所持金が足りません" :
+    Q.hitNo && T.no - Q.hitNo < T.players.length ? "相手は勝負をしたばかりです" : Q.bot && k >= 0 && duelChance(P, Q, k) > 0.6 ? "相手は勝てそうにないので受けません" : "";
+}
+function duel(T, P, i, k, bet) {
+  if (duelBad(T, P, i, k, bet)) return false;
+  var Q = T.players[i], ok = hitBy(duelChance(P, Q, k));
+  P.did.duel = true; Q.hitNo = T.no;
+  pay(T, P, ok ? bet : -bet); pay(T, Q, ok ? -bet : bet);
+  say(T, `${cname(P)} が ${cname(Q)} に${GAME[k]}をいどみ、${ok ? "勝ちました" : "負けました"}（${yen(bet)}）`, ok ? MINT : ORG);
+  [[P, ok], [Q, !ok]].forEach((x) => { if (!x[0].bot) lowText(x[0].pid, `${GAME[k]}に${x[1] ? "勝った +" : "負けた -"}${yen(bet)}`, 2500); });
+  return true;
+}
+// 昇進試験: 200万円。落ちてもお金は戻らない
+function examChance(P) { return clamp(0.35 + (P.st[0] + P.st[1] + P.st[2] - 60) / 300 - (P.lv - 1) * 0.1, 0.1, 0.9); }
+function examBad(P) { return !P.job ? "フリーターに昇進はありません" : P.lv > 2 ? "もう Lv3 です" : P.did.job ? "仕事の行動は 1 ターンに 1 回までです" : P.cash < 200 ? "200万円いります" : ""; }
+function exam(T, P) {
+  if (examBad(P)) return false;
+  var ok = hitBy(examChance(P));
+  P.did.job = true; pay(T, P, -200);
+  if (ok) promote(T, P); else jot(T, `${cname(P)} は昇進試験に落ちました`, ORG);
+  if (!P.bot) sound(P.pid, ok ? "levelup" : "horrorAccent1", 0.5, ok ? 1.1 : 1.3);
+  return true;
+}
 function huntBad(P, j) { return P.job === j ? "今の仕事です" : P.did.job ? "転職活動は 1 ターンに 1 回までです" : j === 11 && P.cash < 1000 ? "起業には 1,000万円いります" : ""; }
 // 転職活動 / 起業。成功したかを返す
 function hunt(T, P, j, bonus) {
@@ -9970,13 +10067,13 @@ function hunt(T, P, j, bonus) {
 function trainBad(P) { return P.did.self ? "自己投資は 1 ターンに 1 回までです" : P.cash < 100 ? "100万円いります" : ""; }
 function train(T, P, k) { if (trainBad(P)) return false; P.did.self = true; var a = [0, 0, 0]; a[k] = 8; stats(P, a); pay(T, P, -100); jot(T, `${cname(P)} が${["勉強", "ジム通い", "人脈作り"][k]}（${STAT[k]} ${P.st[k]}）`, ASH); return true; }
 function sideBad(P) { return P.side >= 3 ? "副業は一番上まで育ちました" : P.did.side ? "副業は 1 ターンに 1 回までです" : P.cash < SIDE[P.side + 1][2] ? "所持金が足りません" : ""; }
-function sideChance(P) { return clamp((78 - P.side * 14 + (P.st[0] + P.st[2] - 40) * 0.3) / 100, 0.1, 0.95); }
+function sideChance(P) { return clamp((78 - P.side * 14 + (P.st[0] + P.st[2] - 40) * 0.3) / 100 + (trait(P).skill || 0), 0.1, 0.95); }
 function sideJob(T, P) {
   if (sideBad(P)) return false;
   var ok = hitBy(sideChance(P)), k = P.side + 1;
   P.did.side = true; pay(T, P, -SIDE[k][2]);
   if (ok) P.side = k;
-  jot(T, `${cname(P)} の副業「${SIDE[k][0]}」は${ok ? `成功（毎ターン +${yen(SIDE[k][1])}）` : "うまくいきませんでした"}`, ok ? MINT : ASH);
+  jot(T, `${cname(P)} の副業「${SIDE[k][0]}」は${ok ? `成功（毎ターン +${yen(sideIncome(P))}）` : "うまくいきませんでした"}`, ok ? MINT : ASH);
   if (!P.bot) sound(P.pid, ok ? "levelup" : "horrorAccent1", 0.5, ok ? 1.2 : 1.3);
   return true;
 }
@@ -9995,7 +10092,7 @@ function addTreasure(P) { var k = Math.floor(Math.pow(Math.random(), 1.6) * TREA
 function effect(T, P, e) {
   var out = [], m = 0, i;
   if (e.luck) { var L = e.luck, ok = hitBy(luck(P, L)); out.push((ok ? "成功  " : "") + L[ok ? 4 : 5], effect(T, P, L[ok ? 2 : 3])); if (ok && !P.bot) sound(P.pid, "exp_levelup", 0.5, 1); return out.filter((x) => x).join("  "); }
-  if (e.ins != null && P.ins[e.ins]) return INS[e.ins][0] + "で 0円になった";
+  if (e.ins != null && safeFrom(P, e.ins)) return (P.ins[e.ins] ? INS[e.ins][0] : JOBS[P.job][0] + "の特技") + "で 0円になった";
   if (e.lot) { i = Math.random(); m = -30; if (i < 0.02) m = 10000; else if (i < 0.1) m = 3000; else if (i < 0.35) m = 300; out.push(m === 10000 ? "一等が当たった" : m > 0 ? "当たった" : "はずれ"); }
   m += e.m || 0;
   if (e.sal) m += Math.round(salary(T, P) * e.sal / 10) * 10;
@@ -10003,13 +10100,14 @@ function effect(T, P, e) {
   if (e.div) m += Math.round(P.units[0] * priceOf(T, 0) * e.div);
   if (e.kid) m += P.kids * e.kid;
   if (e.mate && !P.mate) out.push("結婚した  " + marry(T, P));
-  if (e.fire) { if (P.job === 2 || !P.job) out.push(P.job ? "公務員なので残れた" : "もともと自由な身"); else { out.push(JOBS[P.job][0] + "を退職"); setJob(T, P, 0); } }
+  if (e.fire) { if (trait(P).safe || !P.job) out.push(P.job ? JOBS[P.job][0] + "なので残れた" : "もともと自由な身"); else { out.push(JOBS[P.job][0] + "を退職"); setJob(T, P, 0); } }
   if (e.up) out.push(promote(T, P) ? `Lv${P.lv} に昇進` : (m += 200, "特別手当"));
   if (e.tr) out.push(`お宝「${P.bot ? "？" : TREASURE[addTreasure(P)][0]}」`), P.bot && addTreasure(P);
   if (e.stock) T.mk.stock = clamp(T.mk.stock * e.stock, 20, 600), out.push(`株 ${priceOf(T, 0)}万円`);
   if (e.coin) T.mk.coin = clamp(T.mk.coin * e.coin, 4, 3000), out.push(`仮想通貨 ${priceOf(T, 1)}万円`);
   if (e.land) T.mk.land = clamp(T.mk.land * e.land, 60, 200), out.push(`土地の値段 ${pct(T.mk.land / 100)}`);
   if (e.eco) setEco(T, e.eco);
+  if (m < 0 && trait(P).cost) m = Math.round(m * trait(P).cost);
   if (m) { pay(T, P, m); out.push(plus(m)); }
   if (e.st) { stats(P, e.st); e.st.forEach((n, k) => { if (n) out.push(STAT[k] + (n > 0 ? "+" : "") + n); }); }
   return out.join("  ");
@@ -10032,7 +10130,7 @@ function jot(T, text, color) { T.log.push([text, color || ASH]); if (T.log.lengt
 function say(T, text, color) { jot(T, text, color || SILV); viewers(T).forEach((pid) => msg(pid, `[${C.title}] ${text}`, color || SILV)); }
 function soundAll(T, name, vol, r) { T.seats.forEach((s) => { if (s) sound(s.pid, name, vol, r); }); }
 function botsOf(T) { var h = humans(T); return Math.max(Math.max(0, 2 - h), Math.min(6 - h, T.rules.bots)); } // 合計が 2〜6 人になる数
-function newPlayer(pid, name, c, bot) { return {pid, name: cut(name, 7), c, bot, cash: C.cash, debt: 0, at: START, st: [0, 0, 0].map(() => 15 + rint(16)), job: 0, lv: 1, exp: 0, mate: false, kids: 0, side: 0, units: [0, 0], paid: [0, 0], land: [0, 0, 0, 0], ins: [false, false, false], tr: [], way: [0, 0], did: {}, goal: 0, turns: 0, timeouts: 0, mind: 0}; }
+function newPlayer(pid, name, c, bot) { return {pid, name: cut(name, 7), c, bot, cash: C.cash, debt: 0, at: START, st: [0, 0, 0].map(() => 15 + rint(16)), job: 0, lv: 1, exp: 0, mate: false, kids: 0, side: 0, units: [0, 0], paid: [0, 0], land: [0, 0, 0, 0], ins: [false, false, false], tr: [], way: [0, 0], did: {}, goal: 0, turns: 0, shop: -1, shopLv: 0, shopIn: 0, gain: 0, pet: 0, pace: 0, dream: -1, open: bot, hitNo: 0, timeouts: 0, mind: 0}; }
 
 function sit(pid, T, want) {
   if (!T || !T.ready) return tell(pid, "人生ゲーム卓の準備中です");
@@ -10052,7 +10150,7 @@ function sit(pid, T, want) {
   if (!T.host) T.host = pid;
   if (bi >= 0) {
     var P = T.players[bi];
-    P.bot = false; P.pid = pid; P.name = cut(name, 7); P.timeouts = 0;
+    P.bot = false; P.open = false; P.pid = pid; P.name = cut(name, 7); P.timeouts = 0;
     if (T.turn === bi) T.deadline = Math.max(T.deadline, now() + 30000);
     say(T, `${name} が Bot から ${C.colors[P.c][0]} を引き継ぎました`, "#80cbc4");
   } else {
@@ -10075,7 +10173,7 @@ function stand(pid, reason) {
   dropUi(pid);
   LEFT.push(pid);
   if (P && T.phase === "play") {
-    P.bot = true; P.pid = null; P.name = cut(name, 5) + "(Bot)";
+    P.bot = true; P.open = true; P.pid = null; P.name = cut(name, 5) + "(Bot)";
     T.botAt = now() + C.botDelayMs;
     say(T, `${name} が席を立ちました（${reason}）。Bot が引き継ぎます（性格: ${MIND[P.mind].name}）`, ORG);
   } else say(T, `${name} が席を立ちました（${reason}）`);
@@ -10106,7 +10204,7 @@ function cellTip(T, i) {
   var q = CELL[i], e = T.ev[i];
   return q.k === "g" ? "通るたびに給料。ぴったり止まると 1.5 倍" : q.sp === "kid" ? "結婚していると子どもが増える（ゴールで +1,000万円）" : q.sp ? "お宝カードを 1 枚もらう（ゴールで売れる）" :
     q.k === "r" ? {0: "ビジネスか大学かを選ぶ", 6: "必ず止まる。仕事を決めなおす", 14: "必ず止まる。結婚するかを選ぶ", 23: "必ず止まる。家を 1 割引きで買える", 28: "必ず止まる。3 つの道から選ぶ", 50: "必ず止まる。人生の勝負どころ", 59: "先に着くほどボーナスが大きい"}[i] :
-      e[1] + (e[2].luck ? `（成功すると ${plus(e[2].luck[2].m || 0)}。${STAT[e[2].luck[1]]}が高いほど有利）` : e[2].ins != null ? `（${INS[e[2].ins][0]}で 0円）` : "");
+      e[1] + (e[2].pick ? "（どうするかを自分で選べる）" : e[2].luck ? `（成功すると ${plus(e[2].luck[2].m || 0)}。${STAT[e[2].luck[1]]}が高いほど有利）` : e[2].ins != null ? `（${INS[e[2].ins][0]}で 0円）` : "");
 }
 function startGame(T, pid) {
   if (T.phase !== "lobby") return tell(pid, "今は開始できません");
@@ -10134,12 +10232,15 @@ function setSub(T, sub) { T.sub = sub; T.botAt = now() + (T.fast ? 100 : C.botDe
 function later(T, ms, fn) { T.q.push({at: now() + (T.fast ? ms * 0.2 : ms), fn}); }
 function timeUp(T) { return T.endAt && now() >= T.endAt; }
 function beginTurn(T) {
-  var P = cur(T), a = [], r = rent(T, P), s = SIDE[P.side][1];
-  T.no++; P.turns++; P.did = {}; T.card = null; T.ask = null; T.num = 0;
+  var P = cur(T), a = [], r = rent(T, P), s = sideIncome(P), h = shopIncome(T, P), up = trait(P).up;
+  T.no++; P.turns++; P.did = {}; P.pace = 0; T.card = null; T.ask = null; T.num = 0;
   market(T);
   if (r) { pay(T, P, r); a.push("家賃 +" + yen(r)); }
   if (s) { pay(T, P, s); a.push("副業 +" + yen(s)); }
-  if (P.job && ++P.exp >= (LVUP[P.lv] || 1e9)) promote(T, P);
+  if (h) { pay(T, P, h); a.push(SHOP[P.shop][0] + " +" + yen(h)); }
+  if (up) stats(P, up);
+  if (P.pet) stats(P, [0, 0, 1]);
+  if (P.job && (P.exp += trait(P).fast || 1) >= (LVUP[P.lv] || 1e9)) promote(T, P);
   if (!P.bot) { bigText(P.pid, "あなたの番です", 1500); if (a.length) tell(P.pid, a.join("  "), MINT); sound(P.pid, "levelup", 0.4, 1.1); }
   if (P.at === START && !P.go1) return askWay(T);
   free(T);
@@ -10154,7 +10255,9 @@ function nextTurn(T) {
 }
 function spin(T) {
   if (T.sub !== "free") return;
-  var n = 1 + rint(10), ms = T.fast ? 400 : cur(T).bot ? C.spinBotMs : C.spinMs, a0 = T.ang || 0, d = ((-(n - 1) * 36 - a0) % 360 + 360) % 360;
+  var P = cur(T), pace = P.cash < C.paceCost ? 0 : P.pace;
+  if (pace) { pay(T, P, -C.paceCost); jot(T, `${cname(P)} は「${PACE[pace][0]}」で進みます（${PACE[pace][1]}）`, ASH); }
+  var n = pace ? (pace - 1) * 5 + 1 + rint(5) : 1 + rint(10), ms = T.fast ? 400 : cur(T).bot ? C.spinBotMs : C.spinMs, a0 = T.ang || 0, d = ((-(n - 1) * 36 - a0) % 360 + 360) % 360;
   T.wheel = {n, t0: now(), ms, a0, a1: a0 + 360 * (T.fast ? 0 : cur(T).bot ? 2 : 4) + d};
   T.num = 0;
   setSub(T, "spin");
@@ -10182,8 +10285,11 @@ function step(T, left) {
   if (left > 0) later(T, C.stepMs, () => { step(T, left); }); else later(T, C.stepMs + 150, () => { land(T); });
 }
 function payday(T, P, k) {
-  var n = Math.round(salary(T, P, true) * k / 10) * 10;
+  var J = trait(P), big = J.hit && hitBy(J.hit[0]), n = Math.round(salary(T, P, true) * k * (big ? J.hit[1] : 1) / 10) * 10;
+  if (J.tax) T.players.forEach((Q) => { if (Q !== P && !Q.goal && Q.cash >= J.tax) { pay(T, Q, -J.tax); n += J.tax; } });
   pay(T, P, n);
+  if (big) say(T, `${cname(P)} の仕事が大当たり（給料 ${J.hit[1]} 倍）`, YEL);
+  if (J.find && hitBy(J.find)) { addTreasure(P); say(T, `${cname(P)} が仕事中にお宝を見つけました`, YEL); }
   if (k === 1) jot(T, `${cname(P)} の給料日 ${plus(n)}`, MINT); // 止まったときは、できごとの札が記録に残る
   if (!P.bot) lowText(P.pid, "給料 " + plus(n), 1500);
   return n;
@@ -10217,11 +10323,16 @@ function askWay(T) {
   ask(T, "最初の道を選ぶ", "どちらでスタートする？", [
     {t: "ビジネスコース", d: "すぐに就職して、早くからかせぐ", w: wOf(P, "r1", 0), fn: () => {
       go(0);
-      ask(T, "最初の仕事", "好きな仕事に就ける", shuffle([1, 2, 3, 4]).slice(0, 3).map((j) => ({t: JOBS[j][0], d: `給料 ${yen(JOBS[j][1])}`, w: 1, fn: () => { setJob(T, P, j); free(T); }})));
+      ask(T, "最初の仕事", "好きな仕事に就ける", shuffle([1, 2, 3, 4, 12, 15, 19, 22, 23, 24, 27, 28]).slice(0, 4).map((j) => ({t: JOBS[j][0], d: JOBS[j][4], w: JOBS[j][1], fn: () => { setJob(T, P, j); askDream(T, P); }})));
     }},
-    {t: "大学コース", d: "奨学金 1,000万円の借金・学力 +30", w: wOf(P, "r1", 1), fn: () => { go(1); P.student = true; P.debt += 1000; stats(P, [30, 0, 0]); say(T, `${cname(P)} が大学に入りました（奨学金の借金 1,000万円・学力 ${P.st[0]}）`, ccol(P)); free(T); }},
+    {t: "大学コース", d: "奨学金 1,000万円の借金・学力 +30", w: wOf(P, "r1", 1), fn: () => { go(1); P.student = true; P.debt += 1000; stats(P, [30, 0, 0]); say(T, `${cname(P)} が大学に入りました（奨学金の借金 1,000万円・学力 ${P.st[0]}）`, ccol(P)); askDream(T, P); }},
   ]);
 }
+function askDream(T, P) {
+  ask(T, "人生の目標", `かなえると、精算で +${yen(C.dreamBonus)}`, shuffle(DREAM.map((q, i) => i)).slice(0, 4).map((i) => ({t: DREAM[i][0], d: DREAM[i][1], w: 1, fn: () => { P.dream = i; jot(T, `${cname(P)} が人生の目標を決めました`, ccol(P)); free(T); }})));
+}
+// 見込みの給料が高い順に、n 個の仕事をえらぶ
+function hopes(P, list, bonus, n) { return list.filter((j) => j !== P.job).sort((a, b) => chance(P, b, bonus) * JOBS[b][1] - chance(P, a, bonus) * JOBS[a][1]).slice(0, n); }
 // 仕事にいどむ選択肢（失敗したら back の仕事になる）
 function jobOpt(T, P, j, bonus, back, w) {
   return {t: JOBS[j][0], d: `給料 ${yen(JOBS[j][1])}  成功率 ${pct(chance(P, j, bonus))}`, w, fn: () => {
@@ -10232,13 +10343,13 @@ function jobOpt(T, P, j, bonus, back, w) {
   }};
 }
 function askWork(T, P) {
-  if (P.student) return ask(T, "就職活動", "大学を卒業した。新卒は受かりやすい", [jobOpt(T, P, 5, 0.3, 1, 5), jobOpt(T, P, 9, 0.3, 1, 1 + chance(P, 9, 0.3) * 6), jobOpt(T, P, 8, 0.3, 1, 1 + chance(P, 8, 0.3) * 5), jobOpt(T, P, 2, 0.4, 1, P.bot && P.mind ? 1 : 3)]);
-  var L = [4, 5, 6, 7, 8].filter((j) => j !== P.job).sort((a, b) => chance(P, b, 0.15) * JOBS[b][1] - chance(P, a, 0.15) * JOBS[a][1]).slice(0, 2);
+  if (P.student) return ask(T, "就職活動", "大学を卒業した。新卒は受かりやすい", hopes(P, shuffle([5, 8, 9, 13, 14, 16, 25, 10, 12]).slice(0, 6), 0.3, 3).concat(2).map((j) => jobOpt(T, P, j, 0.3, 1, chance(P, j, 0.3) * JOBS[j][1])));
+  var L = hopes(P, shuffle(JOBS.map((x, k) => k).filter((k) => k && k !== 11)).slice(0, 10), 0.15, 3);
   ask(T, "仕事の転機", "これからの働き方を決める", [
     !P.job ? {t: "会社員になる", d: "給料 400万円・必ず受かる", w: 4, fn: () => { setJob(T, P, 1); card(T, "就職", "会社員として働きはじめた", `給料 ${yen(salary(T, P))}`, "b"); }} :
       P.lv > 2 ? {t: "今の仕事を続ける", d: "特別ボーナス +500万円", w: 4, fn: () => { pay(T, P, 500); card(T, "特別ボーナス", "長年の働きが認められた", "+500万円", "b"); }} :
         {t: "今の仕事で昇進", d: `${JOBS[P.job][0]} Lv${P.lv + 1} になる`, w: 4, fn: () => { promote(T, P); card(T, "昇進", "働きぶりが認められた", `給料 ${yen(salary(T, P))}`, "b"); }},
-    jobOpt(T, P, L[0], 0.15, null, P.bot && !P.mind ? 1 : 3), jobOpt(T, P, L[1], 0.15, null, P.bot && !P.mind ? 1 : 2),
+    jobOpt(T, P, L[0], 0.15, null, P.bot && !P.mind ? 1 : 3), jobOpt(T, P, L[1], 0.15, null, P.bot && !P.mind ? 1 : 2), jobOpt(T, P, L[2], 0.15, null, 1),
   ]);
 }
 function askWed(T, P) {
@@ -10301,12 +10412,13 @@ function land(T) {
     return card(T, n > 1 ? "ふたご誕生" : "子ども誕生", "後ろの席に子どもが乗った", `子ども ${P.kids} 人  ゴールで +${yen(P.kids * C.kidBonus)}`, "b");
   }
   if (e[2].found) return askFound(T, P);
+  if (e[2].pick) return ask(T, e[0], e[1], e[2].pick.map((o, k) => ({t: o[0], d: o[1], w: P.bot ? o[3] : k ? 0 : 1, fn: () => { card(T, e[0], o[0], effect(T, P, o[2]) || "何も起きなかった", q.k); }})));
   card(T, e[0], e[1], effect(T, P, e[2]), q.k);
 }
 // 最終精算
 function finish(T) {
   T.phase = "over"; T.sub = "over"; T.q = []; T.card = null; T.ask = null; T.wheel = null; T.aim = -1; T.overAt = now() + C.resultMs;
-  T.result = T.players.map((P) => ({cash: P.cash, land: landWorth(T, P), paper: P.units[0] * priceOf(T, 0) + P.units[1] * priceOf(T, 1), tr: treasure(P), kids: P.kids * C.kidBonus, debt: -debtOf(P), sum: worth(T, P)}));
+  T.result = T.players.map((P) => ({cash: P.cash, land: landWorth(T, P) + shopSell(P), dream: dreamOk(T, P) ? C.dreamBonus : 0, paper: P.units[0] * priceOf(T, 0) + P.units[1] * priceOf(T, 1), tr: treasure(P), kids: P.kids * C.kidBonus, debt: -debtOf(P), sum: worth(T, P)}));
   T.rank = ranking(T);
   var W = T.players[T.rank[0]];
   say(T, timeUp(T) && !T.players.every((P) => P.goal) ? "制限時間になりました。最終精算をします" : "全員がゴールしました。最終精算をします", YEL);
@@ -10340,14 +10452,25 @@ function botAct(T, P) {
   if (P.debt && spare >= 500 && (P.mind !== 2 || near)) return repay(T, P, Math.floor(spare / 100) * 100);
   if (P.cash >= m.insure && !near) for (k of [0, 2, 1]) if (!insBad(P, k)) return insure(T, P, k);
   if (!P.did.job && !P.student) {
-    var now0 = salary(T, P), j = best(JOBS.map((x, i) => i).filter((i) => i && i !== P.job && !huntBad(P, i)), (i) => (JOBS[i][1] - now0) * chance(P, i));
+    var now0 = salary(T, P), j = best(shuffle(JOBS.map((x, i) => i)).slice(0, 12).filter((i) => i && i !== P.job && !huntBad(P, i)), (i) => (JOBS[i][1] - now0) * chance(P, i));
     if (j != null && JOBS[j][1] > now0 * 1.15 && chance(P, j) >= (j === 11 ? Math.max(0.35, m.dare) : m.dare)) { hunt(T, P, j); return true; }
   }
-  if (!P.did.self && spare > 300) { k = m.train[P.turns % 3]; if (P.st[k] < 95) return train(T, P, k); }
+  if (!P.student && !examBad(P) && spare > 700 && hitBy(0.4)) return exam(T, P);
+  if (!P.did.self && spare > 300) { k = P.dream > 1 && P.dream < 5 && P.st[P.dream - 2] < 80 ? P.dream - 2 : m.train[P.turns % 3]; if (P.st[k] < 95) return train(T, P, k); }
   if (!sideBad(P) && spare > SIDE[P.side + 1][2] + 200 && !near) return sideJob(T, P);
+  // 暮らし・お店・勝負・進み方は、1 ターンに 1 回だけ考える
+  if (!P.did.plan) {
+    P.did.plan = true;
+    k = !P.mate && P.at > WED && spare > 500 && hitBy(0.35) ? 0 : P.mate && P.kids < (P.dream ? 2 : 4) && spare > 1500 ? 1 : !P.pet && P.dream === 4 && spare > 400 ? 4 : P.mind === 1 && spare > 800 && hitBy(0.3) ? 3 : spare < 0 && hitBy(0.5) ? 5 : -1;
+    if (k >= 0 && live(T, P, k)) return true;
+    if (!near && P.shop < 0) { for (k = P.mind ? 2 : 1; k >= 0; k--) if (!shopBad(P, k) && spare > SHOP[k][1] + 300) return openShop(T, P, k); }
+    else if (!near && !growBad(P) && spare > growCost(P) + 300) return growShop(T, P);
+    if (P.mind === 1 && spare > 1000 && hitBy(0.4)) for (k = 0; k < 3; k++) { var i = findIdx(T.players, (Q, i) => !duelBad(T, P, i, k, 500) && duelChance(P, Q, k) > 0.52); if (i >= 0) return duel(T, P, i, k, 500); }
+    if (spare > 500 && hitBy(P.mind === 1 ? 0.3 : 0.08)) P.pace = P.mind === 1 ? 2 : 1;
+  }
   if (P.did.deal) return false;
   P.did.deal = true;
-  if (!near && landCount(P) < m.max) for (k = 3; k >= 0; k--) if (!landBad(T, P, k) && P.cash - landPrice(T, k) >= m.land) return buyLand(T, P, k, landPrice(T, k));
+  if (!near && landCount(P) < (P.dream === 1 ? 5 : m.max)) for (k = 3; k >= 0; k--) if (!landBad(T, P, k) && P.cash - priceFor(T, P, k) >= m.land) return buyLand(T, P, k, priceFor(T, P, k));
   // 株と仮想通貨: 決めた割合に近づける。大きく上がったら売って利益を取る
   for (k = P.mind === 1 ? 1 : 0; k < 2; k++) {
     var p = priceOf(T, k), have = P.units[k], up = have ? have * p / Math.max(1, P.paid[k]) : 1, aim = Math.floor((P.cash + have * p) * m[k ? "coin" : "stock"] * (T.mk.eco < 0 && P.mind !== 1 ? 0.4 : 1) / p);
@@ -10695,7 +10818,7 @@ var BTN = {go: [[46, 150, 74], "#1d6b34"], act: [[44, 96, 176], "#1f4f94"], warn
 var PV = {u: -25.4, w: 10, d: 23.4}; // 左の表（真ん中の場所と、大きさ。中の場所と大きさは C.text.scale 倍して使う）
 var DIM = "#aeb8c0", SUB = "#cfd8e6";
 function uiOf(pid) { return UI[pid] || (UI[pid] = {items: {}, zones: [], key: "", mode: "", sel: -1, info: -1}); }
-function setMode(U, m) { U.mode = m; U.sel = -1; }
+function setMode(U, m) { U.mode = m; U.sel = -1; U.tab = null; } // tab: 転職の画面は、今の仕事の組から開く
 // 長い文を幅 w（全角 = 1）で折り返す
 function fold(str, w) { var out = [], s = "", n = 0; for (var i = 0; i < str.length; i++) { var c = str[i], k = emLen(c); if (n + k > w && "、。」）".indexOf(c) < 0) { out.push(s); s = ""; n = 0; if (c === " ") continue; } s += c; n += k; } if (s.trim()) out.push(s); return out; }
 function change(T, k) { var o = T.mk.old[k], p = priceOf(T, k), d = Math.round((p / o - 1) * 100); return d > 0 ? S(` ▲${d}%`, "#ff9d94") : d < 0 ? S(` ▼${-d}%`, "#8ab6ff") : S(" ±0%", SUB); }
@@ -10712,6 +10835,7 @@ function layout(T, pid, U) {
   // 文字だけの小さいボタン・説明
   function chip(k, u, v, w, d, c, text, max, off) { return add(k, u, v, w, d, {lines: [{p: [S(text, off ? DIM : WHITE)], v: 0, max: max || 60}], bg: BTN[off ? "off" : c][1], hit: k, off: off || ""}); }
   function note(k, v, parts, max, bg, u, w) { return add("t:" + k, u || 0, v, w || 9.7, 1, {lines: [{p: typeof parts === "string" ? [S(parts)] : parts, v: 0, max: max || 58}], bg: bg || "#16222e"}); }
+  function sideTabs() { [["side", "副業"], ["shop", "お店"]].forEach((q, i) => chip("m:" + q[0], i ? 2.48 : -2.48, -4.6, 4.8, 1.15, q[0] === U.mode ? "sel" : "act", q[1], 60)); }
   function back() { big("m:", 0, 8.9, 5, 1.5, "plain", "戻る"); }
   // 下の空いた所: 押したマスの説明と、できごとの記録
   function logs(v0, rows) {
@@ -10747,10 +10871,10 @@ function layout(T, pid, U) {
   if (T.phase === "over") {
     note("title", -10.7, [S("最終精算", YEL)], 80);
     var R = pi >= 0 ? T.result[pi] : null, v = -9.3;
-    if (R) [["所持金", R.cash], ["不動産", R.land], ["株・仮想通貨", R.paper], ["お宝", R.tr], ["子どもの幸福", R.kids], ["借金の返済", R.debt], ["総資産", R.sum]].forEach((q, i) => {
-      note("ra" + i, v + i * 1.05, [S(q[0], i > 5 ? YEL : SUB)], 56, null, -2.6, 4.4); note("rb" + i, v + i * 1.05, [S(yen(q[1]), i > 5 ? YEL : q[1] < 0 ? "#ff9d94" : WHITE)], 58, null, 2.3, 5);
+    if (R) [["所持金", R.cash], ["不動産", R.land], ["株・仮想通貨", R.paper], ["お宝", R.tr], ["子どもの幸福", R.kids], ["人生の目標", R.dream], ["借金の返済", R.debt], ["総資産", R.sum]].forEach((q, i) => {
+      note("ra" + i, v + i * 1.05, [S(q[0], i > 6 ? YEL : SUB)], 56, null, -2.6, 4.4); note("rb" + i, v + i * 1.05, [S(yen(q[1]), i > 6 ? YEL : q[1] < 0 ? "#ff9d94" : WHITE)], 58, null, 2.3, 5);
     });
-    T.rank.forEach((i, k) => { note("k" + k, -1.2 + k * 1.15, [S(k + 1 + "位 ", YEL), S(T.players[i].name, ccol(T.players[i])), S("  " + yen(T.result[i].sum))], 58); });
+    T.rank.forEach((i, k) => { note("k" + k, -0.6 + k * 1.15, [S(k + 1 + "位 ", YEL), S(T.players[i].name, ccol(T.players[i])), S("  " + yen(T.result[i].sum))], 58); });
     note("next", 6.6, "このあと、もう一度遊べます", 54);
     return L;
   }
@@ -10762,7 +10886,7 @@ function layout(T, pid, U) {
   note("cash", -9.92, [S("所持金 ", SUB), S(yen(P.cash), "#fff176")], 78);
   note("sum", -8.85, [S("総資産 ", SUB), S(yen(worth(T, P)))], 62);
   note("st", -7.85, STAT.map((s, i) => S(`${s} ${P.st[i]}  `, STATC[i])), 58);
-  note("fam", -6.85, [S(P.mate ? "結婚" : "独身", "#ffb3d1"), S(`  子ども ${P.kids}  お宝 ${P.tr.length}`), S(P.side ? "  副業 +" + SIDE[P.side][1] + "万" : "", MINT)], 58);
+  note("fam", -6.85, [S(P.mate ? "結婚" : "独身", "#ffb3d1"), S(`  子ども ${P.kids}  お宝 ${P.tr.length}`), S(P.shop >= 0 ? `  ${SHOP[P.shop][0]} Lv${P.shopLv}` : P.side ? "  副業 +" + sideIncome(P) + "万" : "", MINT)], 58);
   note("ins", -5.85, [S("保険 " + (inA || "なし"), inA ? MINT : SUB), S(P.debt ? `  借金 ${yen(P.debt)}` : "", "#ff9d94")], 58);
 
   // ---- 選ぶ場面 ----
@@ -10793,7 +10917,7 @@ function layout(T, pid, U) {
     } else if (m === "land") {
       LAND.forEach((q, k) => {
         var v1 = -3.1 + k * 2.35;
-        note("l" + k, v1, [S(q[0] + " ", "#fff176"), S(yen(landPrice(T, k)))], 58, null, -1.9, 6);
+        note("l" + k, v1, [S(q[0] + " ", "#fff176"), S(yen(priceFor(T, P, k)))], 58, null, -1.9, 6);
         note("r" + k, v1 + 0.98, [S(`家賃 +${q[2]}万円  `, MINT), S(`${P.land[k]} 軒`, P.land[k] ? WHITE : SUB)], 54, null, -1.9, 6);
         chip("lb:" + k, 3.2, v1, 3.3, 0.95, "go", "買う", 60, landBad(T, P, k)); chip("ls:" + k, 3.2, v1 + 0.98, 3.3, 0.95, "warn", "売る", 60, P.land[k] ? "" : "持っていません");
       });
@@ -10806,20 +10930,24 @@ function layout(T, pid, U) {
       note("d2", -0.8, [S("今返せば、利息 20% は付かない", MINT)], 54);
       big("rp:500", 0, 1.1, 9.7, 1.8, "act", "500万円 返す", null, !P.debt ? "借金はありません" : P.cash < Math.min(500, P.debt) ? "所持金が足りません" : "");
       big("rp:0", 0, 3.2, 9.7, 1.8, "go", `${yen(Math.min(P.debt, P.cash))} 返す`, null, !P.debt ? "借金はありません" : P.cash ? "" : "所持金がありません");
-      note("d3", 5, [S("お金が足りないと自動で 2,000万円借りる", SUB)], 54);
+      big("br", 0, 5.2, 9.7, 1.8, "warn", "2,000万円 借りる", null, loanBad(P));
+      note("d3", 6.8, [S("お金が足りないと自動で 2,000万円借りる", SUB)], 54);
     }
     back();
     return L;
   }
   // ---- 転職活動 ----
   if (m === "job") {
-    note("jt", -4.7, [S("転職活動", YEL), S("  仕事を選ぶ", SUB)], 62);
-    JOBS.forEach((q, j) => { var o = huntBad(P, j); chip("j:" + j, j % 2 ? 2.48 : -2.48, -3.5 + Math.floor(j / 2) * 1.2, 4.8, 1.08, U.sel === j ? "sel" : P.job === j ? "gold" : "act", q[0] + (P.job === j ? "" : " " + pct(chance(P, j))), 58, ""); });
+    note("jt", -4.7, [S("転職活動", YEL), S("  30 の仕事から選ぶ", SUB)], 62);
+    var tb = U.tab == null ? findIdx(JTAB, (x) => x[1].indexOf(P.job) >= 0) : U.tab;
+    JTAB.forEach((x, i) => chip("jt:" + i, (i - 2) * 1.98, -3.45, 1.88, 1.12, i === tb ? "sel" : "plain", x[0], 58));
+    JTAB[tb][1].forEach((j, i) => { var q = JOBS[j]; chip("j:" + j, i % 2 ? 2.48 : -2.48, -2.05 + Math.floor(i / 2) * 1.25, 4.8, 1.08, U.sel === j ? "sel" : P.job === j ? "gold" : "act", q[0] + (P.job === j ? "" : " " + pct(chance(P, j))), 58, ""); });
     if (U.sel >= 0) {
       var q = JOBS[U.sel], need = q[2].map((n, i) => n ? S(`${STAT[i]}${n} `, P.st[i] >= n ? MINT : "#ff9d94") : null).filter((x) => x);
-      note("j0", 3.8, [S(q[0] + " ", "#fff176"), S("給料 " + yen(q[1]))], 60); note("j1", 4.8, need.length ? [S("目安 ", SUB)].concat(need) : "だれでもなれる", 58); note("j2", 5.8, [S(q[4], SUB)], 54);
-      big("hunt", 0, 7.25, 9.7, 1.5, "go", `応募する（成功率 ${pct(chance(P, U.sel))}）`, null, huntBad(P, U.sel));
-    } else { note("j0", 4, [S("数字は成功率。ステータスが高いほど上がる", SUB)], 54); note("j1", 5, [S("転職すると Lv1 から。落ちると体力 -3", SUB)], 54); }
+      note("j0", 2, [S(q[0] + " ", "#fff176"), S("給料 " + yen(q[1]))], 60); note("j1", 3.1, need.length ? [S("目安 ", SUB)].concat(need) : "だれでもなれる", 58); note("j2", 4.2, [S("特技 ", SUB), S(q[4], MINT)], 54);
+      if (U.sel === P.job) big("exam", 0, 6.2, 9.7, 2.15, "go", `昇進試験を受ける（${pct(examChance(P))}）`, "200万円・受かると Lv が上がる", examBad(P));
+      else big("hunt", 0, 6.2, 9.7, 1.7, "go", `応募する（成功率 ${pct(chance(P, U.sel))}）`, null, huntBad(P, U.sel));
+    } else { note("j0", 2.4, [S("数字は成功率。ステータスが高いほど上がる", SUB)], 54); note("j1", 3.5, [S("転職すると Lv1 から。落ちると体力 -3", SUB)], 54); note("j2", 4.6, [S("今の仕事を押すと、昇進試験を受けられる", SUB)], 54); }
     back();
     return L;
   }
@@ -10832,18 +10960,48 @@ function layout(T, pid, U) {
   }
   if (m === "side") {
     var nx = SIDE[P.side + 1];
-    note("jt", -4.7, [S("副業", YEL), S("  毎ターンお金が入る", SUB)], 60);
-    note("s0", -3.4, [S("今 ", SUB), S(P.side ? `${SIDE[P.side][0]} +${SIDE[P.side][1]}万円` : "していない")], 60);
+    sideTabs();
+    note("s0", -3.4, [S("今 ", SUB), S(P.side ? `${SIDE[P.side][0]} +${sideIncome(P)}万円` : "していない")], 60);
     if (nx) { note("s1", -2.3, [S("次 ", SUB), S(`${nx[0]} +${nx[1]}万円`, MINT)], 60); note("s2", -1.2, `費用 ${yen(nx[2])}  成功率 ${pct(sideChance(P))}`, 58); }
     big("side", 0, 0.9, 9.7, 2, "go", P.side ? "副業を大きくする" : "副業を始める", null, sideBad(P));
     back();
     return L;
   }
+  if (m === "shop") {
+    sideTabs();
+    if (P.shop < 0) SHOP.forEach((q, k) => big("so:" + k, 0, -2.2 + k * 2.5, 9.7, 2.2, "act", `${q[0]}  ${yen(q[1])}`, `毎ターン ${q[2]}〜${q[3]}万円`, shopBad(P, k)));
+    else {
+      var sh = SHOP[P.shop], mu = SHOPLV[P.shopLv];
+      note("s0", -3.2, [S(`${sh[0]} Lv${P.shopLv}`, "#fff176")], 70); note("s1", -2.1, [S(`毎ターン ${Math.round(sh[2] * mu)}〜${Math.round(sh[3] * mu)}万円`, MINT)], 60);
+      big("sg", 0, 0, 9.7, 2.2, "go", "お店を大きくする", P.shopLv < 3 ? `${yen(growCost(P))}で Lv${P.shopLv + 1}` : "一番大きくなりました", growBad(P)); big("sx", 0, 2.5, 9.7, 2.2, "warn", "お店を売る", `${yen(shopSell(P))}になる`, "");
+    }
+    note("j1", 5, [S("好景気で 1.3 倍、不況で 0.7 倍になる", SUB)], 54);
+    back();
+    return L;
+  }
+  if (m === "life") {
+    note("jt", -4.7, [S("暮らし", YEL), S("  1 ターンに 1 つ", SUB)], 60);
+    lifeList(P).forEach((q, k) => big("li:" + k, k % 2 ? 2.48 : -2.48, -2.8 + Math.floor(k / 2) * 2.4, 4.8, 2.2, "act", q[0] + (q[1] ? ` ${q[1]}万` : ""), q[2], q[3]));
+    if (P.dream >= 0) { note("g0", 4.4, [S("人生の目標 ", SUB), S(DREAM[P.dream][0], "#fff176"), S(dreamOk(T, P) ? "  達成中" : "  まだ", dreamOk(T, P) ? MINT : "#ff9d94")], 60); note("g1", 5.4, DREAM[P.dream][1], 56); note("g2", 6.4, [S(`達成していると、精算で +${yen(C.dreamBonus)}`, SUB)], 54); }
+    back();
+    return L;
+  }
+  if (m === "meet") {
+    var bet = U.bet || 500, foe = T.players[U.sel] && U.sel !== pi ? U.sel : -1;
+    note("jt", -4.7, [S("勝負", YEL), S("  相手を選ぶ", SUB)], 60);
+    T.players.map((Q, i) => i).filter((i) => i !== pi).forEach((i, k) => { var Q = T.players[i]; chip("vs:" + i, k % 2 ? 2.48 : -2.48, -3.5 + Math.floor(k / 2) * 1.2, 4.8, 1.08, i === foe ? "sel" : "act", cname(Q), 58, duelBad(T, P, i, -1, bet)); });
+    GAME.forEach((g, k) => big("du:" + k, 0, 0.9 + k * 1.65, 9.7, 1.5, "go", `${g}（${STAT[k]}）${foe < 0 ? "" : " 勝率 " + pct(duelChance(P, T.players[foe], k))}`, null, duelBad(T, P, foe, k, bet)));
+    [200, 500, 1000].forEach((n, k) => chip("bet:" + n, (k - 1) * 3.3, 5.85, 3.1, 1.08, n === bet ? "sel" : "plain", `${comma(n)}万円`, 58));
+    chip("open", 0, 7.2, 9.7, 1.1, P.open ? "go" : "plain", P.open ? "ほかの人からの勝負: 受ける" : "ほかの人からの勝負: 受けない", 56);
+    back();
+    return L;
+  }
   // ---- 行動ボタン ----
   if (T.sub === "free") { big("spin", 0, -3.95, 9.7, 2.2, "go", "ルーレットを回す"); L.push({k: "z:wheel", u: WH.u, v: WH.v, w: 8.2, d: 8.2, lines: [], hit: "spin", off: ""}); } else big("end", 0, -3.95, 9.7, 2.2, "warn", "ターン終了");
-  big("m:paper", -2.48, -1.75, 4.8, 1.8, "gold", "資産メニュー"); big("m:job", 2.48, -1.75, 4.8, 1.8, "act", "転職活動");
-  big("m:side", -2.48, 0.2, 4.8, 1.8, "act", P.side ? "副業" : "副業を始める"); big("m:self", 2.48, 0.2, 4.8, 1.8, "act", "自己投資");
-  logs(2, 8);
+  if (T.sub === "free") PACE.forEach((q, k) => chip("pc:" + k, (k - 1) * 3.3, -2.15, 3.15, 1.08, P.pace === k ? "sel" : "plain", q[0] + " " + q[1].replace("〜", "-"), 52, k && P.cash < C.paceCost ? "進み方を変えるには 100万円いります" : ""));
+  else note("pn", -2.15, [S("終わる前に、もう一度操作できます", SUB)], 54);
+  [["paper", "資産メニュー", "gold"], ["job", "転職・昇進", "act"], ["side", "副業・お店", "act"], ["self", "自己投資", "act"], ["life", "暮らし・目標", "act"], ["meet", "勝負", "act"]].forEach((q, i) => big("m:" + q[0], i % 2 ? 2.48 : -2.48, -0.65 + Math.floor(i / 2) * 1.7, 4.8, 1.55, q[2], q[1]));
+  logs(4.35, 6);
   return L;
 }
 // 混んでいるとき用: 箱をなくして文字だけにし、記録は短くする
@@ -10915,11 +11073,22 @@ function press(pid, id) {
     case "m": setMode(U, a[1]); break;
     case "buy": trade(T, P, n, [1, 5, Math.floor(P.cash / priceOf(T, n))][a[2]]); break;
     case "sell": trade(T, P, n, -[1, 5, P.units[n]][a[2]]); break;
-    case "lb": buyLand(T, P, n, landPrice(T, n)); break;
+    case "lb": buyLand(T, P, n, priceFor(T, P, n)); break;
     case "ls": sellLand(T, P, n); break;
     case "in": insure(T, P, n); break;
     case "rp": repay(T, P, n || P.debt); break;
-    case "j": U.sel = n; break;
+    case "br": borrow(T, P); break;
+    case "jt": U.tab = n; U.sel = -1; break;
+    case "exam": exam(T, P); break;
+    case "pc": P.pace = n; break;
+    case "so": openShop(T, P, n); break;
+    case "sg": growShop(T, P); break;
+    case "sx": closeShop(T, P); break;
+    case "li": live(T, P, n); break;
+    case "bet": U.bet = n; break;
+    case "du": duel(T, P, U.sel, n, U.bet || 500); break;
+    case "open": P.open = !P.open; break;
+    case "vs": case "j": U.sel = n; break;
     case "hunt": if (!huntBad(P, U.sel)) hunt(T, P, U.sel); break;
     case "tr": train(T, P, n); break;
     case "side": sideJob(T, P); break;
@@ -11048,8 +11217,8 @@ function tick(ms) {
 }
 var HELP = [
   "--- 人生ゲームの遊び方 ---", "番になったら「ルーレットを回す」（中央のルーレットを押しても回る）。出た数だけ車が進み、止まったマスのできごとが起きる", "赤いマスでは必ず止まって、仕事・結婚・家・進む道などを自分で選ぶ。緑のマスは通るだけで給料がもらえる",
-  "自分の番の間は、株と仮想通貨・不動産・保険・借金の返済・転職・副業・自己投資をいつでもできる。学力・体力・魅力が高いほど成功しやすい", "お金が足りなくなると自動で 2,000万円ずつ借りる（ゴールで 20% の利息。先に返せば利息なし）",
-  "先着ボーナスは 1 着 3,000万円 / 2 着 2,000万円 / 3 着 1,000万円。全員がゴールするか時間が来たら、総資産が一番多い人の優勝", "マスをクリックすると説明が出ます", "コマンド: !life（この説明） !lfsit !lfstand !lfstart !lfstats !lfreset",
+  "自分の番の間は、株と仮想通貨・不動産・保険・借金の返済・転職・昇進試験・副業・お店・自己投資・暮らし・勝負をいつでもできる。進み方（ゆっくり / 急ぐ）も選べる。学力・体力・魅力が高いほど成功しやすい", "お金が足りなくなると自動で 2,000万円ずつ借りる（ゴールで 20% の利息。先に返せば利息なし）",
+  "最初に選ぶ「人生の目標」をかなえると、精算で +2,000万円。先着ボーナスは 1 着 3,000万円 / 2 着 2,000万円 / 3 着 1,000万円。全員がゴールするか時間が来たら、総資産が一番多い人の優勝", "マスをクリックすると説明が出ます", "コマンド: !life（この説明） !lfsit !lfstand !lfstart !lfstats !lfreset",
 ];
 function command(pid, text) {
   var c = words(text)[0].toLowerCase(), T = tableOf(pid) || nearTable(pid, 30);
@@ -11102,7 +11271,7 @@ return {
   rects() { return (CFG.lifeTables || []).filter((d) => d.base).map((d) => ({x0: d.base[0] - EDGE.left, x1: d.base[0] + EDGE.w, z0: d.base[2] - 3, z1: d.base[2] + EDGE.d + 3})); },
   cameraHeight() { return C.camera.enabled ? C.camera.height + 1 : 0; },
   close() { for (var id in MESHES) dropMesh(id); MESHES = {}; PRIV = {}; SIGN = {}; HIT = {}; TAGKEY = {}; COUNT = 0; },
-  _test: {tables: TB, ui: UI, press, cell: CELL, ev: EV, jobs: JOBS, cfg: C, worth, yen, spin, trade, chance, next: nextCell},
+  _test: {tables: TB, ui: UI, press, payday, cell: CELL, ev: EV, jobs: JOBS, cfg: C, worth, yen, spin, trade, chance, next: nextCell, dreamOk, duelChance, sideIncome, tabs: JTAB, dreams: DREAM},
 };
 })();
 
