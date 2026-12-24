@@ -14,7 +14,7 @@ const code = fs.readFileSync(process.argv[2], "utf8");
 const badBlock = (n) => / Planks$/.test(n) && !/ Wood Planks$/.test(n) || /^(Coal|Gold|Iron|Diamond) Block$/.test(n);
 
 // Bloxd の資料にある名前のうち、このコードで使っているもの（打ち間違いを見つける用）
-const SOUNDS = new Set("uiClick levelup crowdCheer exp_collect exp_levelup horrorAccent1 horrorFright ominousBellHit rpgBookFlip1 rpgBookFlip2 rpgBookFlip3 successfulBowHit suspenseRiser lowDrum1 laugh1".split(" "));
+const SOUNDS = new Set("uiClick levelup crowdCheer exp_collect exp_levelup horrorAccent1 horrorFright ominousBellHit rpgBookFlip1 rpgBookFlip2 rpgBookFlip3 successfulBowHit suspenseRiser lowDrum1 laugh1 cashRegister".split(" "));
 const PARTS = new Set("yellowFirecrackerSmall glint scary_face".split(" "));
 
 function makeCtx() {
@@ -300,7 +300,7 @@ function runGame(key, humans, iter) {
   if (places !== M.players.length) throw new Error("places mismatch");
   S.adv(CFGsec(S, "resultSec") * 1000 + 500);
   if (T.match) throw new Error("match not closed");
-  const markers = S.ctx.TABLES.reduce((a, t) => a + t.seats.filter((s) => s.marker).length, 0) + (S.ctx.BG ? S.ctx.BG.meshCount() : 0) + (S.ctx.MONO ? S.ctx.MONO.meshCount() : 0) + (S.ctx.CATAN ? S.ctx.CATAN.meshCount() : 0);
+  const markers = S.ctx.TABLES.reduce((a, t) => a + t.seats.filter((s) => s.marker).length, 0) + (S.ctx.BG ? S.ctx.BG.meshCount() : 0) + (S.ctx.MONO ? S.ctx.MONO.meshCount() : 0) + (S.ctx.CATAN ? S.ctx.CATAN.meshCount() : 0) + (S.ctx.LIFE ? S.ctx.LIFE.meshCount() : 0);
   const lob = T.view.lobby.reduce((a, v) => a + (v ? v.btns.reduce((c, b) => c + !!b.id + !!b.tag + !!b.sub, 0) : 0), 0);
   if (!lob !== !T.seats.some((s) => s.pid)) throw new Error("lobby buttons after the match " + lob);
   if (S.meshes.size !== markers + lob) throw new Error("mesh leak " + S.meshes.size + " vs " + markers);
@@ -636,7 +636,7 @@ function runBoard(gameId, iter) {
   S.ctx.onPlayerChat("p0", "!bgstand");
   S.adv(1200);
   if (S.opts.p0.gameCamera.mode !== "default") throw new Error("camera not restored after board");
-  if (S.meshes.size !== Object.keys(S.ctx.MESH).length + BG.meshCount() + S.ctx.MONO.meshCount() + (S.ctx.CATAN ? S.ctx.CATAN.meshCount() : 0) + (S.ctx.AIM ? S.ctx.AIM.count() : 0) || BG.meshCount() !== 12) throw new Error("board mesh leak " + S.meshes.size + " / " + BG.meshCount());
+  if (S.meshes.size !== Object.keys(S.ctx.MESH).length + BG.meshCount() + S.ctx.MONO.meshCount() + (S.ctx.CATAN ? S.ctx.CATAN.meshCount() : 0) + (S.ctx.LIFE ? S.ctx.LIFE.meshCount() : 0) + (S.ctx.AIM ? S.ctx.AIM.count() : 0) || BG.meshCount() !== 12) throw new Error("board mesh leak " + S.meshes.size + " / " + BG.meshCount());
   if (S.errors.length) throw new Error("api errors: " + S.errors.slice(0, 5).join(", "));
   if (S.logs.length) throw new Error("logs: " + S.logs.slice(0, 3).join("\n"));
 }
@@ -1892,15 +1892,329 @@ function catanTalk() {
 if (want("catan_talk")) console.log("catan talk OK", catanTalk());
 if (want("catan_chaos")) { const n = Math.max(2, Math.floor(N / 2)); for (let i = 0; i < n; i++) catanChaos(1200); console.log("catan chaos OK x" + n); }
 if (want("catan_load")) for (const how of process.env.HOW ? [process.env.HOW] : ["cards", "estate", "late", "all"]) console.log("catan under load (" + how + ") OK", catanLoad(how));
+// ---- 人生ゲーム ----
+function lifeTools(S, T, pid) {
+  const X = S.ctx.LIFE._test, zones = () => (X.ui[pid] ? X.ui[pid].zones : []), zone = (id) => zones().find((z) => z.hit === id);
+  // ボタンの場所を見てクリックする
+  let last = -1e9;
+  const point = (u, v) => {
+    const t = S.ctx.Date.now(); if (t - last < 250) S.adv(250);
+    last = S.ctx.Date.now();
+    const c = S.opts[pid].gameCamera.position, p = [T.cx + u, T.oy + 1.1, T.cz - v], d = p.map((q, i) => q - c[i]), l = Math.hypot(...d);
+    S.facing[pid] = { camPos: c, dir: d.map((q) => q / l) };
+    if (Math.random() < 0.5) S.ctx.onPlayerClick(pid, false, null, null, null, "", null); else S.ctx.onPlayerAltAction(pid, null, null, null, "", null);
+    delete S.facing[pid];
+    S.adv(200);
+  };
+  const click = (id) => { const z = zone(id); if (!z) throw new Error("no life button " + id + " / " + zones().map((q) => q.hit).join(" ")); point(z.u, z.v); };
+  return { zones, zone, click, point, can: (id) => !!zone(id) && !zone(id).off, me: () => T.players.findIndex((p) => p.pid === pid) };
+}
+const lifeFree = (T) => T.phase === "play" && (T.sub === "free" || T.sub === "done");
+// 盤と持ち物がおかしくなっていないか
+function checkLife(S, T, pids) {
+  const X = S.ctx.LIFE._test, bad = (m) => { throw new Error("life: " + m + " " + [T.phase, T.sub, T.no]); };
+  if (T.phase === "play" || T.phase === "over") {
+    T.players.forEach((P) => {
+      const n = [P.cash, P.debt, P.at, P.job, P.lv, P.kids, P.side].concat(P.st, P.units, P.paid, P.land);
+      if (n.some((x) => typeof x !== "number" || !isFinite(x) || x < 0 || Math.round(x) !== x)) bad("bad number " + JSON.stringify(P));
+      if (P.st.some((x) => x > 100) || P.kids > 4 || P.lv < 1 || P.lv > 3 || P.side > 3 || P.at >= X.cell.length || P.land.reduce((a, b) => a + b) > 6) bad("limit " + JSON.stringify(P));
+      if (P.kids && !P.mate) bad("child without a partner");
+      if ((P.at === 59) !== !!P.goal && !(T.turn === T.players.indexOf(P) && (T.sub === "move" || T.sub === "card"))) bad("goal flag " + P.at + " " + P.goal);
+    });
+    const g = T.players.filter((P) => P.goal).map((P) => P.goal).sort(); if (g.join() !== g.map((x, i) => i + 1).join() || g.length !== T.goals) bad("goal order " + g);
+    if ([T.mk.stock, T.mk.coin, T.mk.land].some((x) => !(x > 0) || x > 3000)) bad("market " + JSON.stringify(T.mk));
+  }
+  if (S.meshes.size > 400) bad("over 400 meshes");
+  for (const pid of pids) {
+    const kind = {};
+    for (const [id, m] of S.meshes) if (seen(S, pid, id)) { const k = m.o.blockName || m.type; kind[k] = (kind[k] || 0) + 1; }
+    for (const k in kind) if (kind[k] > 100) bad("more than 100 of " + k + ": " + kind[k]);
+  }
+  clean(S, "life");
+}
+// 文字: 画面の中にあり、小さすぎず、重ならない。ボタンは体力バーより上
+function lookLife(S, T, pid) {
+  const L = labelsOf(S, pid, 11.5), C = camera(S, pid), X = S.ctx.LIFE._test, it = X.ui[pid].items, onBoard = {}, card = T.stage && T.card ? boxOnScreen(S, C, T.stage) : null;
+  T.land.concat(T.names).forEach((id) => (onBoard[id] = 1));
+  for (const l of L) {
+    if (EMOJI.test(l.txt)) throw new Error("emoji on the life board: " + l.txt);
+    if (l.x0 < 0 || l.x1 > 1300 || l.y0 < 0 || l.y1 > BAR) throw new Error("life label off screen: " + l.txt + " " + JSON.stringify(l));
+    for (const q of L) if (q !== l && over(l, q) > (onBoard[l.id] && onBoard[q.id] ? 6 : 4)) throw new Error("life labels overlap: " + l.txt + " / " + q.txt + " " + over(l, q).toFixed(1));
+    if (card && onBoard[l.id] && over(l, card) > 6) throw new Error("life card over a cell: " + l.txt + " " + over(l, card).toFixed(1));
+  }
+  for (const k in it) if (it[k].box) {
+    const b = boxOnScreen(S, C, it[k].box);
+    if (b.x0 < 0 || b.y0 < 0 || b.y1 > BAR || b.x1 > 1300) throw new Error("life button off screen: " + k + JSON.stringify(b));
+    if (k !== "panel") for (const j in it) if (j !== k && j !== "panel" && it[j].box && over(b, boxOnScreen(S, C, it[j].box)) > 1) throw new Error("life buttons overlap: " + k + " / " + j);
+    if (k !== "panel") it[k].txt.forEach((id) => { const l = L.find((q) => q.id === id); if (l && (l.x0 < b.x0 - 1 || l.x1 > b.x1 + 1)) throw new Error("life label wider than its button: " + l.txt); });
+  }
+  if (!it.panel && T.lod < 2) throw new Error("no life panel");
+  const hud = (S.opts[pid].RightInfoText || []).map((t) => t.str).join("");
+  if (EMOJI.test(hud)) throw new Error("emoji in the life hud");
+  if (T.phase === "play" && !T.players.every((p) => hud.indexOf(p.name) >= 0)) throw new Error("life hud without players");
+}
+// 人の 1 手。いろいろな操作をまぜる
+function lifeMove(S, T, pid, u, log) {
+  const X = S.ctx.LIFE._test, P = T.players[u.me()], hit = (id) => { log[id.split(":")[0]] = (log[id.split(":")[0]] || 0) + 1; u.click(id); };
+  if (T.turn !== u.me()) {
+    // 自分の番でないときは、番の人の操作はできない
+    if (u.zones().some((z) => /^(spin|end|ok|a|buy|sell|lb|ls|in|rp|hunt|tr|side)(:|$)/.test(z.hit))) { S.adv(200); if (T.phase === "play" && T.turn !== u.me() && u.zones().some((z) => /^(spin|end|ok|a|buy)(:|$)/.test(z.hit))) throw new Error("buttons off turn"); }
+    return false;
+  }
+  if (T.sub === "ask") { const L = T.ask.opts.map((o, i) => i).filter((i) => u.can("a:" + i)); if (L.length) hit("a:" + pick(L)); return true; }
+  if (T.sub === "card") { if (Math.random() < 0.7 && u.can("ok")) hit("ok"); else S.adv(300); return true; }
+  if (!lifeFree(T) || !u.zones().length) return false;
+  const M = X.ui[pid].mode, r = Math.random();
+  if (r < 0.45) {
+    if (M) { hit("m:"); return true; }
+    const go = T.sub === "free" ? "spin" : "end"; if (!u.can(go)) return false;
+    const no = T.no; hit(go);
+    if (go === "spin") { if (T.sub === "free" && T.no === no) throw new Error("spin button did nothing"); const s = T.sub, n = T.num; X.press(pid, "spin"); if (T.sub !== s || T.num !== n) throw new Error("second spin"); }
+    return true;
+  }
+  const L = u.zones().filter((z) => !z.off && !/^(leave|help|spin|end)$/.test(z.hit));
+  const z = pick(L); if (!z) return false;
+  const c0 = P.cash, w0 = X.worth(T, P), a = z.hit.split(":"), p = a[0] === "buy" || a[0] === "sell" ? Math.max(1, Math.round(a[1] === "1" ? T.mk.coin : T.mk.stock)) : 0, had = P.units.slice(), no = T.no;
+  hit(z.hit);
+  if (T.no !== no || T.phase !== "play") return true;
+  if (p) { const d = P.units[a[1]] - had[a[1]]; if (!d || (d > 0) !== (a[0] === "buy") || P.cash !== c0 - d * p || X.worth(T, P) !== w0) throw new Error("trade " + z.hit + " " + [d, p, c0, P.cash]); }
+  if (a[0] === "rp" && !(P.cash < c0 && X.worth(T, P) >= w0)) throw new Error("repay " + [c0, P.cash]);
+  return true;
+}
+function runLife(iter, humans, log) {
+  const S = makeCtx(), pids = [];
+  S.adv(5000);
+  const LF = S.ctx.LIFE, X = LF._test, T = X.tables[0];
+  if (!T || !T.ready || LF.meshCount() !== 2) throw new Error("life table not ready " + LF.meshCount());
+  for (let h = 0; h < humans; h++) {
+    const pid = "p" + h; pids.push(pid);
+    S.join(pid, h % 2 === iter % 2 ? "Super_Long_Name_202" + h : "とても長い名前の人" + h, [T.cx + h, T.oy + 1, T.cz - 15]);
+    S.adv(600);
+    if (h === 0 && !(S.opts.p0.customButtons || []).find((q) => q.id === "lf_join")) throw new Error("no join button near the life table");
+    if (h % 3 === 0) S.ctx.onPlayerAltAction(pid, T.bx + 5, T.oy, T.bz + 5, "", null); else if (h % 3 === 1) S.ctx.onPlayerPressedButton(pid, "lf_join"); else S.ctx.onPlayerChat(pid, "!lfsit");
+    S.adv(400);
+    if (!LF.isSeated(pid)) throw new Error("not seated at life " + pid);
+    if (S.opts[pid].gameCamera.mode !== "fixed" || (S.opts[pid].customButtons || []).length) throw new Error("life camera / side buttons");
+  }
+  S.adv(1500);
+  const U = pids.map((p) => lifeTools(S, T, p));
+  pids.forEach((p) => lookLife(S, T, p));
+  // ルール: ホストだけが変えられる
+  const time = pick([15, 20, 0]), tl = pick([30, 45]), okBots = [0, 1, 2, 3, 4, 5].filter((n) => humans + n >= 2 && humans + n <= 6), bots = pick(okBots);
+  if (humans > 1) { const r = JSON.stringify(T.rules); U[1].click("o:time:15"); U[1].click("o:turn:30"); U[1].click("start"); if (JSON.stringify(T.rules) !== r || T.phase !== "lobby") throw new Error("non-host changed life rules"); }
+  U[0].click("o:time:" + time); U[0].click("o:turn:" + tl); U[0].click("o:bots:" + bots);
+  [0, 1, 2, 3, 4, 5].forEach((n) => { if (okBots.indexOf(n) < 0 && U[0].can("o:bots:" + n)) throw new Error("bad bot count allowed"); });
+  U[0].click("start"); S.adv(400);
+  if (T.phase !== "play" || T.players.length !== humans + bots || T.rules.time !== time || T.rules.turn !== tl || !!T.endAt !== !!time) throw new Error("life did not start " + JSON.stringify(T.rules) + T.players.length);
+  if (T.players.some((P) => P.cash !== 500 || P.debt)) throw new Error("start money");
+  let g = 0, maxM = 0, looks = 0; const ways = {}, at = {}, view = {};
+  while (T.phase === "play" && g++ < 60000) {
+    // 車は 1 マスずつ、つながった道だけを進む
+    T.players.forEach((P, i) => { if (at[i] !== undefined && P.at !== at[i]) { const o = T.run && T.run.i; if (T.turn === i && o !== at[i] && P.at === at[i]) throw new Error("jump"); } at[i] = P.at; ways[P.way.join()] = 1; });
+    let acted = false;
+    for (let i = 0; i < pids.length && T.phase === "play"; i++) if (U[i].me() >= 0 && Math.random() < 0.8 && lifeMove(S, T, pids[i], U[i], log)) acted = true;
+    if (!acted) S.adv(100);
+    maxM = Math.max(maxM, LF.meshCount());
+    if (g % 12 === 0) checkLife(S, T, pids);
+    // 初めての場面は必ず、あとはときどき、画面を調べる
+    const key = [T.phase, T.sub, T.card ? T.card.title : "", T.ask ? T.ask.title : ""].concat(pids.map((p) => (X.ui[p] || {}).mode)).join();
+    if ((!view[key] && looks < 260) || g % 90 === 0) { view[key] = 1; S.adv(200); if (T.phase === "play") pids.forEach((p) => { lookLife(S, T, p); looks++; }); }
+  }
+  checkLife(S, T, pids);
+  if (T.phase !== "over") throw new Error("life did not finish " + T.sub);
+  if (!time && !T.players.every((P) => P.goal)) throw new Error("finished before everyone reached the goal");
+  // 最終精算: 内わけの合計と順位
+  T.result.forEach((r, i) => { const P = T.players[i]; if (r.cash + r.land + r.paper + r.tr + r.kids + r.debt !== r.sum || r.kids !== P.kids * 1000 || r.debt !== -Math.round(P.debt * 1.2)) throw new Error("result " + JSON.stringify(r)); });
+  if (T.rank.some((i, k) => k && T.result[T.rank[k - 1]].sum < T.result[i].sum)) throw new Error("life rank");
+  T.players.forEach((p, i) => { if (!p.pid) return; const q = (k) => S.pdb[Object.keys(S.pdb).find((x) => x.startsWith(p.pid + "|") && x.endsWith(k))] || 0, w = i === T.rank[0] ? 1 : 0; if (q("life_play") !== 1 || q("life_win") !== w || q("coins") !== 100 * w || q("life_best") !== Math.max(0, T.result[i].sum)) throw new Error("life reward " + [q("life_play"), q("life_win"), q("coins"), q("life_best"), T.result[i].sum]); });
+  S.adv(400); pids.forEach((p) => lookLife(S, T, p));
+  S.adv(X.cfg.resultMs + 500);
+  if (T.phase !== "lobby") throw new Error("life not reset " + T.phase);
+  S.adv(300); lookLife(S, T, "p0");
+  pids.forEach((p, i) => { U[i].click("leave"); if (LF.isSeated(p)) throw new Error("still seated"); });
+  S.adv(1500);
+  if (LF.meshCount() !== 2 || T.phase !== "idle") throw new Error("life mesh leak " + LF.meshCount());
+  if (S.opts.p0.gameCamera.mode !== "default") throw new Error("camera not restored after life");
+  if (S.msgs.some((m) => EMOJI.test(m[1]))) throw new Error("emoji in chat: " + S.msgs.find((m) => EMOJI.test(m[1]))[1]);
+  clean(S, "life");
+  return { maxM, looks, turns: T.no, ways: Object.keys(ways).length };
+}
+// 決まった場面: 盤の形、道、給料、結婚と車のピン、保険、借金、分かれ道、転職、時間切れ、退席と途中参加、時間制限
+function lifeCases() {
+  const S = makeCtx(); S.adv(5000);
+  const LF = S.ctx.LIFE, X = LF._test, T = X.tables[0], C = X.cell, now = () => S.ctx.Date.now(), eq = (a, b, m) => { if (a !== b) throw new Error("life case: " + m + " " + a + " / " + b); };
+  // 盤: 60 マス + 分かれ道、マスどうしは重ならず、つながったマスはとなり合う。床の色もマスの色
+  eq(C.length, 83, "cells"); eq(C.filter((q) => !q.way).length, 60, "main road");
+  const used = {}; C.forEach((q, i) => { for (let a = 0; a < 6; a++) { const k = (q.x + a % 3) + "," + (q.z + (a > 2 ? 1 : 0)); if (used[k]) throw new Error("cells overlap " + i); used[k] = 1; } });
+  const COL = { b: /^Light Blue/, o: /^Orange/, r: /^Red/, g: /^Lime/, p: /^Purple/ };
+  C.forEach((q, i) => { for (let a = 0; a < 3; a++) { const n = S.blocks.get([T.bx + 1 + q.x + a, T.oy, T.bz + 29 - q.z].join()); if (!COL[q.k].test(n)) throw new Error("cell colour " + i + " " + q.k + " " + n); } });
+  if (new Set([...S.blocks].filter(([k]) => { const q = k.split(",").map(Number); return q[1] >= T.oy - 1 && q[1] <= T.oy + 3 && q[0] >= T.bx && q[0] < T.bx + 37 && q[2] >= T.bz && q[2] < T.bz + 31; }).map(([, n]) => n)).size < 25) throw new Error("the landscape is not drawn");
+  for (const w0 of [0, 1]) for (const w1 of [0, 1, 2]) {
+    const P = { at: 0, way: [w0, w1] }, seenCells = [0]; let g = 0;
+    while (P.at !== 59 && g++ < 90) { const o = C[P.at]; P.at = X.next(P); const q = C[P.at]; seenCells.push(P.at); const dx = Math.abs(q.x - o.x), dz = Math.abs(q.z - o.z); if (!((dx <= 3 && dz < 2) || (dz <= 2 && dx < 3) || (dx === 3 && dz === 0))) throw new Error("road gap " + seenCells.slice(-2) + " " + [dx, dz]); }
+    if (P.at !== 59 || [6, 14, 23, 28, 45, 50].some((x) => seenCells.indexOf(x) < 0)) throw new Error("road " + [w0, w1] + ": " + seenCells);
+  }
+  const all = Object.values(X.ev).reduce((a, d) => a.concat(d), []); if (all.length < 50 || new Set(all.map((e) => e[0])).size !== all.length || X.jobs.length !== 12) throw new Error("events " + all.length + " jobs " + X.jobs.length);
+  if (all.some((e) => EMOJI.test(e[0] + e[1]))) throw new Error("emoji in an event");
+  eq(X.yen(12500), "1億2,500万円", "yen"); eq(X.yen(500), "500万円", "yen"); eq(X.yen(-20000), "-2億円", "yen"); eq(X.yen(0), "0万円", "yen");
+
+  ["p0", "p1"].forEach((p, i) => { S.join(p, "Human" + i, [T.cx, T.oy + 1, T.cz - 15]); S.ctx.onPlayerChat(p, "!lfsit"); });
+  S.adv(1000);
+  const U = ["p0", "p1"].map((p) => lifeTools(S, T, p));
+  U[0].click("o:bots:1"); U[0].click("o:time:0"); U[0].click("start"); S.adv(300);
+  T.players.forEach((P) => { P.go1 = true; P.job = 1; });
+  const a = U[0].me(), b = U[1].me(), c = [0, 1, 2].find((i) => i !== a && i !== b), A = T.players[a], B = T.players[b], D = T.players[c];
+  const go = (pi, sub) => { T.turn = pi; T.q = []; T.card = null; T.ask = null; T.wheel = null; T.no++; T.players[pi].did = {}; T.players[pi].timeouts = 0; T.sub = sub || "free"; T.deadline = now() + 40000; T.lastEnd = now() + 80000; T.botAt = now() + 1000; T.dirty = true; S.adv(300); };
+  // ルーレットで n を出して進める
+  const RM = vm.runInContext("Math", S.ctx), rnd = RM.random, roll = (n, by) => { RM.random = () => (n - 0.5) / 10; (by || U[0]).click("spin"); RM.random = rnd; let g = 0; while ((T.sub === "spin" || T.sub === "move") && g++ < 400) S.adv(50); S.adv(700); return T.num; };
+  const cars = (i) => (T.cars["c" + i] || { ids: [] }).ids.length;
+  // 給料日: 通ると 1 倍、止まると 1.5 倍。ほかのお金は動かない
+  T.mk.eco = 0; go(a); A.at = 1; A.cash = 1000; A.exp = 0; A.lv = 1; const pays = [2, 3].map((i) => C[i].k === "g");
+  eq(C[2].k, "g", "cell 2 is a payday"); eq(roll(1), 1, "roulette"); eq(A.at, 2, "moved"); eq(A.cash, 1600, "payday x1.5 of 400"); eq(T.sub, "card", "card shown");
+  U[0].click("ok"); eq(T.sub, "done", "after the card"); if (!U[0].can("end") || !U[0].can("m:paper")) throw new Error("no actions after the roulette");
+  // 赤いマスでは必ず止まる
+  go(a); A.at = 11; T.ev[12] = ["空", "何もない", {}]; T.ev[13] = ["空", "何もない", {}]; roll(9); eq(A.at, 14, "stopped at the wedding"); eq(T.sub, "ask", "asked");
+  const n0 = cars(a), cash = T.players.map((P) => P.cash); A.st[2] = 50; U[0].click("a:0"); S.adv(300);
+  if (!A.mate) throw new Error("not married"); eq(B.cash, cash[b] - 150, "gift"); eq(A.cash, cash[a] + 300 + 250, "gifts received"); eq(cars(a), n0 + 1, "partner pin");
+  go(a); A.at = 14; C.forEach((q, i) => 0); const kid = C.findIndex((q, i) => q.sp === "kid" && i > 14); A.at = kid - 1; T.ev[kid - 1] = T.ev[kid - 1] || null;
+  for (let k = 0; k < 4; k++) { go(a); A.at = kid - 1; const k0 = A.kids, m0 = cars(a); if (A.kids > 3) break; roll(1); eq(A.at, kid, "kid cell"); if (A.kids <= k0) throw new Error("no child"); eq(cars(a), m0 + A.kids - k0, "child pins"); }
+  // 結婚しない・未婚で子どものマス
+  go(b); B.at = 13; B.cash = 1000; roll(1, U[1]); U[1].click("a:1"); eq(B.mate, false, "stayed single"); eq(B.cash, 1200, "single bonus"); go(b); B.at = kid - 1; roll(1, U[1]); eq(B.kids, 0, "child without marriage");
+  // 保険: 加入すると 0 円
+  const bill = all.filter((e) => e[2].ins != null); if (new Set(bill.map((e) => e[2].ins)).size !== 3) throw new Error("insurance events");
+  bill.forEach((e) => { for (const on of [false, true]) { go(a); A.at = 0; A.cash = 5000; A.debt = 0; A.ins = [on, on, on]; T.ev[1] = e; A.way[0] = 0; roll(1); eq(A.cash < 5000, !on, "insurance " + e[0]); } });
+  // すべてのできごとを 1 回ずつ起こす
+  all.forEach((e) => { go(a); A.at = 0; A.job = 5; A.cash = 3000; A.units = [3, 3]; T.ev[1] = e; roll(1); if (T.sub !== "card" && T.sub !== "ask") throw new Error("event " + e[0] + " " + T.sub); if (T.card && e[0] !== "起業" && T.card.title !== e[0] && !e[2].found) throw new Error("event title " + e[0]); S.adv(200); lookLife(S, T, "p0"); checkLife(S, T, ["p0"]); });
+  // 借金: 足りないと 2,000万円単位で借りる。返せば利息なし、ゴールでは 20%
+  A.cash = 100; A.debt = 0; A.ins = [false, false, false]; go(a); A.at = 0; T.ev[1] = ["大出費", "テスト", { m: -2500 }]; roll(1); eq(A.cash, 1600, "auto loan"); eq(A.debt, 4000, "debt");
+  go(a); U[0].click("m:paper"); U[0].click("m:debt"); U[0].click("rp:500"); eq(A.debt, 3500, "repay 500"); eq(A.cash, 1100, "repay 500"); U[0].click("rp:0"); eq(A.debt, 2400, "repay all the cash"); eq(A.cash, 0, "repay all the cash");
+  A.cash = 1000; A.mate = false; A.kids = 0; A.units = [0, 0]; A.land = [0, 0, 0, 0]; A.tr = []; eq(X.worth(T, A), 1000 - 2880, "debt with interest");
+  // 不動産: 2 軒目から家賃が入る。売り買い
+  A.debt = 0; A.cash = 9000; T.mk.land = 100; go(a); U[0].click("m:paper"); U[0].click("m:land"); lookLife(S, T, "p0"); U[0].click("lb:0"); U[0].click("lb:0"); eq(A.land[0], 2, "houses"); eq(A.cash, 7000, "bought two flats");
+  if (U[0].can("lb:3")) throw new Error("mansion without money"); U[0].click("lb:3"); eq(A.land[3], 0, "mansion without money"); U[0].click("ls:0"); eq(A.land[0], 1, "sold"); eq(A.cash, 7950, "sale price"); A.land = [2, 0, 0, 1]; A.side = 1;
+  // 1 ターンに 1 回だけの行動
+  go(a); A.cash = 9000; A.st = [40, 40, 40]; U[0].click("m:self"); U[0].click("tr:0"); eq(A.st[0], 48, "study"); eq(A.cash, 8900, "study fee"); U[0].click("tr:1"); eq(A.st[1], 40, "second training");
+  U[0].click("m:"); U[0].click("m:job"); lookLife(S, T, "p0"); U[0].click("j:8"); lookLife(S, T, "p0"); RM.random = () => 0; U[0].click("hunt"); RM.random = rnd; eq(A.job, 8, "new job"); U[0].click("j:9"); if (U[0].can("hunt")) throw new Error("second job hunt"); U[0].click("m:");
+  A.did.job = false; const st = X.chance(A, 9); A.st = [95, 95, 95]; if (X.chance(A, 9) <= st + 0.2) throw new Error("stats do not help"); A.st = [40, 40, 40];
+  // 毎ターンの収入: 家賃と副業
+  go(c); D.bot = false; D.pid = "zz"; T.sub = "done"; const c0 = A.cash; D.bot = true; D.pid = null; let g = 0; while (T.turn !== a && g++ < 3000) { if (T.turn === b) { B.timeouts = 0; T.deadline = 0; } S.adv(100); } if (A.cash <= c0) throw new Error("no rent or side job income " + [c0, A.cash]);
+  // 昇進: 同じ仕事を続けると Lv3 で 1.5 倍
+  A.job = 1; A.lv = 1; A.exp = 0; for (let k = 0; k < 12 && A.lv < 3; k++) { go(b, "done"); U[1].click("end"); g = 0; while (T.turn !== a && g++ < 3000) S.adv(100); } eq(A.lv, 3, "promotion"); A.mate = false; go(a); A.at = 1; A.cash = 0; A.debt = 0; T.mk.eco = 0; roll(1); eq(A.cash, 900, "Lv3 pay 400 x1.5 x1.5");
+  // 分かれ道: 3 つから自由に選べる
+  [[0, 29], [1, 65], [2, 75]].forEach(([w, to]) => { go(a); A.at = 27; roll(3); eq(A.at, 28, "stopped at the fork"); lookLife(S, T, "p0"); U[0].click("a:" + w); U[0].click("ok"); go(a); T.ev[to] = ["空", "何もない", {}]; roll(1); eq(A.at, to, "way " + w); });
+  // ほかの人の番には何もできない
+  go(b); const c1 = JSON.stringify([A.cash, A.units]); ["spin", "end", "buy:0:0", "tr:0", "a:0", "lb:0"].forEach((id) => X.press("p0", id)); eq(T.sub, "free", "off turn"); eq(JSON.stringify([A.cash, A.units]), c1, "off turn trade");
+  // マスを押すと説明が出る
+  go(a); U[0].point(C[2].u, C[2].v); eq(X.ui.p0.info, 2, "cell info"); S.adv(200); lookLife(S, T, "p0"); U[0].point(C[2].u, C[2].v); eq(X.ui.p0.info, -1, "cell info closed");
+  // ルーレットの盤を押しても回る
+  go(a); A.at = 0; U[0].point(-1, -2); if (T.sub === "free") throw new Error("wheel click"); go(a);
+  // 時間切れ: 自動で進む。3 回続くと Bot に交代
+  go(b); const no = T.no; S.adv(46000 + 9000); if (T.no === no && T.sub === "free") throw new Error("life turn did not time out"); eq(B.timeouts, 1, "timeouts");
+  // 操作で延ばせるのは、ターン制限の 2 倍まで
+  go(a); T.lastEnd = now() + 5000; T.deadline = now() + 3000; for (let k = 0; k < 40 && T.sub === "free"; k++) { U[0].click(k % 2 ? "m:" : "m:self"); S.adv(200); } if (T.sub === "free") throw new Error("turn can be stretched for ever");
+  // 退席: 1 回では立たない。Bot が引き継ぎ、別の人が途中から入れる
+  go(a); U[0].click("leave"); if (!LF.isSeated("p0")) throw new Error("left with one click"); U[0].click("leave"); S.adv(300);
+  if (LF.isSeated("p0") || !A.bot || S.opts.p0.gameCamera.mode !== "default" || X.ui.p0) throw new Error("life leave failed");
+  const t1 = T.no; g = 0; while (T.no === t1 && g++ < 400) S.adv(100); if (T.no === t1) throw new Error("bot did not take over");
+  S.join("p2", "Human2", [T.cx, T.oy + 1, T.cz - 15]); S.ctx.onPlayerChat("p2", "!lfsit"); S.adv(500); if (!LF.isSeated("p2") || !T.players.some((p) => p.pid === "p2")) throw new Error("could not join in the middle of life");
+  // ゴール: 先着ボーナスと、借金の自動返済。人が全員ゴールしたら早送り
+  const P2 = T.players.find((p) => p.pid === "p2"), i2 = T.players.indexOf(P2), u2 = lifeTools(S, T, "p2");
+  go(i2); P2.at = 58; P2.cash = 500; P2.debt = 1000; T.goals = 0; roll(10, u2); eq(P2.at, 59, "goal"); eq(P2.goal, 1, "goal order"); eq(P2.cash, 500 + 3000 - 1200, "goal bonus - debt"); eq(P2.debt, 0, "debt cleared"); S.adv(200); lookLife(S, T, "p2");
+  // 時間制限: 残りがなくなったら最終精算
+  go(b); T.endAt = now() + 500; S.adv(1500); eq(T.phase, "over", "time limit"); lookLife(S, T, "p1");
+  S.ctx.onPlayerChat("p1", "!lfsit"); S.adv(X.cfg.resultMs + 500); eq(T.phase, "lobby", "back to the lobby");
+  // ほかの卓へ移ると席を立つ。最後の人がいなくなったら、全部片付ける
+  S.ctx.sit("p2", 0, 0); S.adv(500); if (LF.isSeated("p2") || S.ctx.PL.p2.t !== 0) throw new Error("two seats at once");
+  S.leave("p1"); S.adv(1000); if (T.phase !== "idle" || LF.meshCount() !== 2) throw new Error("life not cleaned " + T.phase + " " + LF.meshCount());
+  // 盤のブロックは壊せない
+  if (!LF.protects(T.bx + 5, T.oy, T.bz + 5) || LF.protects(T.bx + 60, T.oy, T.bz + 5)) throw new Error("life board protection");
+  S.ctx.onPlayerChat("p0", "!life"); S.ctx.onPlayerChat("p0", "!lfstats"); if (!S.msgs.some((m) => /人生ゲーム 戦績/.test(m[1]))) throw new Error("no life stats");
+  clean(S, "life cases");
+}
+// ほかの卓も同時に遊ばれているとき: 400 体を超えず、ボタンと車は欠けない
+function lifeLoad(how) {
+  const S = makeCtx(); S.adv(5000);
+  const LF = S.ctx.LIFE, X = LF._test, T = X.tables[0], MO = S.ctx.MONO, M = MO._test(), CT = S.ctx.CATAN, K = CT._test.tables[0];
+  let id = 0; const join = (name, pos) => { const p = "q" + id++; S.join(p, name + id, pos); return p; };
+  const auto = () => S.ctx.TABLES.forEach((t) => { if (t.match) t.match.players.forEach((q) => (q.auto = true)); });
+  const cards = (n) => { for (let t = 0; t < n; t++) { for (let k = 0; k < 4; k++) S.ctx.sit(join("C", [0.5, 5, 4]), t, k); S.ctx.TABLES[t].opt = null; S.ctx.startMatch(S.ctx.TABLES[t], t ? "uno" : "daifugo"); } auto(); };
+  const life = () => { const L = (how === "crowd" ? [0, 1, 2, 3, 4, 5] : [0, 1, 2]).map(() => { const p = join("L", [T.cx, T.oy + 1, T.cz - 15]); S.ctx.onPlayerChat(p, "!lfsit"); return p; }); auto(); S.adv(1500); if (how !== "crowd") X.press(L[0], "o:bots:3"); S.ctx.onPlayerChat(L[0], "!lfstart"); return L; };
+  let L = [];
+  if (how === "late" || how === "crowd") L = life(); else { cards(how === "cards" ? 2 : 1); if (how !== "cards") { const q = [0, 1].map(() => { const p = join("K", [K.cx, K.oy + 1, K.cz - 8]); S.ctx.onPlayerChat(p, "!ctsit"); return p; }); S.adv(1500); auto(); S.ctx.onPlayerChat(q[0], "!ctstart"); } S.adv(2000); L = life(); }
+  let wait = 0; while (T.phase === "lobby" && wait++ < 60) { auto(); S.adv(2000); K.players.forEach((q) => (q.timeouts = 0)); S.ctx.onPlayerChat(L[0], "!lfstart"); }
+  if (T.phase !== "play") throw new Error("life not started under load " + how + " " + S.meshes.size + " life " + LF.meshCount());
+  let max = 0, g = 0, waits = 0, spare = 0;
+  while (T.phase === "play" && g++ < 420) {
+    if (how === "late" && g === 40) { cards(2); S.adv(4000); }
+    S.adv(400); auto(); max = Math.max(max, S.meshes.size);
+    if (S.meshes.size > 400) throw new Error("over 400");
+    K.players.forEach((q) => (q.timeouts = 0)); if (K.phase === "play" && g % 5 === 0) K.deadline = 0;
+    const p = T.players[T.turn]; if (T.phase === "play" && p && !p.bot) { p.timeouts = 0; if (g % 4 === 0) T.deadline = 0; else if (lifeFree(T) && X.ui[p.pid] && !X.ui[p.pid].mode) X.press(p.pid, pick(["m:paper", "m:job", "m:self", "m:side"])); }
+    if (g % 10 || T.phase !== "play") continue;
+    S.adv(600); if (T.phase !== "play") break;
+    const probe = () => {
+      L.forEach((pid) => { const u = X.ui[pid]; if (!u) throw new Error("no life ui"); const miss = (u.miss || []).length, side = (S.opts[pid].customButtons || []).length; if (miss) { spare++; if (!side) throw new Error("no spare button on the life table"); } if (!miss && g % 50 === 0) lookLife(S, T, pid); });
+      T.players.forEach((P, i) => { const q = T.cars["c" + i]; if (!T.dirty && (!q || q.ids.some((x) => x === null))) throw new Error("life car missing " + i + " " + S.meshes.size + " lod " + T.lod); });
+    };
+    try { probe(); } catch (e) { if (S.meshes.size < 380) throw e; waits++; for (let k = 0; k < 8; k++) { auto(); S.adv(500); } if (T.phase !== "play") break; probe(); }
+    checkLife(S, T, L);
+  }
+  if (waits > 4) throw new Error("life often incomplete under load x" + waits);
+  clean(S, "life load");
+  return "max " + max + ", lod " + T.lod + ", life " + LF.meshCount() + ", turns " + T.no + ", waited " + wait * 2 + " s, spare " + spare + ", late " + waits;
+}
+// でたらめな操作・途中退出・再参加・リセットを混ぜても、こわれないこと
+function lifeChaos(steps) {
+  const S = makeCtx(); S.adv(5000);
+  const LF = S.ctx.LIFE, X = LF._test, T = X.tables[0], all = ["p0", "p1", "p2", "p3", "p4", "p5", "p6"], online = new Set(all), at = [T.cx, T.oy + 1, T.cz - 15], chat = (p, m) => S.ctx.onPlayerChat(p, m);
+  const ODD = "ok spin end start a:0 a:9 a:-1 a:x buy:0:2 buy:9:0 buy:0:9 sell:1:2 sell:x:y lb:3 lb:9 ls:0 in:0 in:9 rp:0 rp:-5 rp:x j:99 j:3 hunt tr:0 tr:9 side m:paper m:zzz m: o:bots:9 o:time:99 o:zz:1 zz leave help".split(" ").concat("");
+  all.forEach((p, i) => S.join(p, "N" + i, at)); S.adv(600);
+  let key = "", since = 0;
+  for (let i = 0; i < steps; i++) {
+    const play = T.phase === "play", r = Math.random();
+    T.players.forEach((p) => { if (Math.random() < 0.9) p.timeouts = 0; });
+    if (play && Math.random() < 0.05) pick(T.players).cash += 3000;
+    const pid = (play && Math.random() < 0.6 && T.players[T.turn].pid) || pick(all);
+    if (!online.has(pid)) { if (r < 0.2) { S.join(pid, "N" + pid[1], at); online.add(pid); } }
+    else if (!LF.isSeated(pid)) { if (r < 0.25) pick([() => chat(pid, "!lfsit"), () => S.ctx.onPlayerClick(pid, false, T.bx + 4, T.oy, T.bz + 4, "", null), () => S.ctx.onPlayerPressedButton(pid, "lf_join")])(); }
+    else if (r < 0.004) chat(pid, "!lfstand");
+    else if (r < 0.007) { S.ctx.onPlayerLeave(pid); S.players.delete(pid); online.delete(pid); }
+    else if (r < 0.011) chat(pid, pick(["!lfreset", "!lfstart", "!lfsit", "!lfstart", "!lfstart"]));
+    else { const Z = (X.ui[pid] ? X.ui[pid].zones : []).filter((z) => z.hit !== "leave" || Math.random() < 0.05), on = Z.filter((z) => !z.off), z = on.length && Math.random() < 0.9 ? pick(on) : Z.length ? pick(Z) : null; if (Math.random() < 0.06) X.press(pid, pick(ODD)); else if (z) X.press(pid, z.hit); }
+    S.adv(pick([50, 150, 150, 300, 300, 600]));
+    const hs = T.seats.filter(Boolean), now = S.ctx.Date.now(), bad = (m) => { throw new Error("life chaos: " + m + " " + [T.phase, T.sub, T.no]); };
+    if (new Set(hs.map((q) => q.pid)).size !== hs.length) bad("same person on two seats");
+    if (T.phase !== "over" && (T.phase === "idle") !== !hs.length) bad("phase with " + hs.length + " seated");
+    if (hs.length && T.phase === "lobby" && !hs.some((q) => q.pid === T.host)) bad("host not seated");
+    if (T.phase === "play") {
+      hs.forEach((q) => { if (T.players.filter((p) => p.pid === q.pid && !p.bot).length !== 1) bad("seated but not playing"); });
+      T.players.forEach((p) => { if (!p.bot && !hs.some((q) => q.pid === p.pid)) bad("playing but not seated"); });
+      const k = [T.no, T.sub].join(); if (k !== key) { key = k; since = now; } else if (now - since > 120000) bad("stuck");
+    } else since = now;
+    if (i % 10 === 0 && T.phase !== "idle") checkLife(S, T, hs.map((q) => q.pid));
+    for (const p of all) if (!LF.isSeated(p) && X.ui[p]) bad("buttons left behind");
+  }
+  for (const p of online) { S.ctx.onPlayerLeave(p); S.players.delete(p); }
+  S.adv(3000);
+  if (T.phase !== "idle" || LF.meshCount() !== 2) throw new Error("life not cleaned up " + T.phase + " " + LF.meshCount());
+  clean(S, "life chaos");
+}
+if (want("life")) {
+  const log = {}, r = []; for (let i = 0; i < Math.max(2, Math.floor(N / 8)); i++) r.push(runLife(i, 1 + (i % 6), log));
+  console.log("life OK x" + r.length, "max meshes " + Math.max(...r.map((x) => x.maxM)) + ", views " + catanSum(r.map((x) => x.looks)) + ", turns " + r.map((x) => x.turns).join(" "), JSON.stringify(log));
+}
+if (want("life_case")) { lifeCases(); console.log("life cases OK"); }
+if (want("life_chaos")) { const n = Math.max(2, Math.floor(N / 2)); for (let i = 0; i < n; i++) lifeChaos(1200); console.log("life chaos OK x" + n); }
+if (want("life_load")) for (const how of process.env.HOW ? [process.env.HOW] : ["cards", "catan", "late", "crowd"]) console.log("life under load (" + how + ") OK", lifeLoad(how));
 // 見える範囲: 座っている人には自分の卓のメッシュだけ、立っている人には入口の案内だけ
 function runSight(all) {
   const S = makeCtx(), X = S.ctx; S.adv(4000);
   X.CFG.render.showOthers = all;
-  const CT = X.CATAN, MO = X.MONO, BG = X.BG, T = CT._test.tables[0], M = MO._test(), on = { c0: () => X.PL.c0.t === 0, c1: () => X.PL.c1.t === 1, b0: () => BG.isSeated("b0"), m0: () => MO.isSeated("m0"), k0: () => CT.isSeated("k0") };
-  const own = { c0: "card0", c1: "card1", b0: "bg", m0: "mono", k0: "catan" }, kind = (id) => (X.MESH[id] ? "card" + X.MESH[id].t : CT.owns(id) ? "catan" : MO.owns(id) ? "mono" : BG.owns(id) ? "bg" : "ring");
+  const CT = X.CATAN, MO = X.MONO, BG = X.BG, T = CT._test.tables[0], M = MO._test(), LF = X.LIFE, L = LF._test.tables[0], on = { c0: () => X.PL.c0.t === 0, c1: () => X.PL.c1.t === 1, b0: () => BG.isSeated("b0"), m0: () => MO.isSeated("m0"), k0: () => CT.isSeated("k0"), l0: () => LF.isSeated("l0") };
+  const own = { c0: "card0", c1: "card1", b0: "bg", m0: "mono", k0: "catan", l0: "life" }, kind = (id) => (X.MESH[id] ? "card" + X.MESH[id].t : CT.owns(id) ? "catan" : LF.owns(id) ? "life" : MO.owns(id) ? "mono" : BG.owns(id) ? "bg" : "ring");
   const text = (id) => (((S.meshes.get(id).set || {}).nameTagInfo || {}).content || []).map((c) => c.str).join("");
-  const SIGNS = /^[1-6] |番席|オセロ \/ 将棋|ここに座って遊ぶ|クリックして座る|クリックか Z キー|クリックで参加|クリックして参加|カタン卓|モノポリー|もうすぐ|満席/;
-  const pos = { c0: [0.5, 5, 4], c1: [0.5, 5, 4], b0: [42, 5, 14], m0: [M.ox + 6, M.oy + 1, M.oz - 3], k0: [T.cx, T.oy + 1, T.cz - 8], s0: [0.5, 5, 0], s1: [M.ox + 6, M.oy + 1, M.oz - 3] };
+  const SIGNS = /^[1-6] |番席|オセロ \/ 将棋|ここに座って遊ぶ|クリックして座る|クリックか Z キー|クリックで参加|クリックして参加|カタン卓|人生ゲーム卓|満席です|モノポリー|もうすぐ|満席/;
+  const pos = { c0: [0.5, 5, 4], c1: [0.5, 5, 4], b0: [42, 5, 14], m0: [M.ox + 6, M.oy + 1, M.oz - 3], k0: [T.cx, T.oy + 1, T.cz - 8], l0: [L.cx, L.oy + 1, L.cz - 15], s0: [0.5, 5, 0], s1: [M.ox + 6, M.oy + 1, M.oz - 3] };
   for (const p in pos) S.join(p, "N" + p, pos[p]);
   let n = 0;
   const check = (when) => {
@@ -1919,29 +2233,31 @@ function runSight(all) {
     S.join("new", "New", [0.5, 5, 0]); for (const id of S.meshes.keys()) if (seen(S, "new", id) && kind(id) !== "ring") throw new Error(when + ": new player sees " + kind(id));
     X.onPlayerLeave("new"); S.players.delete("new");
     // 右の表示は 1 つの卓だけが書く
-    for (const p in pos) { const o = [BG, MO, CT].filter((g) => g.ownsHud(p)).length; if (o > 1) throw new Error(when + ": two games write the side text of " + p); }
+    for (const p in pos) { const o = [BG, MO, CT, LF].filter((g) => g.ownsHud(p)).length; if (o > 1) throw new Error(when + ": two games write the side text of " + p); }
   };
   S.adv(2500); check("empty");
   // 立っている人は、案内のある盤を左クリックしても座れる
   X.sit("c0", 0, 0); X.sit("c1", 1, 0);
   X.onPlayerClick("k0", false, T.bx + 4, T.oy, T.bz + 4, "", null);
   X.onPlayerClick("m0", false, M.ox + 9, M.oy, M.oz + 9, "", null);
+  X.onPlayerClick("l0", false, L.bx + 9, L.oy, L.bz + 9, "", null);
   X.onPlayerChat("b0", "!bgsit");
   for (const p in on) if (!on[p]()) throw new Error("not seated " + p);
   S.adv(1500); check("lobby");
   [0, 1].forEach((i) => { X.TABLES[i].opt = null; X.startMatch(X.TABLES[i], i ? "daifugo" : "uno"); });
   S.msgs.length = 0;
-  X.onPlayerChat("m0", "!mostart"); X.onPlayerChat("k0", "!ctstart"); X.onPlayerChat("b0", "!othello"); X.onPlayerChat("b0", "!cpu");
+  X.onPlayerChat("m0", "!mostart"); X.onPlayerChat("k0", "!ctstart"); X.onPlayerChat("l0", "!lfstart"); X.onPlayerChat("b0", "!othello"); X.onPlayerChat("b0", "!cpu");
   for (let i = 0; i < 90; i++) {
     S.adv(700); check("play " + i);
     if (T.phase === "play") { T.players.forEach((q) => (q.timeouts = 0)); if (i % 3 === 0) T.deadline = 0; }
+    if (L.phase === "play") { L.players.forEach((q) => (q.timeouts = 0)); if (i % 3 === 0) L.deadline = 0; }
   }
   // カタンの知らせは、ほかの卓に座っている人には流れない
   S.players.get("s0").pos = pos.k0; S.players.get("m0").pos = pos.k0; S.players.get("s1").pos = pos.k0; S.adv(300); S.msgs.length = 0; X.onPlayerChat("s1", "!ctsit"); if (!CT.isSeated("s1")) throw new Error("cannot take over a bot"); X.onPlayerChat("s1", "!ctstand");
   const got = (p) => S.msgs.some((m) => m[0] === p && m[1].indexOf("[" + CT._test.cfg.title + "]") === 0);
   if (T.phase === "play" && (!got("k0") || !got("s0") || (on.m0() && got("m0")))) throw new Error("catan chat " + [got("k0"), got("s0"), got("m0")]);
   // 席を立つと、すぐに案内だけに戻る
-  X.onPlayerChat("k0", "!ctstand"); X.onPlayerChat("m0", "!mostand"); X.onPlayerChat("b0", "!bgstand"); X.leaveSeat("c1", true);
+  X.onPlayerChat("k0", "!ctstand"); X.onPlayerChat("l0", "!lfstand"); X.onPlayerChat("m0", "!mostand"); X.onPlayerChat("b0", "!bgstand"); X.leaveSeat("c1", true);
   S.adv(1500); check("after standing up");
   clean(S, "sight");
   return n;

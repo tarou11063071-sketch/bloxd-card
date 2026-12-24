@@ -4,7 +4,7 @@
  *    大富豪 (Daifugo) / ババ抜き (Old Maid) / UNO / ダウト (Doubt)
  *    1卓 1〜6人、足りない人数は CPU が自動補完
  *
- *  使い方: world_code.min.js の全体を World Code (F8) に貼り付けて保存する（このファイルは編集用。作り直し: node tools/build.js）。
+ *  使い方: world_code.min.js の全体を World Code (F8) に貼り付けて保存する（このファイルは編集用で、長さの上限をこえているため貼り付けられない。作り直し: node tools/build.js）。
  *  設定は [1] CONFIG だけを編集すればよい。
  *
  *  セクション構成
@@ -21,6 +21,7 @@
  *    [10.5] BOARD GAMES  2人用ボードゲーム卓（オセロ / 将棋）
  *    [10.6] ESTATE       モノポリー（2〜6人の不動産ボードゲーム）
  *    [10.7] CATAN        カタン（2〜4人の開拓ボードゲーム）
+ *    [10.8] LIFE         リアル人生ゲーム（1〜6人のすごろく。日本円・株・不動産・転職）
  *    [11] CALLBACKS      Bloxd のコールバック登録 */
 
 /* ==== [1] CONFIG */
@@ -256,6 +257,14 @@ var CFG = {
    *  seats : 座席の立ち位置 [[x, y, z], ...]（最大 4）。null = 盤の奥と手前に自動で 2 席ずつ */
   catanTables: [{name: "カタン卓", base: null, seats: null}],
   catanWinReward: 100, // カタンの優勝者がもらうコイン（カードと共通のコイン。参加費は無料）
+
+  /* リアル人生ゲームの卓（1〜6人。足りない分は Bot）
+   *  base  : 盤面基準点 [x, y, z]。37x31 の盤（ふちを含む）の左下隅（x, z が一番小さいブロック）で、y は床のブロックの高さ
+   *          null = ホールの北の壁につながる別館の床に自動で置く（1 番目の卓だけ）
+   *          盤の左に、操作ボタンを置く台を 14 ブロック分使う（base の x - 14 から x + 36 まで）。地面は床の 2 段下まで使う
+   *  seats : 座席の立ち位置 [[x, y, z], ...]（最大 6）。null = 盤の奥と手前に自動で 3 席ずつ */
+  lifeTables: [{name: "人生ゲーム卓", base: null, seats: null}],
+  lifeWinReward: 100, // 人生ゲームの優勝者がもらうコイン（カードと共通のコイン。参加費は無料）
 
   debug: false,
 };
@@ -601,8 +610,20 @@ function catanAnnexPlan() {
   var on = (x, z) => CATAN.covers(a.base, x, z);
   return boxPlan(a, ["w", "e"], on, "shelves", on);
 }
+// 人生ゲームの別館: ホールの北の壁に接し、入口がつながる。西のカタン・東のボードゲームの部屋とは重ならない
+function lifeAnnex() {
+  for (var q of TABLES) if (!q.ready) return null;
+  var h = hallBounds();
+  return {x0: h.x0, x1: h.x0 + 55, z0: h.z0 - 38, z1: h.z0, top: h.top, height: roofFor(LIFE.cameraHeight()), cx: h.cx, cz: h.z0 - 19, base: [h.x0 + 16, h.top - 1, h.z0 - 34]};
+}
+function lifeAnnexPlan() {
+  var a = LIFE.usesAnnex() ? lifeAnnex() : null;
+  if (!a) return [];
+  var on = (x, z) => LIFE.covers(a.base, x, z);
+  return boxPlan(a, ["s"], on, "shelves", on);
+}
 // 建物ごとの作業リストを作る関数（1 棟ずつ順番に計算する）
-function hallPlans() { return [hallPlan, boardAnnexPlan, monoAnnexPlan, catanAnnexPlan]; }
+function hallPlans() { return [hallPlan, boardAnnexPlan, monoAnnexPlan, catanAnnexPlan, lifeAnnexPlan]; }
 function hallPlan() {
   var h = hallBounds(), B = CFG.tableBuild;
   return boxPlan(h, ["n", "s", "w", "e"], (x, z) => {
@@ -796,6 +817,7 @@ function sit(pid, ti, si) {
   if (typeof BG !== "undefined") BG.standUp(pid, "カード卓へ移動");
   if (typeof MONO !== "undefined") MONO.standUp(pid, "カード卓へ移動");
   if (typeof CATAN !== "undefined") CATAN.standUp(pid, "カード卓へ移動");
+  if (typeof LIFE !== "undefined") LIFE.standUp(pid, "カード卓へ移動");
   if (p.t >= 0 && !leaveSeat(pid, false, true)) return;
   if (si == null || !T.seats[si] || !seatFree(T.seats[si])) si = nearestFreeSeat(T, posOf(pid));
   if (si < 0) return msg(pid, T.name + " は満席です。", COL.warn);
@@ -2668,7 +2690,7 @@ function killMesh(id) {
 var VISBASE = {};
 function showOthers() { return CFG.render.showOthers; } // ボード卓・モノポリー・カタンからも使う
 function seatHides(pid, t, id) {
-  if (BG.isSeated(pid) || MONO.isSeated(pid) || CATAN.isSeated(pid)) return true;
+  if (BG.isSeated(pid) || MONO.isSeated(pid) || CATAN.isSeated(pid) || LIFE.isSeated(pid)) return true;
   var p = PL[pid];
   if (p && p.t >= 0) return p.t !== t;
   return !showOthers() && !(MESH[id] && MESH[id].type === "seat" && !TABLES[t].match);
@@ -2689,20 +2711,20 @@ function hideFromOthers(id, t) {
 // 立っている人の右側に出すのは、いちばん近い卓の様子だけ（取り合いにならないように）
 function nearGame(pid) {
   var p = PL[pid], a, k, b = "", d = 1e9;
-  if (BG.isSeated(pid) || MONO.isSeated(pid) || CATAN.isSeated(pid) || (p && p.t >= 0)) return "";
+  if (BG.isSeated(pid) || MONO.isSeated(pid) || CATAN.isSeated(pid) || LIFE.isSeated(pid) || (p && p.t >= 0)) return "";
   if (p && p.watch >= 0) return "card";
-  a = {bg: BG.dist(pid), mono: MONO.dist(pid), catan: CATAN.dist(pid)};
+  a = {bg: BG.dist(pid), mono: MONO.dist(pid), catan: CATAN.dist(pid), life: LIFE.dist(pid)};
   for (k in a) if (a[k] < d) { d = a[k]; b = k; }
   return b;
 }
 // 表示を手放したとき: 次に出す卓が、同じ内容でも書き直すようにする
 function hudFreed(pid) {
   if (PL[pid]) PL[pid].hudKey = "";
-  BG.dirtyHud(pid); MONO.dirtyHud(pid); CATAN.dirtyHud(pid);
+  BG.dirtyHud(pid); MONO.dirtyHud(pid); CATAN.dirtyHud(pid); LIFE.dirtyHud(pid);
 }
 // 着席状態が変わった人だけ付け直す（updateUi から呼ぶ）
 function refreshCardVis(p) {
-  var key = `${p.t}:${p.s}${p.t >= 0 && TABLES[p.t].match ? "m" : ""}|${BG.isSeated(p.pid) ? "b" : ""}${MONO.isSeated(p.pid) ? "m" : ""}${CATAN.isSeated(p.pid) ? "c" : ""}`;
+  var key = `${p.t}:${p.s}${p.t >= 0 && TABLES[p.t].match ? "m" : ""}|${BG.isSeated(p.pid) ? "b" : ""}${MONO.isSeated(p.pid) ? "m" : ""}${CATAN.isSeated(p.pid) ? "c" : ""}${LIFE.isSeated(p.pid) ? "l" : ""}`;
   // 立っている人: 試合が始まった卓の席の目印を隠し、終わったらまた見せる
   var open = p.t < 0 ? TABLES.map((T) => T.match ? 1 : 0).join("") : "", all = key !== p.visKey;
   if (!all && open === p.visOpen) return;
@@ -3363,7 +3385,7 @@ function renderLobby(T, off) {
   var V = T.view.lobby || (T.view.lobby = []), R = CFG.render, busy = 0, hs = seatedHumans(T).length;
   TABLES.forEach((t2) => { if (t2.match || seatedHumans(t2).length) busy++; });
   // 使えるメッシュを卓で分け、足りなければ名札だけの軽いボタンにする
-  var room = (R.lobbyMeshCap - TABLES.length * 6 - BG.meshCount() - MONO.meshCount() - CATAN.reserve() - AIM.count()) / Math.max(1, busy);
+  var room = (R.lobbyMeshCap - TABLES.length * 6 - BG.meshCount() - MONO.meshCount() - CATAN.reserve() - LIFE.reserve() - AIM.count()) / Math.max(1, busy);
   for (var si = 0; si < T.seats.length; si++) {
     var pid = off || !meshUi() ? null : T.seats[si].pid, v = V[si];
     if (v && v.pid !== pid) { killButtons(v); v = V[si] = null; }
@@ -3385,7 +3407,7 @@ function renderHands(T, M) {
   var markers = 0;
   TABLES.forEach((t2) => { markers += t2.seats.length; });
   var fair = Math.floor((R.lobbyMeshCap - markers) / Math.max(1, active)) + T.seats.length;
-  var others = MESH_COUNT - (T.meshN || 0) + BG.meshCount() + MONO.meshCount() + CATAN.reserve() + AIM.count(); // ボードゲーム・モノポリー・カタンの分も差し引く
+  var others = MESH_COUNT - (T.meshN || 0) + BG.meshCount() + MONO.meshCount() + CATAN.reserve() + LIFE.reserve() + AIM.count(); // ボードゲーム・モノポリー・カタン・人生ゲームの分も差し引く
   var budget = Math.min(R.maxMeshesPerTable, fair, R.lobbyMeshCap - others), fixed = T.seats.length + 1 + centerCost(T, M);
   M.players.forEach((p, pi) => { if (!p.out && p.hand.length) fixed += pi === omTi ? p.hand.length + 2 : 1; });
   var om = M.key === "oldmaid", pushTi = om && !M.over && !M.d.sc ? omTarget(M) : -1; // pushTi: 今引かれる人（自分のカードをつき出せる）
@@ -3618,6 +3640,7 @@ function buttonsFor(p) {
 }
 function buttonsFor1(p) {
   if (CATAN.isSeated(p.pid)) return CATAN.spare(p.pid); // カタンは盤のまわりの 3D ボタンで操作する（出せなかった物だけ右に出す）
+  if (LIFE.isSeated(p.pid)) return LIFE.spare(p.pid);
   if (BG.isSeated(p.pid)) return BG.buttons(p.pid).concat(CFG.rank.enabled ? [btn("rank", "trophy", "KeyG", "ランキング")] : []);
   var b = MONO.isSeated(p.pid) || (p.t < 0 && p.watch < 0 && MONO.near(p.pid)) ? MONO.buttons(p.pid) : buttonsFor0(p);
   if (p.t >= 0 && meshUi() && !PRESS.keys(p.pid) && !MONO.isSeated(p.pid)) return []; // カードの卓は 3D ボタンだけで操作する
@@ -3633,7 +3656,7 @@ function buttonsFor0(p) {
       if (meshUi() && !CFG.cardKeys) return [];
       if ((W.state === "idle" || W.state === "vote") && nearestFreeSeat(W, null) >= 0) return [btn("sit", "user", "KeyZ", W.name + " に座る")];
     }
-    return p.watch < 0 ? BG.buttons(p.pid).concat(CATAN.buttons(p.pid)) : [];
+    return p.watch < 0 ? BG.buttons(p.pid).concat(CATAN.buttons(p.pid), LIFE.buttons(p.pid)) : [];
   }
   var T = TABLES[p.t], M = T.match, leave = btn("leave", "door-open", "KeyX", "離席");
   if (T.state === "vote") {
@@ -3669,7 +3692,7 @@ function updateUi(p) {
   if (p.bigUntil && now() >= p.bigUntil) { p.bigUntil = 0; setOpt(p.pid, "middleTextUpper", ""); }
   if (p.leaveAsk && now() - p.forfeitAt > 5000) { p.leaveAsk = false; if (p.t >= 0) markDirty(TABLES[p.t]); }
   refreshCardVis(p);
-  if (!BG.isSeated(p.pid) && !MONO.isSeated(p.pid) && !CATAN.isSeated(p.pid)) updateCamera(p); // ボードゲーム卓・モノポリー・カタンではそちらのカメラを使う
+  if (!BG.isSeated(p.pid) && !MONO.isSeated(p.pid) && !CATAN.isSeated(p.pid) && !LIFE.isSeated(p.pid)) updateCamera(p); // ボードゲーム卓・モノポリー・カタン・人生ゲームではそちらのカメラを使う
   var T = p.t >= 0 ? TABLES[p.t] : nearGame(p.pid) === "card" ? TABLES[p.watch] : null;
   if (p.lbUntil && now() >= p.lbUntil) {
     // リーダーボードを閉じたら、元の表示（カード / ボードゲーム）に戻す
@@ -3678,9 +3701,10 @@ function updateUi(p) {
     BG.dirtyHud(p.pid);
     MONO.dirtyHud(p.pid);
     CATAN.dirtyHud(p.pid);
+    LIFE.dirtyHud(p.pid);
   }
   if (p.lbUntil) { var lk = "lb" + LB_VER; if (p.hudKey !== lk) { p.hudKey = lk; setOpt(p.pid, "RightInfoText", tidyInfo(lbHud(p))); } } else if (!T) {
-    if ((p.hudKey || p.midKey) && !BG.ownsHud(p.pid) && !MONO.ownsHud(p.pid) && !CATAN.ownsHud(p.pid)) clearHud(p); // ボードゲーム卓・モノポリーの表示中は消さない
+    if ((p.hudKey || p.midKey) && !BG.ownsHud(p.pid) && !MONO.ownsHud(p.pid) && !CATAN.ownsHud(p.pid) && !LIFE.ownsHud(p.pid)) clearHud(p); // ボードゲーム卓・モノポリーの表示中は消さない
   } else {
     var hk = `${T.i}:${T.ver}:${p.ver}:${p.t}:${T.state === "vote" ? secsLeft(T.voteEnd) : ""}${T.match && T.match.phase === "doubt" ? secsLeft(T.match.d.end) : ""}`;
     if (hk !== p.hudKey) {
@@ -3710,7 +3734,7 @@ function scanPlayers() {
       if ((T.state === "idle" || T.state === "vote") && hdist(pos, T.seats[p.s].pos) > CFG.ranges.autoLeave) { msg(pid, T.name + " から離れたため離席しました。", COL.dim); leaveSeat(pid, true); }
       continue;
     }
-    var w = nearestTable(pos, CFG.ranges.spectate);
+    var w = LIFE.dist(pid) < 9 ? -1 : nearestTable(pos, CFG.ranges.spectate); // 人生ゲームの部屋に入ったら、カード卓の案内は出さない
     if (w !== p.watch) { p.watch = w; p.hudKey = ""; }
   }
 }
@@ -3770,7 +3794,8 @@ function onButton(pid, id) {
   if (id.indexOf("bg_") === 0) return BG.button(pid, id);
   if (id.indexOf("mo_") === 0) return MONO.button(pid, id);
   if (id.indexOf("ct_") === 0) return CATAN.button(pid, id);
-  if (id === "menu") return MONO.isSeated(pid) || BG.isSeated(pid) || CATAN.isSeated(pid) ? undefined : openMenu(pid); // モノポリーは盤の上の 3D ボタンで操作する
+  if (id.indexOf("lf_") === 0) return LIFE.button(pid, id);
+  if (id === "menu") return MONO.isSeated(pid) || BG.isSeated(pid) || CATAN.isSeated(pid) || LIFE.isSeated(pid) ? undefined : openMenu(pid); // モノポリーは盤の上の 3D ボタンで操作する
   if (id === "rank") return openRanking(pid);
   if (id.indexOf("v_") === 0) {
     var VT = p.t >= 0 ? TABLES[p.t] : null;
@@ -3853,7 +3878,7 @@ function onAlt(pid, x, y, z, block, eId) {
 
 var HELP = [
   "カードラウンジ - コマンド一覧（卓の上のボタンでも操作できます）:", "!sit [卓番号] 着席  !leave 離席  !vote 1-4 投票  !tables 卓一覧  !stats 戦績",
-  "!play 1 3 5（手札の番号）  !pass  !draw  !doubt  !uno  !color r|b|y|g  !pick 番号", "ボードゲーム卓（オセロ / 将棋）: !bg でヘルプ   モノポリー: !mono でヘルプ   カタン: !catan でヘルプ",
+  "!play 1 3 5（手札の番号）  !pass  !draw  !doubt  !uno  !color r|b|y|g  !pick 番号", "ボードゲーム卓（オセロ / 将棋）: !bg でヘルプ   モノポリー: !mono でヘルプ   カタン: !catan でヘルプ   人生ゲーム: !life でヘルプ",
   "カードの卓は、卓の上のカードとボタンをクリックするだけで遊べます（投票・ルール設定・離席も同じ）。",
 ];
 function handleCommand(pid, text) {
@@ -3967,7 +3992,7 @@ var AIM = (() => {
   }
   function tick() {
     playerIds().forEach((pid) => {
-      var mod = MONO.isSeated(pid) ? MONO : BG.isSeated(pid) ? BG : CATAN.isSeated(pid) ? CATAN : null, card = !mod && cardSeated(pid);
+      var mod = MONO.isSeated(pid) ? MONO : BG.isSeated(pid) ? BG : CATAN.isSeated(pid) ? CATAN : LIFE.isSeated(pid) ? LIFE : null, card = !mod && cardSeated(pid);
       reach(pid, !!(mod || card));
       var h = mod ? mod.hover(pid) : card ? hoverCard(pid) : null;
       ring(pid, h && h.r, h && h.y, h && h.w);
@@ -4037,21 +4062,22 @@ var PRESS = (() => {
     key(pid) { count(of(pid), "key"); pressAt(pid, null, null, null, "", null); },
   };
 })();
-// ---- 卓どうしのつなぎ（BG / MONO / CATAN から呼ぶ。me: 自分のモジュール）----
+// ---- 卓どうしのつなぎ（BG / MONO / CATAN / LIFE から呼ぶ。me: 自分のモジュール）----
 function cardSeated(pid) { return !!PL[pid] && PL[pid].t >= 0; }
-function seatedElse(pid, me) { return cardSeated(pid) || (me !== BG && BG.isSeated(pid)) || (me !== MONO && MONO.isSeated(pid)) || (me !== CATAN && CATAN.isSeated(pid)); } // ほかのゲームに座っている
-function leaveOthers(pid, me, why) { if (cardSeated(pid)) leaveSeat(pid, false); [BG, MONO, CATAN].forEach((g) => { if (g !== me) g.standUp(pid, why); }); } // 座る前に、ほかの卓から立つ
+function seatedElse(pid, me) { return cardSeated(pid) || (me !== BG && BG.isSeated(pid)) || (me !== MONO && MONO.isSeated(pid)) || (me !== CATAN && CATAN.isSeated(pid)) || (me !== LIFE && LIFE.isSeated(pid)); } // ほかのゲームに座っている
+function leaveOthers(pid, me, why) { if (cardSeated(pid)) leaveSeat(pid, false); [BG, MONO, CATAN, LIFE].forEach((g) => { if (g !== me) g.standUp(pid, why); }); } // 座る前に、ほかの卓から立つ
 function hudBusy(pid) { return !!(PL[pid] && PL[pid].lbUntil); } // リーダーボードを出している間は、右の表示を出さない
 function meshY(y, h) { return CFG.render.meshAnchor === "bottom" ? y : y + h / 2; } // 箱の y 位置（メッシュの基準が「底」なら底を盤面に合わせる）
-function estateRoom() { return CFG.render.lobbyMeshCap - MESH_COUNT - BG.meshCount() - CATAN.reserve() - AIM.count(); } // モノポリーが使えるメッシュの数
+function estateRoom() { return CFG.render.lobbyMeshCap - MESH_COUNT - BG.meshCount() - CATAN.reserve() - LIFE.reserve() - AIM.count(); } // モノポリーが使えるメッシュの数
 // 座っている人のクリックを、その人の卓へ渡す
 function pressAt(pid, x, y, z, block, eId) {
   if (MONO.isSeated(pid)) MONO.interact(pid, x, y, z, eId);
   else if (CATAN.isSeated(pid)) CATAN.interact(pid, x, y, z, eId);
+  else if (LIFE.isSeated(pid)) LIFE.interact(pid, x, y, z, eId);
   else if (BG.isSeated(pid)) BG.interact(pid, x, y, z, eId); else if (cardSeated(pid)) clickCard(pid, x, y, z, block, eId != null && MESH[eId] && MESH[eId].type === "seat" ? null : eId);
 }
-// 立っている人（とカード卓の人）のクリックを、オセロ / 将棋・モノポリー・カタンの盤へ渡す
-function pressBoards(pid, x, y, z, eId) { return BG.interact(pid, x, y, z, eId) || MONO.interact(pid, x, y, z, eId) || CATAN.interact(pid, x, y, z, eId); }
+// 立っている人（とカード卓の人）のクリックを、オセロ / 将棋・モノポリー・カタン・人生ゲームの盤へ渡す
+function pressBoards(pid, x, y, z, eId) { return BG.interact(pid, x, y, z, eId) || MONO.interact(pid, x, y, z, eId) || CATAN.interact(pid, x, y, z, eId) || LIFE.interact(pid, x, y, z, eId); }
 
 // カード卓: カーソルが指している手札・山札・引く相手のカード（メッシュ）
 function cardRect(pos, d, w, h) { var z = axisSize(flatAxes(d), w, h, 0.01); return [pos[0] - z[0] / 2, pos[0] + z[0] / 2, pos[2] - z[2] / 2, pos[2] + z[2] / 2]; }
@@ -6812,7 +6838,7 @@ function bankrupt(P, toIdx) {
   if (cred) cred.cash += Math.max(0, P.cash);
   P.cash = 0; P.out = true; P.outAt = now();
   killToken(P);
-  say(`${P.name} は破産しました${cred ? `（資産は ${cred.name} へ）` : ""}`, "#ff5252");
+  say(`${P.name} は破産しました${cred ? `（資産は ${cred.name} へ）` : ""}`, "#ff8a80");
   if (M.trade && (M.trade.from === pi || M.trade.to === pi)) cancelTrade("破産のため");
   render();
   if (live().length <= 1) later(300, () => { finish(live()[0] || null, "ほかの全員が破産しました"); });
@@ -7701,7 +7727,7 @@ function sideItems() {
   // 2. 全員のお金と土地。動いたお金は、すぐに増減を出す
   var rows = play || M.phase === "over" ? M.players.map((P, i) => {
     var g = [0, 1, 2, 3, 4, 5, 6, 7].filter((x) => hasGroup(i, x)).length, n = countAll(i), a = [];
-    if (P.out) a.push("破産"); else { a.push("土地 " + n); if (g) a.push("独占 " + g); if (P.jail) a.push("刑務所"); if (P.jailCards) a.push("釈放券 " + P.jailCards); }
+    if (P.out) a.push("破産"); else { a.push("土地 " + n); if (g) a.push("独占 " + g); if (P.jail) a.push("刑務所"); if (P.jailCards) a.push("釈放" + P.jailCards); }
     if (P.bot) a.push(MIND[P.mind].n);
     return {c: P.c, name: P.name, cash: P.out ? "" : money(P.cash), info: a.join("  "), on: play && P === c, out: P.out, dl: P.dl && P.dl.until > t && !P.out ? P.dl.n : 0};
   }) : M.seats.map((x, i) => x && {c: i, name: x.name, cash: "", info: x.pid === M.host ? "ホスト" : "参加中", dl: 0}).filter((x) => x);
@@ -7861,7 +7887,7 @@ function checkAway(ms) {
 // ---- 13. 入口（カード側から呼ぶ） ----
 var acc = 0;
 // この盤の近くにだれもいない間は、盤のメッシュを片付けておく（近づくと作り直す）
-function restNow() { return M.phase === "idle" && (!showOthers() || CATAN.active()) && !playerIds().some((pid) => { var p = ppos(pid); return p && dist2(p, M.center) <= CFG.restDist * CFG.restDist; }); }
+function restNow() { return M.phase === "idle" && (!showOthers() || CATAN.active() || LIFE.active()) && !playerIds().some((pid) => { var p = ppos(pid); return p && dist2(p, M.center) <= CFG.restDist * CFG.restDist; }); }
 function putAway() {
   close();
   TAGKEY = {};
@@ -7877,7 +7903,7 @@ function tick(ms) {
     acc = 0;
     if (M.asleep) updateHud(); // 片付けたあとも、離れた人の右の表示は消す
     if (M.asleep && restNow()) return;
-    if (M.asleep && !M.asked && estateRoom() < 155) { M.asked = true; CATAN.shrink(); return; } // 盤を出す場所が足りなければ空けてもらう
+    if (M.asleep && !M.asked && estateRoom() < 155) { M.asked = true; CATAN.shrink(); LIFE.shrink(); return; } // 盤を出す場所が足りなければ空けてもらう
     M.asleep = false; M.asked = false;
     buildBoard();
     return;
@@ -8909,7 +8935,7 @@ function timers(T) {
 // MESHES: eid -> その卓
 var COUNT = 0, MESHES = {}, PRIV = {}, SIGN = {}, TAGKEY = {}, HIT = {}, VISKEY = {}, FULL = false;
 // あと何体作れるか（ほかのゲームの分を引いた残り）
-function others() { return MESH_COUNT + BG.meshCount() + MONO.meshCount() + AIM.count(); }
+function others() { return MESH_COUNT + BG.meshCount() + MONO.meshCount() + LIFE.meshCount() + AIM.count(); }
 function room() { return Math.min(C.maxMeshes, C.lobbyCap - others()) - COUNT; }
 // col: [赤, 緑, 青, 自分で光る強さ（なければ C.glow）]
 function boxOpts(z, col) { return glowBox(z[0], z[1], z[2], col.slice(0, 3), col[3] || C.glow); }
@@ -9685,6 +9711,1401 @@ return {
 };
 })();
 
+/* ==== [10.8] LIFE  リアル人生ゲーム（1〜6人。足りない分は Bot）
+ *   名前空間 LIFE に閉じ込めてあり、[11] CALLBACKS から LIFE.tick などを呼ぶ。
+ *   卓の場所は [1] CONFIG の CFG.lifeTables、優勝のコインは CFG.lifeWinReward。お金はすべて「万円」の整数で持つ。
+ *   盤は本物の人生ゲームのように、緑の土地（川・山・町）の上を、曲がりくねった 60 マスの道が通る。途中に大学・起業と投資・海外と芸能の道が付く。
+ *   道と景色は本物のブロックで作り（メッシュは使わない）、名前・車・ルーレットなどをメッシュで重ねる。だれも座っていない間は案内の文字だけ。
+ *   盤の上の位置は u（画面の右）と v（画面の手前）で表す。単位はブロック、(0, 0) が盤の中心、高さ 0 が道の面。 */
+var LIFE = (() => {
+// ---- 1. 設定 ----
+var C = {
+  title: "人生ゲーム",
+  timeOpts: [15, 20, 0], turnOpts: [30, 45], botOpts: [0, 1, 2, 3, 4, 5],
+  def: {time: 20, turn: 45, bots: 3}, // 最初の設定（bots は席の数に合わせて自動で減る）
+  cash: 500, loan: 2000, interest: 0.2, kidBonus: 1000, goalBonus: [3000, 2000, 1000],
+  spinMs: 2600, spinBotMs: 1700, // ルーレットが止まるまで
+  stepMs: 230,                   // 1 マス進むごとの間
+  cardMs: 6000, cardBotMs: 2600, // できごとの札を出しておく時間（自分の番は「OK」ですぐ進める）
+  askMs: 25000, doneMs: 20000,   // 選ぶ時間 / ルーレットのあとの操作の時間
+  botDelayMs: 700, resultMs: 30000, maxTimeouts: 3,
+  awayDist: 22, awayGraceMs: 15000, viewDist: 14, joinDist: 6, // 盤のふちからの距離（ブロック）: 離席とみなす / 様子が見える / 参加ボタンが出る
+  maxMeshes: 370, lobbyCap: 396, minRoom: 110,
+  reserve: [260, 240, 150], // 対局中、ほかの卓から空けておいてもらう数（細かさ 0 / 1 / 2 のとき）
+  others: [70, 170],        // ほかの卓が使うメッシュがこれを超えたら、1 段・2 段と簡単にする
+  // 真上寄りの固定カメラ。side: 左の表と盤がどちらも入るように、左へずらす量
+  camera: {enabled: true, height: 30, back: 3.8, look: 2.3, side: -1.27, fov: 62, facing: "cursor", blendMs: 700},
+  text: {unit: 0.0105, pad: 0.35, max: 82, min: 26, scale: 1.27, // scale: カメラが高い分、文字と左の表を大きくする割合
+     lift: 0.82, back: 0.086}, // 名札の文字（実機の画面から測った値。モノポリーと同じ）
+  glow: 0.35,
+  // プレイヤーの色 [名前, 文字色, RGB, ブロック]
+  colors: [
+    ["赤", "#ff8a80", [214, 48, 44], ["Red Concrete", "Red Wool"]], ["青", "#8ab6ff", [44, 84, 214], ["Blue Concrete", "Blue Wool"]],
+    ["黄", "#ffe066", [240, 200, 40], ["Yellow Concrete", "Yellow Wool"]], ["緑", "#8fe39a", [40, 160, 70], ["Green Concrete", "Green Wool"]],
+    ["紫", "#d7b3ff", [140, 60, 200], ["Purple Concrete", "Purple Wool"]], ["白", "#ffffff", [240, 240, 240], ["White Concrete", "White Wool"]],
+  ],
+  blocks: {
+    frame: ["Cedar Wood Planks", "Maple Wood Planks"], mat: ["Brown Concrete", "Brown Wool"],
+    // マスの色。となりと見分けられるように、2 種類を交互に使う
+    b0: ["Light Blue Concrete", "Light Blue Wool"], b1: ["Light Blue Wool", "Light Blue Concrete"], o0: ["Orange Concrete", "Orange Wool"], o1: ["Orange Wool", "Orange Concrete"],
+    r0: ["Red Concrete", "Red Wool"], r1: ["Red Wool", "Red Concrete"], g0: ["Lime Concrete", "Lime Wool"], g1: ["Lime Wool", "Lime Concrete"],
+    p0: ["Purple Concrete", "Purple Wool"], p1: ["Purple Wool", "Purple Concrete"],
+    grass: ["Grass Block", "Green Concrete"], under: ["Stone Bricks", "Stone"], water: ["Water", "Blue Concrete"], deep: ["Light Blue Concrete", "Blue Concrete"], // 土地・道の下・川と海
+    mark: ["Light Gray Concrete", "Light Gray Wool"], mark2: ["Black Concrete", "Black Wool"], // 文字を出すための小さいメッシュ（みんな用 / 自分だけ用）
+    fence: ["White Concrete", "White Wool"], rim: ["White Wool", "White Concrete"], gold: ["Block of Gold", "Yellow Concrete"], tire: ["Black Wool", "Black Concrete"], glass: ["Light Blue Concrete", "Light Blue Wool"],
+    pin0: ["White Wool", "White Concrete"], pin1: ["Pink Concrete", "Pink Wool"], pin2: ["Yellow Wool", "Yellow Concrete"], roof: ["Red Wool", "Red Concrete"],
+    top0: ["Yellow Concrete", "Yellow Wool"], top1: ["Light Gray Wool", "Light Gray Concrete"], top2: ["Orange Wool", "Orange Concrete"], // 表彰台
+  },
+};
+var KIND = {b: ["幸運", "#1f4f94"], o: ["出費・ハプニング", "#8a4600"], r: ["ストップ", "#a11d26"], g: ["給料日", "#17602c"], p: ["チャンス", "#5b1a86"]};
+var STAT = ["学力", "体力", "魅力"], STATC = ["#8ab6ff", "#8fe39a", "#ffb3d1"];
+// 職業 [名前, 給料, 必要なステータス [学, 体, 魅], 基本の成功率 %, ひとこと]
+var JOBS = [
+  ["フリーター", 200, [0, 0, 0], 100, "いつでもなれる"], ["会社員", 400, [20, 0, 0], 85, "安定した給料"], ["公務員", 450, [35, 0, 0], 75, "リストラされない"],
+  ["料理人", 450, [0, 20, 20], 75, "体力と魅力がいる"], ["警察官", 500, [20, 45, 0], 70, "体力がいる"], ["エンジニア", 600, [50, 0, 0], 65, "学力がいる"],
+  ["YouTuber", 750, [0, 0, 45], 60, "給料は 300〜1,200 で変わる"], ["プロスポーツ選手", 800, [0, 70, 20], 50, "高い体力がいる"], ["弁護士", 900, [70, 0, 30], 45, "高い学力がいる"],
+  ["医者", 1100, [80, 30, 0], 40, "とても高い学力がいる"], ["投資家", 700, [55, 0, 20], 55, "給料は株価につられて変わる"], ["会社社長", 1500, [60, 30, 60], 28, "起業。費用 1,000万円"],
+];
+var LVUP = [0, 3, 7], LVPAY = [1, 1.25, 1.5]; // 同じ仕事を続けたターン数 → Lv、Lv ごとの給料の倍率
+var LAND = [["アパート", 1000, 45], ["マンション", 2500, 115], ["タワマン", 5000, 240], ["豪邸", 10000, 500]]; // [名前, 値段, 毎ターンの家賃]
+var INS = [["生命保険", 200, "病気・入院が 0円"], ["火災保険", 150, "火事・台風・盗難が 0円"], ["自動車保険", 150, "事故・故障が 0円"]];
+var SIDE = [["なし", 0, 0], ["ネット販売", 30, 100], ["ブログ運営", 70, 200], ["人気アプリ", 130, 400]]; // [名前, 毎ターンの収入, 始める費用]
+var TREASURE = [["古い茶わん", 300], ["限定スニーカー", 400], ["サインボール", 500], ["初版マンガ", 600], ["高級腕時計", 800], ["名器のギター", 1000], ["有名な絵画", 1500], ["恐竜の化石", 2000], ["宝石のかんむり", 2500], ["伝説の刀", 3000]];
+// Bot の性格。keep: 手元に残すお金 / insure: 保険に入る目安の所持金 / dare: 転職に挑む成功率の下限 / stock, coin: 株と仮想通貨に回す割合 / land: 家を買うときに残すお金 / train: 伸ばすステータス / r1, r2: 道の選び方の重み
+var MIND = [
+  {name: "堅実型", tip: "保険と貯金で手がたく進む", keep: 500, insure: 500, dare: 0.45, stock: 0.22, coin: 0, land: 600, max: 4, train: [0, 1, 0], r1: [5, 5], r2: [8, 1, 2]},
+  {name: "ギャンブル型", tip: "一発逆転をねらう", keep: 100, insure: 5000, dare: 0.15, stock: 0.05, coin: 0.5, land: 3000, max: 1, train: [2, 2, 1], r1: [6, 4], r2: [1, 7, 4]},
+  {name: "投資家型", tip: "株と不動産でふやす", keep: 300, insure: 900, dare: 0.35, stock: 0.45, coin: 0.1, land: 300, max: 5, train: [0, 0, 2], r1: [4, 6], r2: [4, 5, 2]},
+];
+// できごと [マスの名前, 起きること, 効果]。m: 万円 / st: [学, 体, 魅] / sal: 給料の何倍 / ins: 保険で 0円になる種類 / pct: 所持金の割合で払う / tr: お宝 / up: 昇進 / each: ほかの人からもらう
+// stock, coin, land: 相場の倍率 / eco: 景気 / luck: [成功率 %, 効くステータス, 成功, 失敗, 成功の文, 失敗の文]
+var EV = {
+  b: [
+    ["SNSバズ", "投稿が大バズりした", {m: 300, st: [0, 0, 8]}], ["ボーナス", "会社の業績が好調", {sal: 0.6}], ["遺産相続", "親の遺産を相続した", {m: 1500}], ["懸賞当選", "懸賞で現金が当たった", {m: 200}],
+    ["資格取得", "難しい資格に合格した", {m: 100, st: [12, 0, 0]}], ["マラソン", "フルマラソンを完走した", {m: 50, st: [0, 12, 0]}], ["握手会", "推しに会えて元気が出た", {st: [0, 4, 10]}], ["フリマ", "フリマアプリで完売した", {m: 250}],
+    ["昇進", "働きぶりが認められた", {up: 1}], ["ポイ活", "ためたポイントを換金した", {m: 60}], ["恩返し", "昔助けた友人が恩返し", {m: 400}], ["株主優待", "配当と優待が届いた", {m: 100, div: 0.1}],
+    ["本を出版", "書いた本がよく売れた", {m: 350, st: [4, 0, 4]}], ["市の表彰", "人助けで表彰された", {m: 150, st: [4, 4, 4]}], ["断捨離", "不用品がいい値で売れた", {m: 120}], ["健康診断", "結果はすべて最高評価", {st: [0, 12, 0]}],
+    ["出会い", "運命の出会いがあった", {mate: 1, st: [0, 0, 8]}], ["旅行当選", "海外旅行が当たった", {m: 150, st: [0, 0, 8]}], ["AI活用", "AI で仕事が早く終わる", {m: 250, st: [8, 0, 0]}],
+    ["特許", "発明を特許に出した", {luck: [45, 0, {m: 1500}, {m: 150}, "大企業が買い取った", "小さな利用料が入った"]}], ["TV出演", "番組に呼ばれた", {luck: [45, 2, {m: 900, st: [0, 0, 6]}, {m: 150}, "一躍人気者になった", "少しだけ映った"]}],
+    ["市民大会", "スポーツ大会に出た", {luck: [45, 1, {m: 800, st: [0, 6, 0]}, {m: 80}, "優勝して賞金をもらった", "参加賞をもらった"]}], ["骨董市", "掘り出し物を見つけた", {tr: 1}], ["投資勉強", "投資の本を読みこんだ", {m: 100, st: [10, 0, 0]}],
+  ],
+  o: [
+    ["スマホ紛失", "スマホをなくして買い直し", {m: -15}], ["推し活", "推し活でグッズを大人買い", {m: -120, st: [0, 0, 4]}], ["税務調査", "申告もれを指摘された", {pct: 0.12, min: 100}], ["交通事故", "車で事故を起こした", {m: -900, ins: 2}],
+    ["火事", "家で火事が起きた", {m: -1500, ins: 1}], ["入院", "急な病気で入院した", {m: -700, ins: 0, st: [0, -5, 0]}], ["暴飲暴食", "飲み会が続いて太った", {m: -30, st: [0, -8, 0]}], ["投資詐欺", "あやしいもうけ話が来た", {luck: [35, 0, {st: [4, 0, 0]}, {m: -600}, "詐欺だと見ぬいた", "だまされて振りこんだ"]}],
+    ["PC故障", "パソコンがこわれた", {m: -40}], ["リストラ", "会社が人を減らしている", {luck: [55, 0, {st: [2, 0, 0]}, {fire: 1, m: 200}, "なんとか残れた", "退職金をもらって退職"]}], ["台風", "台風で屋根がこわれた", {m: -500, ins: 1}], ["結婚式", "友人の結婚式が続いた", {m: -60, st: [0, 0, 4]}],
+    ["引っ越し", "引っ越し代がかかった", {m: -80}], ["歯の治療", "虫歯をまとめて治した", {m: -60, ins: 0}], ["サブスク", "使わない契約がたまった", {m: -36}], ["衝動買い", "ネットで買いすぎた", {m: -180}],
+    ["炎上", "投稿が炎上した", {m: -100, st: [0, 0, -12]}], ["愛犬入院", "ペットが手術を受けた", {m: -80, st: [0, 0, 3]}], ["車の故障", "車が動かなくなった", {m: -250, ins: 2}], ["学費", "子どもの学費を払った", {kid: -150, m: -50}],
+    ["財布紛失", "財布が見当たらない", {luck: [40, 2, {st: [0, 0, 3]}, {m: -100}, "親切な人が届けてくれた", "見つからなかった"]}], ["物価高", "生活費が大きく上がった", {m: -150}], ["親の介護", "介護の費用がかかった", {m: -250}], ["空き巣", "留守中に空き巣に入られた", {m: -400, ins: 1}],
+    ["寝不足", "夜ふかしで調子が悪い", {st: [-4, -6, -4]}],
+  ],
+  p: [
+    ["宝くじ", "宝くじを 30万円分買った", {lot: 1}], ["AI起業", "AI の会社に 500万円投資", {luck: [35, 0, {m: 4000}, {m: -500}, "サービスが大ヒット", "うまくいかなかった"]}], ["株の急騰", "株価が急に上がった", {stock: 1.35}], ["通貨急騰", "仮想通貨が急に上がった", {coin: 1.7}],
+    ["暴落", "世界的な不況になった", {eco: -1, stock: 0.72, coin: 0.6}], ["好景気", "景気がぐんと良くなった", {eco: 1, stock: 1.18}], ["起業", "会社を作るチャンス", {found: 1}], ["出資", "若い会社に出資した", {luck: [42, 2, {m: 2500}, {m: -600}, "会社が大きく育った", "会社がつぶれた"]}],
+    ["上場株", "新しい株の抽選に当たった", {m: 600}], ["地価上昇", "土地の値段が上がった", {land: 1.25}], ["地価下落", "土地の値段が下がった", {land: 0.85}], ["絵の販売", "作った絵を売りに出した", {luck: [40, 2, {m: 1200}, {m: -100}, "世界中で話題になった", "手数料だけかかった"]}],
+    ["競馬", "300万円を賭けた", {luck: [33, 1, {m: 1200}, {m: -300}, "万馬券が当たった", "はずれた"]}], ["補助金", "国の補助金が出た", {m: 400, st: [4, 0, 0]}],
+  ],
+  // 道ごとのできごと。大学 / 起業・投資 / 海外・芸能
+  ub: [["論文入賞", "論文が賞を取った", {m: 80, st: [12, 0, 0]}], ["サークル", "仲間が一気に増えた", {st: [0, 4, 12]}], ["バイト", "深夜のバイトをがんばった", {m: 80, st: [0, 6, 0]}], ["留学", "短い留学に行った", {m: -60, st: [10, 0, 8]}]],
+  uo: [["単位不足", "追試の勉強で徹夜した", {m: -20, st: [6, -6, 0]}], ["教科書代", "教科書がとても高い", {m: -30, st: [4, 0, 0]}]],
+  xp: [
+    ["海外展開", "店を海外に広げた", {luck: [48, 2, {m: 3500}, {m: -1200}, "世界で大人気になった", "赤字で引きあげた"]}], ["大型買収", "ライバル会社を買った", {luck: [42, 0, {m: 5000}, {m: -2000}, "業界の一位になった", "借金だけが残った"]}],
+    ["株式上場", "会社の上場にいどんだ", {luck: [40, 0, {m: 6000}, {m: -1000}, "上場して大金持ちに", "審査に落ちた"]}], ["新商品", "新商品がよく売れた", {m: 2000}], ["特許収入", "技術の使用料が入った", {m: 1500}],
+    ["信用取引", "借りた金で株を買った", {luck: [45, 0, {m: 3000}, {m: -1800}, "読みが当たった", "大きく損をした"]}], ["新規事業", "新しい事業を始めた", {luck: [50, 0, {m: 2800}, {m: -900}, "市場を取った", "撤退した"]}],
+  ],
+  xo: [["倒産危機", "取引先がつぶれた", {m: -1500}], ["粉飾発覚", "社員の不正が見つかった", {m: -1000, st: [0, 0, -5]}], ["訴訟", "裁判を起こされた", {luck: [40, 0, {m: 300}, {m: -1200}, "裁判に勝った", "裁判に負けた"]}]],
+  yb: [
+    ["映画出演", "海外映画の審査を受けた", {luck: [45, 2, {m: 3500, st: [0, 0, 8]}, {m: 300}, "主役にえらばれた", "通行人の役だった"]}], ["海外公演", "公演が満員になった", {m: 1200, st: [0, 0, 8]}], ["CM契約", "大きな広告に出た", {m: 1500, st: [0, 0, 6]}],
+    ["世界大会", "世界大会に出た", {luck: [42, 1, {m: 3500, st: [0, 8, 0]}, {m: 200}, "金メダルを取った", "予選で負けた"]}], ["番組司会", "人気番組の司会になった", {m: 900, st: [4, 0, 8]}], ["為替差益", "円安でもうけが出た", {m: 700}],
+  ],
+  yp: [["名品発見", "海外の市で名品を買った", {tr: 1, m: -50}], ["カジノ", "カジノで 800万円の勝負", {luck: [44, 2, {m: 2400}, {m: -800}, "大勝ちした", "全部負けた"]}], ["世界配信", "配信が世界で見られた", {luck: [55, 2, {m: 2600, st: [0, 0, 8]}, {m: 200}, "登録者が百万人に", "少しだけ伸びた"]}]],
+  yo: [["旅券紛失", "パスポートをなくした", {m: -120}], ["欠航", "飛行機が飛ばなくなった", {m: -80}], ["文化の差", "あいさつを間違えた", {m: -60, st: [4, 0, -4]}]],
+};
+
+// ---- 2. 盤の形（本線 60 マス + 大学 5 + 起業・投資 10 + 海外・芸能 8） ----
+// 盤の中は 35 x 29 ブロック。1 マスは 3 x 2 ブロックで、左上の場所 (x, z) を 36 進数の 1 文字ずつで並べてある（z は画面の手前へ）
+var ROAD = "2r0p0n0l0j0h2f2d1b09070513316090c1f2i2l1o0r0u1w3w5w7v9vbudwfwhwjwlwnvptrqrnrkrhrerbr9p9n8l9j8h8f7d6b696775a4d5g6j6m5p5r74p5n4l4j4hsfshsjslqnnokohnemckrcodnfmhljijfici";
+// 色。b 青 / o 橙 / r 赤 / g 緑 / p 紫、大文字は特別なマス（B 子ども / T お宝）
+var KINDS = "rbgobprbgopbogrBgBoBpgbrBogp" + "r" + "bgBbgogTbgBgobgp" + "BgopTrbgoBpogbr" + "bbobb" + "pgopgpoBpp" + "bpBgobpb";
+var CELL = KINDS.split("").map((k, i) => {
+  var x = parseInt(ROAD[i * 2], 36), z = parseInt(ROAD[i * 2 + 1], 36), s = k === "B" || k === "T";
+  return {x, z, u: x - 16, v: z - 13.5, k: s ? "b" : k, sp: k === "B" ? "kid" : k === "T" ? "tr" : "", way: i < 60 ? "" : i < 65 ? "u" : i < 75 ? "x" : "y"};
+});
+var START = 0, WORK = 6, WED = 14, HOME = 23, FORK = 28, MERGE = 45, TURN = 50, GOAL = 59, UNI = 60, RISK = 65, ABROAD = 75;
+var STOPS = {}; STOPS[START] = "スタート"; STOPS[WORK] = "就職"; STOPS[WED] = "結婚"; STOPS[HOME] = "マイホーム"; STOPS[FORK] = "分岐"; STOPS[TURN] = "転機"; STOPS[GOAL] = "ゴール";
+// 道の白いふち: まっすぐ続くマスごとに 1 枚 [u, v, 幅, 奥行き]
+var RIM = [];
+CELL.forEach((q, i) => {
+  var r = RIM[RIM.length - 1], o = CELL[i - 1], n = i === UNI || i === RISK || i === ABROAD || !i;
+  if (!n && q.x === o.x && Math.abs(q.z - o.z) === 2 && r[2] < 4) { r[1] = (r[1] * r[3] + q.v * 2) / (r[3] + 2); r[3] += 2; }
+  else if (!n && q.z === o.z && Math.abs(q.x - o.x) === 3 && r[3] < 3) { r[0] = (r[0] * r[2] + q.u * 3) / (r[2] + 3); r[2] += 3; }
+  else RIM.push([q.u, q.v, 3, 2]);
+});
+// 景色の地図。# 道 / O ルーレットの台 / 下の SCENE の文字（下から積むブロック。1 段目は道と同じ高さ。@ で始まる物は地面そのもの）
+var MAP = [
+  "1343..######,t.~~~,p.cc.######,t.tp", "143############.~~...############pt", "31.###...kK.############..1111###.t",
+  "p###.~~.kk.~~~~######~~.1233311.###", ".###~~~~~~###~~~~~~~~~~~.123332.###", "###.~~~#########~~.t..######2321###",
+  "###.~~,###..,###############.121###", "###~~,###b.,.b..######.,gG.###.1###", "###~~.###.,...OOOOO...gGgg.###.b###",
+  "###~..###,t..OOOOOOO.,hHh..,yy.###b", "###~~.###...OOOOOOOOO.HHH.t.yY.###.", ".###~~###.c.OOOOOOOOO.hHh,.....###p",
+  ",###~~###...OOOOOOOOO...,.q###,###.", "..###~~###.,OOOOOOOOO..,#########.p", "p.###~~###,.OOOOOOOOO.t.###.,,###.t",
+  "..###~~~###..OOOOOOO.,,###.,###.###", ".t###.~~###...OOOOO.,..###,b###.###", "###.###~###..,.....,..###sss###,###",
+  "###b###~###.######,t..###s~~###.###", "###.###~~###############s~~~###b###", "###.###~~######.,s######~~~~###.###",
+  "###b###~###.###ss~~~~~~~~~~s###.###", "###.###~###...###s~~~~~~~~ss###b###", "###..###~###.,######ss~~ss###..,###",
+  "###b.###~###,....############.,.###", "###.###~~###rR..uU..######.yY,b###.", "###.###~~###rr..uu...b,...yy,..###,",
+  "..###oo~~,.#####################.tp", "p.###oo~~.t#####################pt.",
+];
+var SCENE = {
+  ".": [], ",": ["Daisy", "Poppy", "Pink Tulip"], "~": ["@Water"], s: ["@Sand"], b: ["Maple Leaves"], q: ["Cherry Leaves"], t: ["Maple Leaves", "Maple Leaves"], p: ["Pine Leaves", "Pine Leaves", "Pine Leaves"], c: ["Cherry Leaves", "Cherry Leaves"], a: ["Autumn Maple Leaves", "Autumn Maple Leaves"],
+  1: ["Messy Stone"], 2: ["Stone", "Messy Stone"], 3: ["Stone", "Stone", "Snow"], 4: ["Stone", "Stone", "Stone", "Snow"], 5: ["Stone", "Snow"],
+  r: ["White Concrete", "Red Ceramic"], R: ["White Concrete", "Red Ceramic", "Red Ceramic"], u: ["White Concrete", "Blue Ceramic"], U: ["White Concrete", "Blue Ceramic", "Blue Ceramic"], y: ["White Concrete", "Orange Ceramic"], Y: ["White Concrete", "Orange Ceramic", "Orange Ceramic"],
+  k: ["Block of Quartz", "Block of Quartz"], K: ["Block of Quartz", "Block of Gold"], g: ["Light Blue Glass", "Smooth Stone"], G: ["Cyan Glass", "Cyan Glass", "Block of Quartz"],
+  h: ["White Wool", "White Wool"], H: ["White Wool", "Red Concrete"], o: ["Bricks", "Dark Red Brick"], O: ["White Concrete"],
+};
+
+// ---- 3. 共通ユーティリティ ----
+var TB = [], B = {}, ppos = posOf, pids = playerIds;
+function S(str, color) { return {str: String(str), style: {color: color || WHITE}}; }
+function resolveBlocks() {
+  pickBlocks(B, C.blocks); B.p = C.colors.map((c) => pickBlock(c[3])); B.sc = {};
+  for (var k in SCENE) {
+    var L = SCENE[k], g = L.length && L[0].charAt(0) === "@" ? pickBlock([L[0].slice(1), "Blue Concrete"]) : null;
+    B.sc[k] = {base: g, up: g ? [] : L.map((n) => pickBlock([n, "Lime Wool"])), one: k === ","};
+  }
+}
+// 長い名前は、幅 w（全角 = 1）で切る
+function cut(name, w) { var s = "", n = 0; for (var i = 0; i < name.length; i++) { n += emLen(name[i]); if (n > w) return s + "…"; s += name[i]; } return s; }
+function cname(P) { return C.colors[P.c][0] + " " + P.name; }
+function ccol(P) { return C.colors[P.c][1]; }
+function comma(n) { var s = String(n), o = ""; while (s.length > 3) { o = "," + s.slice(-3) + o; s = s.slice(0, -3); } return s + o; }
+// 12500 → 「1億2,500万円」
+function yen(n) {
+  var a = Math.abs(Math.round(n)), hi = Math.floor(a / 10000), lo = a % 10000;
+  return (n < 0 && a ? "-" : "") + (hi ? comma(hi) + "億" : "") + (lo || !hi ? comma(lo) + "万" : "") + "円";
+}
+function plus(n) { return (n > 0 ? "+" : "") + yen(n); }
+function hitBy(p) { return Math.random() < p; }
+function pct(p) { return Math.round(p * 100) + "%"; }
+
+// ---- 4. お金・仕事・相場 ----
+function cur(T) { return T.players[T.turn]; }
+function best(list, f) { var b = null, bs = -1e9; list.forEach((x) => { var s = f(x) + Math.random() * 0.02; if (s > bs) { bs = s; b = x; } }); return b; }
+// 給料（YouTuber は roll のとき毎回変わる。投資家は株価、社長は景気につられる）
+function salary(T, P, roll) {
+  var pay = JOBS[P.job][1];
+  if (P.job === 6) pay = roll ? 300 + 900 * clamp(Math.random() * 0.75 + P.st[2] / 400, 0, 1) : 750;
+  if (P.job === 10) pay = clamp(pay * T.mk.stock / 100, 250, 2500);
+  if (P.job === 11) pay *= T.mk.eco > 0 ? 1.2 : T.mk.eco < 0 ? 0.75 : 1;
+  return Math.round((pay * LVPAY[P.lv - 1] + (P.mate ? 100 : 0)) / 10) * 10;
+}
+function priceOf(T, k) { return Math.max(1, Math.round(k ? T.mk.coin : T.mk.stock)); } // 1 口の値段。0: 株 / 1: 仮想通貨
+function landPrice(T, k) { return Math.round(LAND[k][1] * T.mk.land / 1000) * 10; }
+function landCount(P) { return P.land.reduce((a, n) => a + n, 0); }
+function homeOf(P) { for (var k = 3; k >= 0; k--) if (P.land[k]) return k; return -1; } // 一番高い家に自分で住む
+function rent(T, P) { var h = homeOf(P); return P.land.reduce((a, n, k) => a + (n - (k === h ? 1 : 0)) * LAND[k][2], 0); }
+function landWorth(T, P) { return P.land.reduce((a, n, k) => a + n * landPrice(T, k), 0); }
+function treasure(P) { return P.tr.reduce((a, k) => a + TREASURE[k][1], 0); }
+function debtOf(P) { return Math.round(P.debt * (1 + C.interest)); }
+// 今すぐ精算したときの総資産
+function worth(T, P) { return P.cash + landWorth(T, P) + P.units[0] * priceOf(T, 0) + P.units[1] * priceOf(T, 1) + treasure(P) + P.kids * C.kidBonus - debtOf(P); }
+function ranking(T) { return T.players.map((P, i) => i).sort((a, b) => worth(T, T.players[b]) - worth(T, T.players[a]) || (T.players[a].goal || 9) - (T.players[b].goal || 9)); }
+// お金を動かす。足りなくなったら約束手形で自動的に借りる
+function pay(T, P, n) {
+  P.cash += Math.round(n);
+  var k = 0;
+  while (P.cash < 0) { P.cash += C.loan; P.debt += C.loan; k++; }
+  if (k) say(T, `${cname(P)} は約束手形で ${yen(k * C.loan)}を借りました（借金 ${yen(P.debt)}）`, ORG);
+  if (n && !P.bot) sound(P.pid, n > 0 ? "cashRegister" : "horrorAccent1", 0.4, n > 0 ? 1 : 1.4);
+}
+function stats(P, a) { a.forEach((n, i) => { P.st[i] = clamp(P.st[i] + n, 0, 100); }); }
+function promote(T, P) { if (P.lv >= 3 || !P.job) return false; P.lv++; P.exp = Math.max(P.exp, LVUP[P.lv - 1]); say(T, `${cname(P)} が昇進: ${JOBS[P.job][0]} Lv${P.lv}（給料 ${yen(salary(T, P))}）`, MINT); return true; }
+function setJob(T, P, j) { P.job = j; P.lv = 1; P.exp = 0; P.student = false; say(T, `${cname(P)} が${JOBS[j][0]}になりました（給料 ${yen(salary(T, P))}）`, ccol(P)); }
+// その仕事に就ける見込み（0〜1）。bonus: 新卒などの上乗せ
+function chance(P, j, bonus) { return j ? clamp((JOBS[j][3] + JOBS[j][2].reduce((a, n, i) => { var d = P.st[i] - n; return a + (n ? d * (d < 0 ? 1.2 : 0.4) : 0); }, 0)) / 100 + (bonus || 0), 0.03, 0.95) : 1; }
+function luck(P, L) { return clamp((L[0] + (P.st[L[1]] - 20) * 0.45) / 100, 0.05, 0.95); } // できごとの大成功の見込み
+
+// 相場を 1 つ進める（だれかの番になるたび）。1 周でどの人数でも同じくらい動くようにする
+function market(T) {
+  var m = T.mk, n = T.players.filter((P) => !P.goal).length || 1, k = Math.sqrt(n), g = () => Math.random() + Math.random() + Math.random() - 1.5;
+  if (hitBy(0.22 / n)) setEco(T, m.eco ? 0 : hitBy(0.55) ? 1 : -1);
+  m.old = [priceOf(T, 0), priceOf(T, 1)];
+  m.stock = clamp(m.stock * (1 + (m.eco > 0 ? 0.05 : m.eco < 0 ? -0.045 : 0.015) / n + g() * 0.18 / k), 20, 600);
+  m.coin = clamp(m.coin * (1 + (m.eco > 0 ? 0.06 : m.eco < 0 ? -0.05 : 0.02) / n + g() * 0.42 / k), 4, 3000);
+  m.land = clamp(m.land * (1 + (m.eco > 0 ? 0.02 : m.eco < 0 ? -0.015 : 0.005) / n), 60, 200);
+}
+function setEco(T, e) { if (T.mk.eco === e) return; T.mk.eco = e; say(T, e > 0 ? "景気が良くなりました（好景気）。株や土地が上がりやすくなります" : e < 0 ? "景気が悪くなりました（不況）。株や土地が下がりやすくなります" : "景気が落ち着きました", e < 0 ? PINK : "#80e0d4"); }
+function ecoName(T) { return T.mk.eco > 0 ? "好景気" : T.mk.eco < 0 ? "不況" : "ふつう"; }
+
+// ---- 自分の番にできること。できないときは理由の文を返す ----
+function canAct(T, pi) { return T.phase === "play" && T.turn === pi && (T.sub === "free" || T.sub === "done"); }
+function buyBad(T, P, k, n) { return n < 1 || P.cash < priceOf(T, k) * n ? "所持金が足りません" : ""; }
+function trade(T, P, k, n) { // n: 口数（マイナスは売る）
+  var p = priceOf(T, k);
+  if (n > 0 ? buyBad(T, P, k, n) : P.units[k] < -n || !n) return false;
+  if (n > 0) P.paid[k] += n * p; else P.paid[k] = Math.round(P.paid[k] * (1 + n / P.units[k]));
+  P.units[k] += n; pay(T, P, -n * p);
+  jot(T, `${cname(P)} が${k ? "仮想通貨" : "株"}を ${Math.abs(n)} 口${n > 0 ? "買い" : "売り"}ました（${yen(Math.abs(n) * p)}）`, ASH);
+  return true;
+}
+function landBad(T, P, k) { return P.cash < landPrice(T, k) ? "所持金が足りません" : landCount(P) >= 6 ? "持てる家は 6 軒までです" : ""; }
+function buyLand(T, P, k, price, loan) {
+  if (landCount(P) >= 6 || (!loan && P.cash < price)) return false;
+  P.land[k]++; pay(T, P, -price);
+  say(T, `${cname(P)} が${LAND[k][0]}を買いました（${yen(price)}）`, YEL);
+  return true;
+}
+function sellPrice(T, k) { return Math.round(landPrice(T, k) * 0.95 / 10) * 10; }
+function sellLand(T, P, k) { if (!P.land[k]) return false; P.land[k]--; pay(T, P, sellPrice(T, k)); jot(T, `${cname(P)} が${LAND[k][0]}を売りました（${yen(sellPrice(T, k))}）`, ASH); return true; }
+function insBad(P, k) { return P.ins[k] ? "加入ずみです" : P.cash < INS[k][1] ? "所持金が足りません" : ""; }
+function insure(T, P, k) { if (insBad(P, k)) return false; P.ins[k] = true; pay(T, P, -INS[k][1]); jot(T, `${cname(P)} が${INS[k][0]}に入りました`, ASH); return true; }
+function repay(T, P, n) { n = Math.min(n, P.debt, P.cash); if (n <= 0) return false; P.debt -= n; pay(T, P, -n); jot(T, `${cname(P)} が借金を ${yen(n)}返しました（残り ${yen(P.debt)}）`, ASH); return true; }
+function huntBad(P, j) { return P.job === j ? "今の仕事です" : P.did.job ? "転職活動は 1 ターンに 1 回までです" : j === 11 && P.cash < 1000 ? "起業には 1,000万円いります" : ""; }
+// 転職活動 / 起業。成功したかを返す
+function hunt(T, P, j, bonus) {
+  var ok = hitBy(chance(P, j, bonus));
+  P.did.job = true;
+  if (j === 11) pay(T, P, ok ? -1000 : -500);
+  if (ok) setJob(T, P, j); else { stats(P, [0, -3, 0]); say(T, `${cname(P)} の${j === 11 ? "起業は失敗しました（500万円の損）" : JOBS[j][0] + "への転職はうまくいきませんでした"}`, ORG); }
+  if (!P.bot) sound(P.pid, ok ? "levelup" : "horrorAccent1", 0.5, ok ? 1.1 : 1.3);
+  return ok;
+}
+function trainBad(P) { return P.did.self ? "自己投資は 1 ターンに 1 回までです" : P.cash < 100 ? "100万円いります" : ""; }
+function train(T, P, k) { if (trainBad(P)) return false; P.did.self = true; var a = [0, 0, 0]; a[k] = 8; stats(P, a); pay(T, P, -100); jot(T, `${cname(P)} が${["勉強", "ジム通い", "人脈作り"][k]}（${STAT[k]} ${P.st[k]}）`, ASH); return true; }
+function sideBad(P) { return P.side >= 3 ? "副業は一番上まで育ちました" : P.did.side ? "副業は 1 ターンに 1 回までです" : P.cash < SIDE[P.side + 1][2] ? "所持金が足りません" : ""; }
+function sideChance(P) { return clamp((78 - P.side * 14 + (P.st[0] + P.st[2] - 40) * 0.3) / 100, 0.1, 0.95); }
+function sideJob(T, P) {
+  if (sideBad(P)) return false;
+  var ok = hitBy(sideChance(P)), k = P.side + 1;
+  P.did.side = true; pay(T, P, -SIDE[k][2]);
+  if (ok) P.side = k;
+  jot(T, `${cname(P)} の副業「${SIDE[k][0]}」は${ok ? `成功（毎ターン +${yen(SIDE[k][1])}）` : "うまくいきませんでした"}`, ok ? MINT : ASH);
+  if (!P.bot) sound(P.pid, ok ? "levelup" : "horrorAccent1", 0.5, ok ? 1.2 : 1.3);
+  return true;
+}
+function marry(T, P) {
+  var each = 100 + Math.floor(P.st[2] / 25) * 25, sum = 0;
+  P.mate = true;
+  T.players.forEach((Q) => { if (Q !== P && !(Q.goal && Q.cash < each)) { pay(T, Q, -each); sum += each; } });
+  var b = Math.round(P.st[2] / 2) * 10;
+  pay(T, P, sum + b);
+  soundAll(T, "crowdCheer", 0.5, 1);
+  return `ご祝儀 ${yen(sum)}  お祝い金 ${yen(b)}`;
+}
+function addTreasure(P) { var k = Math.floor(Math.pow(Math.random(), 1.6) * TREASURE.length); P.tr.push(k); if (!P.bot) msg(P.pid, `お宝カード「${TREASURE[k][0]}」（ゴールで ${yen(TREASURE[k][1])}）`, YEL); return k; }
+
+// できごとの効果。起きたことの短い説明を返す
+function effect(T, P, e) {
+  var out = [], m = 0, i;
+  if (e.luck) { var L = e.luck, ok = hitBy(luck(P, L)); out.push((ok ? "成功  " : "") + L[ok ? 4 : 5], effect(T, P, L[ok ? 2 : 3])); if (ok && !P.bot) sound(P.pid, "exp_levelup", 0.5, 1); return out.filter((x) => x).join("  "); }
+  if (e.ins != null && P.ins[e.ins]) return INS[e.ins][0] + "で 0円になった";
+  if (e.lot) { i = Math.random(); m = -30; if (i < 0.02) m = 10000; else if (i < 0.1) m = 3000; else if (i < 0.35) m = 300; out.push(m === 10000 ? "一等が当たった" : m > 0 ? "当たった" : "はずれ"); }
+  m += e.m || 0;
+  if (e.sal) m += Math.round(salary(T, P) * e.sal / 10) * 10;
+  if (e.pct) m -= Math.max(e.min, Math.round(P.cash * e.pct));
+  if (e.div) m += Math.round(P.units[0] * priceOf(T, 0) * e.div);
+  if (e.kid) m += P.kids * e.kid;
+  if (e.mate && !P.mate) out.push("結婚した  " + marry(T, P));
+  if (e.fire) { if (P.job === 2 || !P.job) out.push(P.job ? "公務員なので残れた" : "もともと自由な身"); else { out.push(JOBS[P.job][0] + "を退職"); setJob(T, P, 0); } }
+  if (e.up) out.push(promote(T, P) ? `Lv${P.lv} に昇進` : (m += 200, "特別手当"));
+  if (e.tr) out.push(`お宝「${P.bot ? "？" : TREASURE[addTreasure(P)][0]}」`), P.bot && addTreasure(P);
+  if (e.stock) T.mk.stock = clamp(T.mk.stock * e.stock, 20, 600), out.push(`株 ${priceOf(T, 0)}万円`);
+  if (e.coin) T.mk.coin = clamp(T.mk.coin * e.coin, 4, 3000), out.push(`仮想通貨 ${priceOf(T, 1)}万円`);
+  if (e.land) T.mk.land = clamp(T.mk.land * e.land, 60, 200), out.push(`土地の値段 ${pct(T.mk.land / 100)}`);
+  if (e.eco) setEco(T, e.eco);
+  if (m) { pay(T, P, m); out.push(plus(m)); }
+  if (e.st) { stats(P, e.st); e.st.forEach((n, k) => { if (n) out.push(STAT[k] + (n > 0 ? "+" : "") + n); }); }
+  return out.join("  ");
+}
+
+// ---- 5. 座席・参加 ----
+function tableOf(pid) { for (var q of TB) if (seatIn(q, pid) >= 0) return q; return null; }
+function seatIn(T, pid) { for (var s = 0; s < 6; s++) if (T.seats[s] && T.seats[s].pid === pid) return s; return -1; }
+function playerIn(T, pid) { for (var i = 0; i < T.players.length; i++) if (T.players[i].pid === pid && !T.players[i].bot) return i; return -1; }
+function humans(T) { return T.seats.filter((s) => !!s).length; }
+function dist(T, p) { var dx = Math.max(0, Math.abs(p[0] - T.cx) - EDGE.w / 2), dz = Math.max(0, Math.abs(p[2] - T.cz) - EDGE.d / 2); return Math.sqrt(dx * dx + dz * dz); } // 盤のふちまで（盤の上は 0）
+function nearTable(pid, d) {
+  var p = ppos(pid), best = null, bd = d;
+  if (p) TB.forEach((T) => { var q = dist(T, p); if (q <= bd && Math.abs(p[1] - T.oy) < 12) { bd = q; best = T; } });
+  return best;
+}
+function elsewhere(pid) { return seatedElse(pid, LIFE); } // ほかのゲームに座っている
+function viewers(T) { return pids().filter((pid) => { var p = ppos(pid); return seatIn(T, pid) >= 0 || (p && dist(T, p) <= C.viewDist && !tableOf(pid) && !elsewhere(pid)); }); }
+function jot(T, text, color) { T.log.push([text, color || ASH]); if (T.log.length > 9) T.log.shift(); T.dirty = true; } // 左の表の記録だけに書く（小さな知らせでチャットがいっぱいにならないように）
+function say(T, text, color) { jot(T, text, color || SILV); viewers(T).forEach((pid) => msg(pid, `[${C.title}] ${text}`, color || SILV)); }
+function soundAll(T, name, vol, r) { T.seats.forEach((s) => { if (s) sound(s.pid, name, vol, r); }); }
+function botsOf(T) { var h = humans(T); return Math.max(Math.max(0, 2 - h), Math.min(6 - h, T.rules.bots)); } // 合計が 2〜6 人になる数
+function newPlayer(pid, name, c, bot) { return {pid, name: cut(name, 7), c, bot, cash: C.cash, debt: 0, at: START, st: [0, 0, 0].map(() => 15 + rint(16)), job: 0, lv: 1, exp: 0, mate: false, kids: 0, side: 0, units: [0, 0], paid: [0, 0], land: [0, 0, 0, 0], ins: [false, false, false], tr: [], way: [0, 0], did: {}, goal: 0, turns: 0, timeouts: 0, mind: 0}; }
+
+function sit(pid, T, want) {
+  if (!T || !T.ready) return tell(pid, "人生ゲーム卓の準備中です");
+  if (tableOf(pid)) return tell(pid, "すでに参加しています");
+  if (T.phase === "over") return tell(pid, "結果の表示中です。少し待ってください");
+  var free = want >= 0 && !T.seats[want] ? want : findIdx(T.seats, (s) => !s), bi = -1;
+  if (T.phase === "play") {
+    // 対局中は、まだゴールしていない Bot の代わりに入れる
+    bi = findIdx(T.players, (P) => P.bot && !P.goal && !T.seats[P.c]);
+    if (bi < 0) return tell(pid, "対局中です。近くで観戦できます");
+    free = T.players[bi].c; // 席と色は同じ番号
+  }
+  if (free < 0) return tell(pid, "満席です");
+  leaveOthers(pid, LIFE, "人生ゲームへ移動");
+  var name = pname(pid);
+  T.seats[free] = {pid, name};
+  if (!T.host) T.host = pid;
+  if (bi >= 0) {
+    var P = T.players[bi];
+    P.bot = false; P.pid = pid; P.name = cut(name, 7); P.timeouts = 0;
+    if (T.turn === bi) T.deadline = Math.max(T.deadline, now() + 30000);
+    say(T, `${name} が Bot から ${C.colors[P.c][0]} を引き継ぎました`, "#80cbc4");
+  } else {
+    if (T.phase === "idle") { T.phase = "lobby"; deal(T); changed(); }
+    say(T, `${name} が参加しました（${humans(T)} 人）`, "#80cbc4");
+    tell(pid, T.host === pid ? "あなたがホストです。左の表でルールを決めて「ゲーム開始」を押してください" : "ホストがゲームを始めるのを待っています", "#ffee58");
+  }
+  var sp = T.seatPos[free];
+  setPos(pid, sp[0], sp[1], sp[2]);
+  click(pid, 0.5, 1);
+  setCamera(T, pid);
+  refreshVis();
+  T.dirty = true;
+}
+function stand(pid, reason) {
+  var T = tableOf(pid);
+  if (!T) return;
+  var s = seatIn(T, pid), name = T.seats[s].name, P = T.players[playerIn(T, pid)];
+  T.seats[s] = null;
+  dropUi(pid);
+  LEFT.push(pid);
+  if (P && T.phase === "play") {
+    P.bot = true; P.pid = null; P.name = cut(name, 5) + "(Bot)";
+    T.botAt = now() + C.botDelayMs;
+    say(T, `${name} が席を立ちました（${reason}）。Bot が引き継ぎます（性格: ${MIND[P.mind].name}）`, ORG);
+  } else say(T, `${name} が席を立ちました（${reason}）`);
+  if (P && T.phase === "over") P.pid = null;
+  if (!humans(T)) reset(T);
+  fixHost(T);
+  T.dirty = true;
+}
+function fixHost(T) {
+  if (T.host && seatIn(T, T.host) >= 0) return;
+  T.host = null;
+  T.seats.forEach((s) => { if (s && !T.host) { T.host = s.pid; tell(s.pid, "あなたが新しいホストです", "#ffee58"); } });
+}
+function changed() { TABLES.forEach(markDirty); } // カードの卓は、残りのメッシュの数に合わせて描き直す
+
+// ---- 6. 試合の進行 ----
+// sub: free（ルーレットの前） spin（回っている） move（車が進む） card（できごとの札） ask（選ぶ） done（ルーレットのあと）
+// マスのできごとを配る（毎回ちがう盤になる）
+function deal(T) {
+  var D = {};
+  for (var k in EV) D[k] = shuffle(EV[k].slice());
+  T.ev = CELL.map((q) => { var d = D[q.way + q.k]; return q.k === "r" || q.k === "g" || q.sp ? null : d.length > 1 ? d.pop() : d[0]; });
+  T.boardNo = (T.boardNo || 0) + 1;
+}
+function cellName(T, i) { var q = CELL[i]; return STOPS[i] || (q.k === "g" ? "給料日" : q.sp === "kid" ? "子ども" : q.sp ? "お宝" : T.ev[i][0]); }
+// マスの説明（盤の上をクリックしたとき）
+function cellTip(T, i) {
+  var q = CELL[i], e = T.ev[i];
+  return q.k === "g" ? "通るたびに給料。ぴったり止まると 1.5 倍" : q.sp === "kid" ? "結婚していると子どもが増える（ゴールで +1,000万円）" : q.sp ? "お宝カードを 1 枚もらう（ゴールで売れる）" :
+    q.k === "r" ? {0: "ビジネスか大学かを選ぶ", 6: "必ず止まる。仕事を決めなおす", 14: "必ず止まる。結婚するかを選ぶ", 23: "必ず止まる。家を 1 割引きで買える", 28: "必ず止まる。3 つの道から選ぶ", 50: "必ず止まる。人生の勝負どころ", 59: "先に着くほどボーナスが大きい"}[i] :
+      e[1] + (e[2].luck ? `（成功すると ${plus(e[2].luck[2].m || 0)}。${STAT[e[2].luck[1]]}が高いほど有利）` : e[2].ins != null ? `（${INS[e[2].ins][0]}で 0円）` : "");
+}
+function startGame(T, pid) {
+  if (T.phase !== "lobby") return tell(pid, "今は開始できません");
+  if (pid !== T.host) return tell(pid, "開始できるのはホストだけです", ORG);
+  if (C.lobbyCap - others() < C.minRoom) return say(T, "ほかの卓が混んでいて、盤を出す場所が足りません。ほかの試合が終わってから、もう一度開始してください", ORG);
+  var list = [], n = botsOf(T), s;
+  for (s = 0; s < 6; s++) if (T.seats[s]) list.push(newPlayer(T.seats[s].pid, T.seats[s].name, s, false)); else if (n > 0) { n--; list.push(newPlayer(null, "Bot" + (s + 1), s, true)); }
+  T.players = shuffle(list);
+  s = rint(3); // 性格は、まず Bot にちがう物を配る（人の分は、席を立ったあとの Bot が使う）
+  T.players.filter((P) => P.bot).concat(T.players.filter((P) => !P.bot)).forEach((P) => { P.mind = s++ % 3; });
+  deal(T);
+  T.mk = {stock: 100, coin: 100, land: 100, eco: 0, old: [100, 100]};
+  T.q = []; T.log = []; T.card = null; T.ask = null; T.aim = -1; T.goals = 0; T.no = 0; T.num = 0; T.fast = false; T.result = null;
+  T.phase = "play"; T.startAt = now(); T.endAt = T.rules.time ? now() + T.rules.time * 60000 : 0;
+  changed();
+  say(T, "ゲーム開始  順番: " + T.players.map(cname).join(" → "), MINT);
+  T.players.forEach((P) => { if (P.bot) say(T, `${cname(P)} の性格: ${MIND[P.mind].name}（${MIND[P.mind].tip}）`, ccol(P)); });
+  say(T, `制限時間 ${T.rules.time ? T.rules.time + " 分" : "なし"} / 1 ターン ${T.rules.turn} 秒 / 優勝 ${reward()} コイン（参加費なし）`, ASH);
+  T.turn = 0;
+  beginTurn(T);
+}
+function reward() { var n = Number(CFG.lifeWinReward); return isFinite(n) && n > 0 ? Math.floor(n) : 0; }
+function defRules() { return {time: C.def.time, turn: C.def.turn, bots: C.def.bots}; }
+function setSub(T, sub) { T.sub = sub; T.botAt = now() + (T.fast ? 100 : C.botDelayMs); T.dirty = true; }
+function later(T, ms, fn) { T.q.push({at: now() + (T.fast ? ms * 0.2 : ms), fn}); }
+function timeUp(T) { return T.endAt && now() >= T.endAt; }
+function beginTurn(T) {
+  var P = cur(T), a = [], r = rent(T, P), s = SIDE[P.side][1];
+  T.no++; P.turns++; P.did = {}; T.card = null; T.ask = null; T.num = 0;
+  market(T);
+  if (r) { pay(T, P, r); a.push("家賃 +" + yen(r)); }
+  if (s) { pay(T, P, s); a.push("副業 +" + yen(s)); }
+  if (P.job && ++P.exp >= (LVUP[P.lv] || 1e9)) promote(T, P);
+  if (!P.bot) { bigText(P.pid, "あなたの番です", 1500); if (a.length) tell(P.pid, a.join("  "), MINT); sound(P.pid, "levelup", 0.4, 1.1); }
+  if (P.at === START && !P.go1) return askWay(T);
+  free(T);
+}
+function free(T) { T.deadline = now() + T.rules.turn * 1000; T.lastEnd = T.deadline + T.rules.turn * 1000; setSub(T, "free"); }
+function toDone(T) { T.card = null; T.ask = null; if (T.phase !== "play") return; if (cur(T).goal) return nextTurn(T); T.deadline = now() + Math.min(T.rules.turn * 1000, C.doneMs); T.lastEnd = T.deadline + T.rules.turn * 1000; setSub(T, "done"); }
+function nextTurn(T) {
+  if (T.players.every((P) => P.goal) || timeUp(T)) return finish(T);
+  do T.turn = (T.turn + 1) % T.players.length; while (cur(T).goal);
+  T.fast = !T.players.some((P) => !P.bot && !P.goal); // 人が全員ゴールしたら、残りの Bot は早送り
+  beginTurn(T);
+}
+function spin(T) {
+  if (T.sub !== "free") return;
+  var n = 1 + rint(10), ms = T.fast ? 400 : cur(T).bot ? C.spinBotMs : C.spinMs, a0 = T.ang || 0, d = ((-(n - 1) * 36 - a0) % 360 + 360) % 360;
+  T.wheel = {n, t0: now(), ms, a0, a1: a0 + 360 * (T.fast ? 0 : cur(T).bot ? 2 : 4) + d};
+  T.num = 0;
+  setSub(T, "spin");
+  soundAll(T, "lowDrum1", 0.3, 1.7);
+  T.q.push({at: now() + ms + 80, fn: () => {
+    T.ang = T.wheel.a1 % 360; T.wheel = null; T.num = n; T.aim = goalOf(cur(T), n);
+    soundAll(T, "successfulBowHit", 0.45, 1);
+    jot(T, `${cname(cur(T))} のルーレット: ${n}`, ccol(cur(T)));
+    setSub(T, "move");
+    later(T, 450, () => { step(T, n); });
+  }});
+}
+function nextCell(P) { var i = P.at; return i === START ? (P.way[0] ? UNI : 1) : i === FORK ? [FORK + 1, RISK, ABROAD][P.way[1]] : i === UNI + 4 ? WORK : i === ABROAD - 1 || i === CELL.length - 1 ? MERGE : i + 1; }
+// n だけ進んだときに止まるマス（赤いマスより先へは行けない）
+function goalOf(P, n) { var q = {at: P.at, way: P.way}; do q.at = nextCell(q); while (--n > 0 && CELL[q.at].k !== "r"); return q.at; }
+function step(T, left) {
+  var P = cur(T);
+  T.run = {i: P.at, t: now()}; // 車は、前のマスからなめらかに動く
+  P.at = nextCell(P); left--;
+  soundAll(T, "uiClick", 0.25, 1.5);
+  T.dirty = true;
+  var q = CELL[P.at];
+  if (q.k === "r") left = 0; // 赤いマスでは必ず止まる
+  if (q.k === "g" && left) payday(T, P, 1);
+  if (left > 0) later(T, C.stepMs, () => { step(T, left); }); else later(T, C.stepMs + 150, () => { land(T); });
+}
+function payday(T, P, k) {
+  var n = Math.round(salary(T, P, true) * k / 10) * 10;
+  pay(T, P, n);
+  if (k === 1) jot(T, `${cname(P)} の給料日 ${plus(n)}`, MINT); // 止まったときは、できごとの札が記録に残る
+  if (!P.bot) lowText(P.pid, "給料 " + plus(n), 1500);
+  return n;
+}
+// できごとの札を出す。then: 札を閉じたあとにすること（なければターンの終わりへ）
+function card(T, title, text, eff, kind, then) {
+  T.card = {title, text, eff, kind, then: then || toDone};
+  T.cardEnd = now() + (T.fast ? 300 : cur(T).bot ? C.cardBotMs : C.cardMs);
+  setSub(T, "card");
+  say(T, `${cname(cur(T))}「${title}」${text}${eff ? "  " + eff : ""}`, {b: "#9cc4ff", o: ORG, r: PINK, g: MINT, p: "#d7b3ff"}[kind]);
+  soundAll(T, kind === "o" ? "horrorAccent1" : kind === "g" ? "exp_collect" : "rpgBookFlip1", 0.4, 1.1);
+}
+function closeCard(T) { var c = T.card; if (!c) return; T.card = null; c.then(T); }
+// 選んでもらう。opts: [{ t: 名前, d: 説明, off: 選べない理由, w: Bot の選びやすさ, fn }]
+function ask(T, title, text, opts) { T.ask = {title, text, opts}; T.deadline = now() + C.askMs; T.card = null; setSub(T, "ask"); }
+function choose(T, k) {
+  var o = T.ask && T.ask.opts[k];
+  if (T.sub !== "ask" || !o || o.off) return;
+  T.ask = null;
+  o.fn(cur(T));
+}
+function autoChoose(T) {
+  var L = T.ask.opts.map((o, i) => i).filter((i) => !T.ask.opts[i].off && T.ask.opts[i].w > 0), n = Math.random() * L.reduce((a, i) => a + T.ask.opts[i].w, 0);
+  for (var i of L) { n -= T.ask.opts[i].w; if (n <= 0) return choose(T, i); }
+  choose(T, L.length ? L[L.length - 1] : findIdx(T.ask.opts, (o) => !o.off));
+}
+function wOf(P, k, i) { return P.bot ? MIND[P.mind][k][i] : i ? 0 : 1; } // 人の時間切れは 1 番目を選ぶ
+
+function askWay(T) {
+  var P = cur(T), go = (w) => { P.way[0] = w; P.go1 = true; };
+  ask(T, "最初の道を選ぶ", "どちらでスタートする？", [
+    {t: "ビジネスコース", d: "すぐに就職して、早くからかせぐ", w: wOf(P, "r1", 0), fn: () => {
+      go(0);
+      ask(T, "最初の仕事", "好きな仕事に就ける", shuffle([1, 2, 3, 4]).slice(0, 3).map((j) => ({t: JOBS[j][0], d: `給料 ${yen(JOBS[j][1])}`, w: 1, fn: () => { setJob(T, P, j); free(T); }})));
+    }},
+    {t: "大学コース", d: "奨学金 1,000万円の借金・学力 +30", w: wOf(P, "r1", 1), fn: () => { go(1); P.student = true; P.debt += 1000; stats(P, [30, 0, 0]); say(T, `${cname(P)} が大学に入りました（奨学金の借金 1,000万円・学力 ${P.st[0]}）`, ccol(P)); free(T); }},
+  ]);
+}
+// 仕事にいどむ選択肢（失敗したら back の仕事になる）
+function jobOpt(T, P, j, bonus, back, w) {
+  return {t: JOBS[j][0], d: `給料 ${yen(JOBS[j][1])}  成功率 ${pct(chance(P, j, bonus))}`, w, fn: () => {
+    var ok = hunt(T, P, j, bonus);
+    P.did.job = false;
+    if (!ok && back != null) setJob(T, P, back);
+    card(T, ok ? "合格" : "不合格", ok ? `${JOBS[j][0]}になった` : back != null ? `${JOBS[back][0]}として働きはじめた` : "今の仕事を続ける", ok ? `給料 ${yen(salary(T, P))}` : "", ok ? "b" : "o");
+  }};
+}
+function askWork(T, P) {
+  if (P.student) return ask(T, "就職活動", "大学を卒業した。新卒は受かりやすい", [jobOpt(T, P, 5, 0.3, 1, 5), jobOpt(T, P, 9, 0.3, 1, 1 + chance(P, 9, 0.3) * 6), jobOpt(T, P, 8, 0.3, 1, 1 + chance(P, 8, 0.3) * 5), jobOpt(T, P, 2, 0.4, 1, P.bot && P.mind ? 1 : 3)]);
+  var L = [4, 5, 6, 7, 8].filter((j) => j !== P.job).sort((a, b) => chance(P, b, 0.15) * JOBS[b][1] - chance(P, a, 0.15) * JOBS[a][1]).slice(0, 2);
+  ask(T, "仕事の転機", "これからの働き方を決める", [
+    !P.job ? {t: "会社員になる", d: "給料 400万円・必ず受かる", w: 4, fn: () => { setJob(T, P, 1); card(T, "就職", "会社員として働きはじめた", `給料 ${yen(salary(T, P))}`, "b"); }} :
+      P.lv > 2 ? {t: "今の仕事を続ける", d: "特別ボーナス +500万円", w: 4, fn: () => { pay(T, P, 500); card(T, "特別ボーナス", "長年の働きが認められた", "+500万円", "b"); }} :
+        {t: "今の仕事で昇進", d: `${JOBS[P.job][0]} Lv${P.lv + 1} になる`, w: 4, fn: () => { promote(T, P); card(T, "昇進", "働きぶりが認められた", `給料 ${yen(salary(T, P))}`, "b"); }},
+    jobOpt(T, P, L[0], 0.15, null, P.bot && !P.mind ? 1 : 3), jobOpt(T, P, L[1], 0.15, null, P.bot && !P.mind ? 1 : 2),
+  ]);
+}
+function askWed(T, P) {
+  if (P.mate) { pay(T, P, 300); return card(T, "結婚記念日", "ふたりで旅行に行った", "お祝い +300万円", "r"); }
+  ask(T, "結婚", "大切な人と出会った。結婚する？", [
+    {t: "結婚する", d: "全員からご祝儀。給料日に +100万円", w: 9, fn: () => { card(T, "結婚", "助手席にパートナーが乗った", marry(T, P), "r"); }},
+    {t: "しない", d: "+200万円・ステータス全部 +6", w: P.bot ? 1 : 0, fn: () => { pay(T, P, 200); stats(P, [6, 6, 6]); card(T, "自分の道", "自由な時間を自分に使った", "+200万円  ステータス +6", "r"); }},
+  ]);
+}
+function askHome(T, P) {
+  var m = MIND[P.mind], opts = [0, 1, 2].map((k) => {
+    var p = Math.round(landPrice(T, k) * 0.9 / 10) * 10, far = P.cash + C.loan * 2 < p;
+    return {t: LAND[k][0], d: yen(p) + (P.cash < p ? "（足りない分は借金）" : ""), off: landCount(P) >= 6 ? "持てる家は 6 軒までです" : far ? "借りても足りません" : "", w: P.bot && P.cash - p > (P.mind === 2 ? -1500 : m.land * 0.5) ? k + 1 : 0,
+      fn: () => { buyLand(T, P, k, p, true); card(T, "マイホーム", `${LAND[k][0]}を手に入れた`, "総資産 " + yen(worth(T, P)), "r"); }};
+  });
+  opts.push({t: "買わない", d: "引っ越しはまた今度", w: P.bot ? 0.5 : 1, fn: () => { card(T, "マイホーム", "今回は見送った", "", "r"); }});
+  ask(T, "マイホーム", "今だけ 1 割引き。家を買う？", opts);
+}
+function askFork(T, P) {
+  var go = (w, name) => ({w: wOf(P, "r2", w), fn: () => { P.way[1] = w; card(T, name, ["安定した道を進む", "大きな勝負の道を進む", "世界と舞台の道を進む"][w], "", "r"); }}), L = [["堅実ルート", "給料日が多くて安定（外側の道）"], ["起業・投資ルート", "数千万円の大勝ちか大損（真ん中）"], ["海外・芸能ルート", "魅力アップと大当たり（海ぞい）"]];
+  ask(T, "人生の分岐", "進む道を選ぶ", L.map((x, w) => { var o = go(w, x[0]); o.t = x[0]; o.d = x[1]; return o; }));
+}
+function askTurn(T, P) {
+  var bet = [45, 2, {m: 3500}, {m: -1000}, "", ""], p = luck(P, bet);
+  ask(T, "人生の転機", "ここからどう生きる？", [
+    {t: "こつこつ貯金", d: "+600万円", w: P.bot && P.mind === 1 ? 0.5 : 4, fn: () => { pay(T, P, 600); card(T, "貯金", "地道にお金をためた", "+600万円", "r"); }},
+    {t: "大勝負に出る", d: `成功率 ${pct(p)}  +3,500万円 / -1,000万円`, w: P.bot ? [1, 8, 3][P.mind] : 0, fn: () => { var ok = hitBy(p); pay(T, P, ok ? 3500 : -1000); card(T, ok ? "大成功" : "失敗", ok ? "勝負に勝った" : "勝負に負けた", ok ? "+3,500万円" : "-1,000万円", ok ? "b" : "o"); }},
+    {t: "学び直し", d: "ステータス全部 +10・昇進", w: P.bot ? 1.5 : 0, fn: () => { stats(P, [10, 10, 10]); promote(T, P); card(T, "学び直し", "新しいことを学んだ", "ステータス +10", "r"); }},
+  ]);
+}
+function askFound(T, P) {
+  var p = chance(P, 11, 0.2);
+  ask(T, "起業のチャンス", "1,000万円で会社を作る？", [
+    {t: "見送る", d: "今の仕事を続ける", w: P.bot ? [8, 1, 3][P.mind] : 1, fn: () => { card(T, "起業", "今回は見送った", "", "p"); }},
+    {t: "会社を作る", d: `成功率 ${pct(p)}  成功で社長 / 失敗 -500万円`, off: P.job === 11 ? "もう社長です" : P.cash < 1000 ? "1,000万円いります" : "", w: P.bot ? 4 : 0, fn: () => { var ok = hunt(T, P, 11, 0.2); P.did.job = false; card(T, ok ? "起業成功" : "起業失敗", ok ? "会社社長になった" : "会社はうまくいかなかった", ok ? `給料 ${yen(salary(T, P))}` : "-500万円", ok ? "b" : "o"); }},
+  ]);
+}
+// 止まったマスのできごと
+function land(T) {
+  T.aim = -1;
+  var P = cur(T), i = P.at, q = CELL[i], e = T.ev[i], n;
+  if (i === GOAL) {
+    P.goal = ++T.goals;
+    n = C.goalBonus[P.goal - 1] || 0;
+    pay(T, P, n);
+    soundAll(T, "crowdCheer", 0.6, 1);
+    var d = debtOf(P); // 借金は、ここで利息つきで自動的に返す（足りない分は最終精算で引く）
+    if (d && P.cash >= d) { P.debt = 0; pay(T, P, -d); say(T, `${cname(P)} が借金を利息つきで返しました（${yen(d)}）`, ASH); }
+    return card(T, "ゴール", `${P.goal} 番目にゴールした`, (n ? "ボーナス +" + yen(n) : "") + (d ? `  借金の返済 -${yen(d)}` : ""), "r");
+  }
+  if (q.k === "r") return {6: askWork, 14: askWed, 23: askHome, 28: askFork, 50: askTurn}[i](T, P);
+  if (q.k === "g") { n = payday(T, P, 1.5); return card(T, "給料日", "ぴったり止まって 1.5 倍", plus(n), "g"); }
+  if (q.sp === "tr") { n = addTreasure(P); return card(T, "お宝", "お宝カードを手に入れた", P.bot ? "ゴールで売れる" : `「${TREASURE[n][0]}」 ${yen(TREASURE[n][1])}`, "b"); }
+  if (q.sp === "kid") {
+    if (!P.mate) { stats(P, [0, 0, 6]); return card(T, "おいっ子", "親せきの子と遊んだ", "魅力+6", "b"); }
+    if (P.kids >= 4) { pay(T, P, 300); return card(T, "家族旅行", "にぎやかな旅になった", "お祝い +300万円", "b"); }
+    n = P.kids < 3 && hitBy(0.15) ? 2 : 1;
+    P.kids += n;
+    soundAll(T, "exp_levelup", 0.5, 1.3);
+    return card(T, n > 1 ? "ふたご誕生" : "子ども誕生", "後ろの席に子どもが乗った", `子ども ${P.kids} 人  ゴールで +${yen(P.kids * C.kidBonus)}`, "b");
+  }
+  if (e[2].found) return askFound(T, P);
+  card(T, e[0], e[1], effect(T, P, e[2]), q.k);
+}
+// 最終精算
+function finish(T) {
+  T.phase = "over"; T.sub = "over"; T.q = []; T.card = null; T.ask = null; T.wheel = null; T.aim = -1; T.overAt = now() + C.resultMs;
+  T.result = T.players.map((P) => ({cash: P.cash, land: landWorth(T, P), paper: P.units[0] * priceOf(T, 0) + P.units[1] * priceOf(T, 1), tr: treasure(P), kids: P.kids * C.kidBonus, debt: -debtOf(P), sum: worth(T, P)}));
+  T.rank = ranking(T);
+  var W = T.players[T.rank[0]];
+  say(T, timeUp(T) && !T.players.every((P) => P.goal) ? "制限時間になりました。最終精算をします" : "全員がゴールしました。最終精算をします", YEL);
+  say(T, `優勝: ${cname(W)}  総資産 ${yen(T.result[T.rank[0]].sum)}`, YEL);
+  T.rank.forEach((i, k) => {
+    var P = T.players[i];
+    say(T, `${k + 1}位 ${cname(P)}  ${yen(T.result[i].sum)}`, ccol(P));
+    if (P.bot || !P.pid) return;
+    dbAdd(P.pid, "life_play", 1);
+    var top = dbGet(P.pid, "life_best");
+    if (T.result[i].sum > top) dbAdd(P.pid, "life_best", T.result[i].sum - top);
+    if (!k) { dbAdd(P.pid, "life_win", 1); if (reward()) tell(P.pid, `優勝コイン +${reward()}（所持 ${dbAdd(P.pid, "coins", reward())}）`, YEL); }
+    bigText(P.pid, k ? k + 1 + "位" : "優勝", 3000);
+    sound(P.pid, k ? "exp_levelup" : "crowdCheer", 0.6, 1);
+    rankAward(P.pid, "board", k, T.rank.length, null);
+  });
+  T.dirty = true;
+}
+function reset(T) {
+  T.players = []; T.q = []; T.log = []; T.card = null; T.ask = null; T.wheel = null; T.aim = -1; T.result = null; T.num = 0;
+  T.phase = humans(T) ? "lobby" : "idle"; T.sub = "";
+  if (T.phase === "idle") { T.host = null; T.rules = defRules(); clearTable(T); } else deal(T);
+  T.dirty = true;
+  changed();
+}
+
+// ---- 7. Bot（時間切れの代打ちにも使う） ----
+// 自分の番の Bot: 1 回呼ばれるごとに 1 つだけ行動する。することがなければ false
+function botAct(T, P) {
+  var m = MIND[P.mind], near = P.at >= MERGE && P.at < UNI, spare = P.cash - m.keep, k;
+  if (P.debt && spare >= 500 && (P.mind !== 2 || near)) return repay(T, P, Math.floor(spare / 100) * 100);
+  if (P.cash >= m.insure && !near) for (k of [0, 2, 1]) if (!insBad(P, k)) return insure(T, P, k);
+  if (!P.did.job && !P.student) {
+    var now0 = salary(T, P), j = best(JOBS.map((x, i) => i).filter((i) => i && i !== P.job && !huntBad(P, i)), (i) => (JOBS[i][1] - now0) * chance(P, i));
+    if (j != null && JOBS[j][1] > now0 * 1.15 && chance(P, j) >= (j === 11 ? Math.max(0.35, m.dare) : m.dare)) { hunt(T, P, j); return true; }
+  }
+  if (!P.did.self && spare > 300) { k = m.train[P.turns % 3]; if (P.st[k] < 95) return train(T, P, k); }
+  if (!sideBad(P) && spare > SIDE[P.side + 1][2] + 200 && !near) return sideJob(T, P);
+  if (P.did.deal) return false;
+  P.did.deal = true;
+  if (!near && landCount(P) < m.max) for (k = 3; k >= 0; k--) if (!landBad(T, P, k) && P.cash - landPrice(T, k) >= m.land) return buyLand(T, P, k, landPrice(T, k));
+  // 株と仮想通貨: 決めた割合に近づける。大きく上がったら売って利益を取る
+  for (k = P.mind === 1 ? 1 : 0; k < 2; k++) {
+    var p = priceOf(T, k), have = P.units[k], up = have ? have * p / Math.max(1, P.paid[k]) : 1, aim = Math.floor((P.cash + have * p) * m[k ? "coin" : "stock"] * (T.mk.eco < 0 && P.mind !== 1 ? 0.4 : 1) / p);
+    if (have && up > (P.mind === 1 ? 2.2 : 1.6)) return trade(T, P, k, -Math.ceil(have * 0.6));
+    if (aim > have * 1.15 + 1 && spare > p * 2) return trade(T, P, k, Math.min(aim - have, Math.floor(spare / p)));
+    if (have && aim < have * 0.55 && T.mk.eco < 0) return trade(T, P, k, aim - have || -1);
+  }
+  return false;
+}
+function toBot(T, P) { say(T, P.name + " は時間切れが続いたので Bot に交代します", ORG); stand(P.pid, "時間切れ"); }
+function timers(T) {
+  var t = now(), P;
+  while (T.q.length && T.q[0].at <= t && T.phase === "play") T.q.shift().fn();
+  if (T.phase !== "play" || T.q.length) return;
+  P = cur(T);
+  if (timeUp(T) && (T.sub === "free" || T.sub === "done")) return finish(T);
+  if (T.sub === "card") { if (t >= T.cardEnd) closeCard(T); return; }
+  if (P.bot) {
+    if (t < T.botAt) return;
+    T.botAt = t + (T.fast ? 100 : C.botDelayMs); T.dirty = true;
+    if (T.sub === "ask") return autoChoose(T);
+    if (T.sub === "free") { if (!botAct(T, P)) spin(T); return; }
+    return nextTurn(T);
+  }
+  if (t < T.deadline) return;
+  if (T.sub === "done") return nextTurn(T);
+  if (++P.timeouts >= C.maxTimeouts) return toBot(T, P);
+  tell(P.pid, "時間切れのため、自動で進めます（続くと Bot に交代します）", ORG);
+  if (T.sub === "ask") autoChoose(T); else spin(T);
+}
+
+// ---- 8. メッシュ（上限の管理・見える人の制御） ----
+var COUNT = 0, MESHES = {}, PRIV = {}, SIGN = {}, TAGKEY = {}, HIT = {}, VISKEY = {}, FULL = false;
+function others() { return MESH_COUNT + BG.meshCount() + MONO.meshCount() + CATAN.meshCount() + AIM.count(); }
+function room() { return Math.min(C.maxMeshes, C.lobbyCap - others()) - COUNT; } // あと何体作れるか
+function boxOpts(z, col) { return glowBox(z[0], z[1], z[2], col.slice(0, 3), col[3] || C.glow); }
+// z: [幅, 高さ, 奥行き]、look: RGB か ブロック名、p: [x, 底の y, z]、pid: この人だけに見せる、sign: 立っている人にも見せる案内
+function mk(z, look, p, pid, sign) {
+  if (room() <= 0) { FULL = true; return null; }
+  var id = typeof look === "string" ? newMesh("BloxdBlock", {blockName: look, size: z}) : newMesh("Box", boxOpts(z, look));
+  if (id == null) { FULL = true; return null; }
+  COUNT++;
+  MESHES[id] = p.T;
+  if (pid) PRIV[id] = pid;
+  if (sign) SIGN[id] = sign;
+  mov(id, p, z[1]);
+  setAll(id, "canAttack", false); setAll(id, "canSee", false);
+  pids().forEach((q) => { if (sees(q, id)) setSee(q, id, true); });
+  return id;
+}
+function mov(id, p, h) { if (id != null) setPos(id, p[0], meshY(p[1], h), p[2]); }
+function resize(id, z, look) { if (id != null) reshape(id, typeof look === "string" ? "BloxdBlock" : "Box", typeof look === "string" ? {blockName: look, size: z} : boxOpts(z, look)); }
+function del(id) {
+  if (id == null || !MESHES[id]) return;
+  dropMesh(id);
+  delete MESHES[id]; delete PRIV[id]; delete SIGN[id]; delete TAGKEY[id]; delete HIT[id];
+  COUNT = Math.max(0, COUNT - 1);
+}
+function setHit(id, k) {
+  if (id == null) return;
+  var isNew = !HIT[id];
+  HIT[id] = k;
+  if (isNew) { setAll(id, "interactable", true); setAll(id, "interactionPrompt", "選ぶ"); }
+}
+// 1 行の名札。幅 w（ブロック）に収まるいちばん大きい文字にする。max: 文字の大きさの上限（カメラの高さ 23.5 のときの値）
+function tag(id, parts, bg, w, max) {
+  if (id == null) return;
+  var n = 0, o = null;
+  if (parts) {
+    parts.forEach((p) => { n += emLen(p.str); });
+    var px = fitPx(C.text, Math.max(0.6, n), w, (max || 60) * C.text.scale);
+    o = {content: parts.map((p) => ({str: p.str, style: {color: p.style.color, fontWeight: "700", fontSize: px + "px"}})), backgroundColor: bg};
+  }
+  var k = JSON.stringify(o);
+  if (TAGKEY[id] === k) return;
+  TAGKEY[id] = k;
+  setAll(id, "nameTagInfo", o);
+}
+// 見える人: その卓に座っている人だけ。どこにも座っていない人には、入口の案内（SIGN 1: みんなに / 2: 座っていない人にだけ）
+function sees(pid, id) { var T = tableOf(pid); if (T || (showOthers() && !elsewhere(pid))) return SIGN[id] !== 2 && (!T || MESHES[id] === T) && (!PRIV[id] || PRIV[id] === pid); return !!SIGN[id] && !elsewhere(pid); }
+function refreshVis() {
+  pids().forEach((pid) => {
+    var T = tableOf(pid), key = T ? "t" + T.i : elsewhere(pid) ? "0" : "s";
+    if (VISKEY[pid] === key) return;
+    VISKEY[pid] = key;
+    for (var id in MESHES) setSee(pid, id, sees(pid, id));
+  });
+}
+// 盤の上の位置（u: 右, v: 手前, h: 盤の面からの高さ）→ ワールド座標
+function at(T, u, v, h) { var p = [T.cx + u, T.oy + 1 + (h || 0), T.cz - v]; p.T = T; return p; } // p.T: どの卓の物か
+// 名札はメッシュより少し上・奥に出るので、(u, v) に重なって見えるようにずらした位置
+function lab(T, u, v, h) { var K = C.camera, k = C.text.lift / (K.height - 1); return at(T, u + (K.side - u) * k, v + (K.back - v) * k + C.text.back, h); }
+// 同じ種類のブロックは近い 100 個までしか見えないので、マスの名前（name）とほかの文字でブロックを分ける
+function mkText(T, u, v, h, pid, sign, name) { return mk([0.04, 0.02, 0.04], name ? B.mark : B.mark2, lab(T, u, v, h), pid, sign); }
+
+// ---- 9. 盤・車・ルーレットを描く ----
+var BC = {};
+function setB(x, y, z, name) { putBlock(BC, x, y, z, name); }
+var EDGE = {w: 37, d: 31, left: 14}; // 盤の大きさ（ふちを含む）と、左の表を置く幅
+function onMat(b, x, z) { return x >= b[0] - EDGE.left && x < b[0] + EDGE.w && z >= b[2] && z < b[2] + EDGE.d; }
+function seatAt(T, x, z) { return findIdx(T.seatPos, (s) => Math.floor(s[0]) === x && Math.floor(s[2]) === z); }
+function centerOf(b) { return [b[0] + EDGE.w / 2, b[2] + EDGE.d / 2]; }
+// 自動で決める 6 席: 奥に 3 つ、手前に 3 つ
+function seatsFor(b) { var c = centerOf(b); return [[-9, 17], [0, 17], [9, 17], [-9, -17], [0, -17], [9, -17]].map((s) => [c[0] + s[0], b[1] + 1, c[1] + s[1]]); }
+function initTables() {
+  resolveBlocks();
+  (CFG.lifeTables || []).forEach((d, i) => {
+    var b = d.base || (i ? null : (lifeAnnex() || {}).base);
+    if (!b) return;
+    var c = centerOf(b);
+    TB.push({
+      i: TB.length, name: d.name || C.title, base: b, bx: b[0], oy: b[1], bz: b[2], cx: c[0], cz: c[1], ready: false, col: 0, seatPos: (d.seats || seatsFor(b)).slice(0, 6),
+      seats: [null, null, null, null, null, null], host: null, phase: "idle", sub: "", rules: defRules(), players: [], q: [], log: [], ev: [], mk: null, names: [], land: [], landKey: null, cars: {}, pub: {}, wh: null, aim: -1, lod: 0, dirty: true,
+    });
+  });
+}
+var CMAP = {};
+CELL.forEach((q, i) => { for (var k = 0; k < 6; k++) CMAP[(q.x + k % 3) + "," + (q.z + (k > 2 ? 1 : 0))] = i + 1; });
+// その座標にあるマスの番号 + 1（なければ undefined）
+function cellAt(T, x, z) { return CMAP[(Math.floor(x) - T.bx - 1) + "," + (T.bz + EDGE.d - 2 - Math.floor(z))]; }
+// 盤を少しずつ作る（1 回に 4 列）。道は床と同じ高さ、土地はその 1 段下。川は道の下を通るので、道が橋になる
+function buildTable(T) {
+  for (var n = 0; n < 4 && !T.ready; n++) {
+    var x = T.bx - EDGE.left + T.col, i = x - T.bx, top, base, y;
+    try { if ([T.bz, T.bz + EDGE.d - 1].some((z) => api.getBlock(x, T.oy, z) === "Unloaded")) return false; } catch (e) { return false; }
+    for (var j = 0; j < EDGE.d; j++) {
+      var z = T.bz + j, c = CMAP[(i - 1) + "," + (EDGE.d - 2 - j)], sc = null;
+      if (i < 0) top = B.mat; else if (!i || !j || i === EDGE.w - 1 || j === EDGE.d - 1) top = B.frame; else if (c) top = B[CELL[c - 1].k + c % 2]; else { top = "Air"; sc = B.sc[MAP[EDGE.d - 2 - j][i - 1]]; }
+      if (sc) {
+        // 草花は、場所ごとにちがう種類を 1 つだけ植える
+        base = sc.base || B.grass;
+        if (sc.base === B.water) setB(x, T.oy - 2, z, B.deep);
+        setB(x, T.oy - 1, z, base);
+        for (y = 0; y < 4; y++) setB(x, T.oy + y, z, sc.one ? y ? "Air" : sc.up[(x + z * 2) % sc.up.length] : sc.up[y] || "Air");
+      } else {
+        if (CMAP[(i - 1) + "," + (EDGE.d - 2 - j)]) setB(x, T.oy - 1, z, B.under);
+        setB(x, T.oy, z, top);
+        for (y = 1; y < 4; y++) setB(x, T.oy + y, z, "Air");
+      }
+    }
+    if (++T.col >= EDGE.left + EDGE.w) {
+      T.seatPos.forEach((s, k) => { setB(Math.floor(s[0]), Math.floor(s[1]) - 1, Math.floor(s[2]), B.p[k]); }); // 席の色 = プレイヤーの色
+      T.ready = true;
+    }
+  }
+  return true;
+}
+// 道の案内（分かれ道の行き先）: [文字, u, v, 幅, 高さ]
+var GUIDE = [["仕事", -16.5, 13.4, 2.1, 0.1], ["大学", -11.5, 12.8, 2.4, 1.2], ["堅実", 16.5, -0.6, 2.2, 0.1], ["起業", 9.5, 1.4, 2.2, 0.1], ["海外", 11, -3.1, 2.6, 0.1]];
+// 飾り [u, v, 高さ, 幅, 厚み, 奥行き, ブロック]: 橋の手すり・海の船
+var DECO = [
+  [-0.5, -12.5, 0, 6, 0.3, 0.14, "fence"], [-0.5, -10.4, 0, 3, 0.3, 0.14, "fence"], [-6, -10.55, 0, 3, 0.3, 0.14, "fence"], [-6, -8.45, 0, 3, 0.3, 0.14, "fence"],
+  [5.4, 7.6, -0.9, 3, 0.5, 1, "fence"], [5.2, 7.6, -0.4, 1.7, 0.4, 0.7, "pin0"], [5, 7.6, 0, 0.4, 0.5, 0.4, "roof"], [8.9, 6.1, -0.9, 1.1, 0.35, 0.6, "p0"], [8.9, 6.1, -0.55, 0.12, 0.8, 0.5, "pin0"],
+];
+// マスの名前・案内・飾り。細かさが下がるほど少なくする（2: 赤いマスの名前だけ。マスの色は床のブロックで分かる）
+function drawLand(T) {
+  var key = T.phase === "idle" ? "" : T.boardNo + ":" + T.lod;
+  if (T.landKey === key) return;
+  T.landKey = key;
+  T.names.concat(T.land).forEach(del);
+  T.names = []; T.land = [];
+  if (!key) return;
+  CELL.forEach((q, i) => {
+    if (T.lod > 1 && q.k !== "r") return;
+    var id = mkText(T, q.u, q.v - 0.6, 0.04, null, 0, true);
+    T.names[i] = id;
+    tag(id, [S(cellName(T, i))], KIND[q.k][1], cellName(T, i).length > 4 ? 3.25 : 2.95, 64);
+  });
+  GUIDE.forEach((g) => { var id = mkText(T, g[1], g[2], g[4]); T.land.push(id); tag(id, [S(g[0], "#fff176")], "#22303c", g[3], 60); });
+  if (!T.lod) RIM.forEach((r) => { T.land.push(mk([r[2] + 0.34, 0.14, r[3] + 0.34], B.rim, at(T, r[0], r[1], -0.18))); });
+  if (!T.lod) DECO.forEach((d) => { T.land.push(mk([d[3], d[4], d[5]], B[d[6]], at(T, d[0], d[1], d[2]))); });
+}
+// 車の部品 [前へ, 高さ, 横へ, [長さ, 高さ, 幅], ブロック]。f: 向き（0 右 / 1 左 / 2 奥 / 3 手前）。家族のピン: 白 = 本人（前の席）、桃 = パートナー（助手席）、黄 = 子ども（後ろの席）
+function carParts(T, P, s, f, lod) {
+  var c = B.p[P.c], L = [[0, 0.1, 0, [1.5, 0.26, 0.8], c]], add = (x, h, v, z, b) => { L.push([x, h, v, z, b]); };
+  if (lod < 2) {
+    add(0.45, 0, 0, [0.3, 0.2, 0.94], B.tire); add(-0.45, 0, 0, [0.3, 0.2, 0.94], B.tire);
+    if (!lod) { add(0.36, 0.36, 0, [0.1, 0.22, 0.7], B.glass); add(-0.69, 0.36, 0, [0.1, 0.18, 0.8], c); }
+  }
+  add(0.1, 0.36, -0.19, [0.22, 0.3, 0.22], B.pin0);
+  if (P.mate) add(0.1, 0.36, 0.19, [0.22, 0.3, 0.22], B.pin1);
+  for (var k = 0; k < P.kids; k++) add(k < 2 ? -0.21 : -0.48, 0.36, k % 2 ? 0.19 : -0.19, [0.18, 0.22, 0.18], B.pin2);
+  s *= C.text.scale;
+  return L.map((q) => {
+    var x = q[0] * s * (f % 2 ? -1 : 1), v = q[2] * s, z = q[3].map((n) => Math.round(n * s * 100) / 100);
+    return f > 1 ? [v, q[1] * s, f > 2 ? Math.abs(x) * (q[0] < 0 ? -1 : 1) : -Math.abs(x) * (q[0] < 0 ? -1 : 1), [z[2], z[1], z[0]], q[4]] : [x, q[1] * s, v, z, q[4]];
+  });
+}
+// 同じマスに n 台いるときの、k 台目の位置と大きさ [右へ, 手前へ, 倍率]
+function carSlot(n, k) { return n < 2 ? [0, 0.48, 1] : n < 3 ? [k ? 0.75 : -0.75, 0.48, 0.76] : n < 4 ? [(k - 1) * 0.98, 0.48, 0.5] : [(k % 3 - 1) * 0.98, k < 3 ? 0.2 : 0.74, 0.46]; }
+function drawCar(T, key, u, v, h, L) {
+  var K = T.cars[key], sig = L.map((q) => q[4]).join(), size = L.map((q) => q[3].join("x")).join(), pos = [u, v, h].map((x) => x.toFixed(2)).join() + L.map((q) => q[0].toFixed(2)).join();
+  if (K && (K.sig !== sig || K.ids.some((x) => x === null))) { K.ids.forEach(del); K = null; }
+  if (!K) { T.cars[key] = {sig, size, pos, ids: L.map((q) => mk(q[3], q[4] === "aim" ? [255, 208, 0, 0.7] : q[4], at(T, u + q[0], v + q[2], h + q[1])))}; return; }
+  if (K.size !== size) { K.size = size; L.forEach((q, i) => resize(K.ids[i], q[3], q[4])); }
+  if (K.pos !== pos) { K.pos = pos; L.forEach((q, i) => mov(K.ids[i], at(T, u + q[0], v + q[2], h + q[1]), q[3][1])); }
+}
+var PODIUM = [0, -3.8, 3.8];
+// 進んでいる車: 前のマスから今のマスへ、進む向きに走らせる
+function driveCar(T) {
+  var P = cur(T), q = CELL[P.at], o = T.run ? CELL[T.run.i] : q, k = T.run ? clamp((now() - T.run.t) / (C.stepMs * (T.fast ? 0.2 : 0.85)), 0, 1) : 1, du = q.u - o.u, dv = q.v - o.v;
+  drawCar(T, "c" + T.turn, o.u + du * k, o.v + dv * k + 0.2, 0.1 + 0.35 * Math.sin(Math.PI * k), carParts(T, P, 1, Math.abs(dv) > Math.abs(du) ? dv < 0 ? 2 : 3 : du < 0 ? 1 : 0, T.lod));
+}
+function drawCars(T) {
+  var on = T.phase === "play" || T.phase === "over", want = {}, cell = {}, P = T.phase === "over" ? T.players[T.rank[0]] : cur(T);
+  if (on) {
+    T.players.forEach((Q, i) => { if (T.sub !== "move" || i !== T.turn) (cell[Q.at] = cell[Q.at] || []).push(i); });
+    T.players.forEach((Q, i) => {
+      want["c" + i] = true;
+      if (T.sub === "move" && i === T.turn) return driveCar(T);
+      var q = CELL[Q.at], list = cell[Q.at] || [], s = carSlot(list.length, list.indexOf(i)), w = CELL[Q.at === GOAL ? GOAL : nextCell(Q)];
+      drawCar(T, "c" + i, q.u + s[0], q.v + s[1], 0.03, carParts(T, Q, s[2], w.u < q.u ? 1 : 0, T.lod));
+    });
+    // 中央の台: 番の人の車を大きく見せる（家族のピンがよく見える）
+    if (!T.lod && !T.card && T.phase === "play") { want.big = true; drawCar(T, "big", WH.u - 3.9, STAGE.v, 0.12, carParts(T, P, 1.7, 0, 0)); }
+    // 止まるマスの目印
+    if (T.aim >= 0) { want.aim = true; drawCar(T, "aim", CELL[T.aim].u, CELL[T.aim].v, 0.01, [[0, 0, 0, [2.96, 0.02, 1.96], "aim"]]); }
+    // 表彰台: 上位 3 人の車をのせる
+    if (T.phase === "over" && T.lod < 2) T.rank.slice(0, 3).forEach((i, k) => {
+      var h = [1.1, 0.7, 0.4][k];
+      want["p" + k] = true;
+      drawCar(T, "p" + k, WH.u + PODIUM[k], -3.4, 0.02, [[0, 0, 0, [3.4, h, 2.4], B["top" + k]]].concat(carParts(T, T.players[i], 1.6, 0, 1).map((q) => [q[0], q[1] + h, q[2], q[3], q[4]])));
+    });
+  }
+  for (var k in T.cars) if (!want[k]) { T.cars[k].ids.forEach(del); delete T.cars[k]; }
+}
+
+// ---- ルーレット（1〜10）。台は本物のブロック。メッシュは回せないので、虹色の 10 枚の板を円の上で動かして回って見せる ----
+var WH = {u: -1, v: -2, r: 3.15}, STAGE = {v: 2.72, w: 11.2, d: 1.6};
+var WCOL = [[226, 44, 44], [240, 120, 24], [236, 184, 16], [150, 200, 40], [40, 160, 70], [20, 160, 160], [40, 130, 226], [60, 74, 200], [136, 60, 200], [220, 70, 150]];
+function drawWheel(T) {
+  var on = T.phase === "play" || T.phase === "lobby", W = T.wh, t = now(), a = T.ang || 0, w = T.wheel, i;
+  if (W && (!on || W.lod !== T.lod)) { W.ids.concat(W.txt, W.box).forEach(del); W = T.wh = null; }
+  if (!on) return;
+  if (w) { var k = clamp((t - w.t0) / w.ms, 0, 1); a = w.a0 + (w.a1 - w.a0) * (1 - Math.pow(1 - k, 3)); }
+  var spot = (i) => { var q = (a + i * 36) * Math.PI / 180, r = i > 9 ? 1.86 : WH.r; return [WH.u + Math.sin(q) * r, WH.v - Math.cos(q) * r]; }; // 10〜19 は内側の細い板
+  if (!W) {
+    W = T.wh = {lod: T.lod, ids: [], txt: [], box: [], key: "", top: -1};
+    if (T.lod < 2) {
+      W.ids.push(mk([2.2, 0.16, 1.9], [255, 255, 255, 0.8], at(T, WH.u, WH.v - WH.r)), mk([3.4, 0.34, 2.3], [250, 246, 236], at(T, WH.u, WH.v)), mk([2.3, 0.36, 3.4], [250, 246, 236], at(T, WH.u, WH.v))); // 当たりの枠 / 中央の丸いつまみ
+      if (!T.lod) W.ids.push(mk([0.5, 0.5, 0.62], B.gold, at(T, WH.u, WH.v - WH.r - 1.12))); // 当たりをさす針
+    }
+    for (i = 0; i < 20; i++) {
+      var p = spot(i);
+      if (!T.lod) W.box[i] = mk(i > 9 ? [1.2, 0.12 + i % 2 * 0.03, 1.06] : [1.84, 0.2 + i % 2 * 0.03, 1.56], WCOL[i % 10], at(T, p[0], p[1], 0.04));
+      if (i < 10) W.txt[i] = mkText(T, p[0], p[1], 0.3);
+    }
+  }
+  var key = a + (T.card ? "c" : "");
+  if (W.key === key) return;
+  W.key = key;
+  for (i = 0; i < 20; i++) {
+    var s = spot(i);
+    mov(W.box[i], at(T, s[0], s[1], 0.04), (i > 9 ? 0.12 : 0.2) + i % 2 * 0.03);
+    if (i > 9) continue;
+    mov(W.txt[i], lab(T, s[0], s[1], 0.3), 0.02);
+    tag(W.txt[i], T.card && s[1] > -1.9 ? null : [S(i + 1)], dark(WCOL[i], 0.46), 1.9, i === 9 ? 78 : 90); // できごとの札の下になる数字は消しておく
+  }
+  var top = Math.round((360 - a % 360) / 36) % 10; // 枠の中に来ている数字
+  if (top !== W.top) { W.top = top; if (w && t - (W.tick || 0) > 90) { W.tick = t; soundAll(T, "uiClick", 0.22, 1.9); } }
+}
+// 全員に見える文字: いちばん上の案内・ルーレットの数字・中央の台（番の人のようす / できごとの札）
+function drawPublic(T) {
+  var L = {}, box = null, area = [STAGE.w, 0.06, STAGE.d, STAGE.v, 0.05], c = T.card, P = T.phase === "play" ? cur(T) : T.phase === "over" ? T.players[T.rank[0]] : null;
+  function text(k, u, v, w, parts, bg, max, h, sign) { L[k] = {u, v, w, parts, bg, max, h: h || 0.1, sign}; }
+  if (T.phase === "idle") {
+    // 立っている人が横から読むので、縦に並べて浮かせる
+    text("a", 0, 0, 12, [S(T.name, YEL)], "#5a1238", 90, 3.2, 1);
+    text("b", 0, 0, 15, [S("盤をクリックして座る", WHITE), S("（1〜6 人・1 人でも Bot と遊べる）", "#ffd6e6")], "#5a1238", 50, 1.6, 1);
+  } else {
+    if (T.phase === "lobby" && !showOthers()) text("b", 0, 0, 15, humans(T) < 6 ? [S("盤をクリックして参加", WHITE), S(`（いま ${humans(T)} 人・もうすぐ始まります）`, "#ffd6e6")] : [S("満席です", "#ffb59b")], "#5a1238", 50, 1.6, 2);
+    text("a", 0, -15, 26, guide(T), "#10202c", 64);
+    if (T.phase === "play") text("n", WH.u, WH.v, 2.9, [S(T.wheel ? "…" : T.num || "？", T.num ? "#fff176" : WHITE)], "#5c3f00", 130, 0.45);
+    if (c) {
+      // できごとの札: 見出し・説明・結果（長いときは 2 行）
+      box = {b: [24, 52, 110], o: [120, 62, 8], r: [120, 22, 34], g: [18, 84, 42], p: [76, 26, 120]}[c.kind];
+      var bg = dark(box, 0.8), rows = pack(c.eff, 14);
+      area = [STAGE.w, 0.06, 4.6, 1.2, 0.6];
+      text("s0", WH.u, -0.42, 10.9, [S(c.title, "#fff176")], bg, 80, 0.72); text("s1", WH.u, 0.76, 10.9, [S(c.text)], bg, 60, 0.72);
+      rows.forEach((r, i) => text("s" + (2 + i), WH.u, 1.84 + i * 1.02, 10.9, [S(r, MINT)], bg, 60, 0.72));
+    } else if (P) {
+      box = T.phase === "over" ? [96, 72, 10] : [28, 40, 54];
+      var full = T.lod || T.phase === "over", u = WH.u + (full ? 0 : 1.7), w = full ? 10.9 : 7.4, work = P.student ? "大学生" : `${JOBS[P.job][0]} Lv${P.lv}`;
+      text("s0", u, STAGE.v - 0.42, w, [S(T.phase === "over" ? "優勝  " : "", YEL), S(cname(P), ccol(P)), S(emLen(cname(P) + work) < (full ? 17 : 12) ? "  " + work : "")], "#16222e", 60);
+      text("s1", u, STAGE.v + 0.42, w, [S("総資産 ", "#c9d6e2"), S(yen(worth(T, P)), YEL)], "#16222e", 60);
+      if (T.phase === "over") T.rank.slice(0, 3).forEach((i, k) => { text("p" + k, WH.u + PODIUM[k], -1.2, 3.7, [S(`${k + 1}位 `, YEL), S(emLen(T.players[i].name) > 3.6 ? C.colors[T.players[i].c][0] : T.players[i].name, ccol(T.players[i]))], "#16222e", 56); });
+    } else {
+      box = [96, 24, 60];
+      text("s0", WH.u, STAGE.v - 0.42, 10.9, [S("リアル人生ゲーム", "#fff176")], "#5a1238", 66); text("s1", WH.u, STAGE.v + 0.46, 10.9, [S("全 60 マス + 3 つの分かれ道")], "#5a1238", 56);
+    }
+  }
+  var k, m, sig = box ? box.concat(area).join() : "";
+  if (T.stageKey !== sig || T.stage === null) { del(T.stage); T.stage = box ? mk(area.slice(0, 3), box, at(T, WH.u, area[3], area[4])) : undefined; T.stageKey = sig; }
+  for (k in T.pub) if (!L[k]) { del(T.pub[k].id); delete T.pub[k]; }
+  for (k in L) {
+    m = T.pub[k];
+    var at0 = [L[k].u, L[k].v, L[k].h, L[k].sign].join();
+    if (!m || m.at !== at0) {
+      if (m) del(m.id);
+      m = T.pub[k] = {at: at0, id: mkText(T, L[k].u, L[k].v, L[k].h, null, L[k].sign)};
+      if (m.id === null) { delete T.pub[k]; continue; }
+    }
+    tag(m.id, L[k].parts, L[k].bg, L[k].w, L[k].max);
+  }
+}
+// 「  」で区切った文を、幅 w（全角 = 1）までの行にまとめる（多くても 2 行）
+function pack(str, w) { var out = []; (str || "").split("  ").forEach((x) => { var k = out.length - 1; if (!x) return; if (k >= 0 && (k > 0 || emLen(out[k]) + emLen(x) + 0.6 <= w)) out[k] += "  " + x; else out.push(x); }); return out; }
+// 今することの短い説明
+function guide(T) {
+  if (T.phase === "lobby") return [S(T.name, "#ffd6e6"), S(`  参加 ${humans(T)} 人 + Bot ${botsOf(T)} 人  `), S("ホストが「ゲーム開始」を押すと始まります", MINT)];
+  if (T.phase === "over") { var W = T.players[T.rank[0]]; return [S("優勝  ", YEL), S(cname(W), ccol(W)), S(`  総資産 ${yen(T.result[T.rank[0]].sum)}`, YEL)]; }
+  var P = cur(T), a = [S(cname(P), ccol(P)), S(" の番  ")];
+  a.push(S({free: "ルーレットを回す・資産や仕事の操作", spin: "ルーレット", move: `${T.num} マス進む`, card: "できごと", ask: T.ask ? T.ask.title : "", done: "操作が終わったらターン終了"}[T.sub] || "", MINT));
+  if (!P.bot && (T.sub === "free" || T.sub === "ask" || T.sub === "done")) a.push(S(`  残り ${secsLeft(T.deadline)} 秒`, YEL));
+  return a;
+}
+// 卓のメッシュを全部消す（だれもいなくなったとき）
+function clearTable(T) {
+  T.names.concat(T.land).forEach(del);
+  T.names = []; T.land = []; T.landKey = null;
+  for (var k in T.cars) T.cars[k].ids.forEach(del);
+  for (k in T.pub) del(T.pub[k].id);
+  if (T.wh) T.wh.ids.concat(T.wh.txt, T.wh.box).forEach(del);
+  del(T.stage);
+  T.cars = {}; T.pub = {}; T.wh = null; T.stage = undefined; T.stageKey = ""; T.lod = 0;
+}
+// 盤の細かさ。0: 全部 / 1: 飾りとボタンの箱なし / 2: マスは床の色と赤いマスの名前だけ、車は簡単に。混んでいるほど簡単にする
+function setLod(T, n) { if (T.phase !== "idle" && T.lod !== n) { T.lod = n; T.dirty = true; changed(); } }
+function shrink() { FULL = false; TB.forEach((T) => setLod(T, Math.min(2, T.lod + 1))); }
+function level() { var o = others(); return o > C.others[1] ? 2 : o > C.others[0] ? 1 : 0; }
+function slim(T) { return T.lod > 1 || humans(T) > 3; } // 左の表の、ボタンの箱をなくして文字だけにする
+// 0.5 秒ごと: 混み具合が続いたら細かさを変える（減らすのは早く、戻すのはゆっくり）
+function crowd(T, ms) {
+  var n = Math.max(level(), T.phase !== "idle" && humans(T) > 3 ? 1 : 0); // 4 人以上座ると、ひとりずつの表の分だけ増える
+  if (T.phase === "idle" || n === T.lod) { T.lodMs = 0; return; }
+  T.lodMs = (T.lodMs || 0) + ms;
+  if (T.lodMs < (n > T.lod ? 1000 : 12000)) return;
+  T.lodMs = 0;
+  setLod(T, n);
+}
+
+// ---- 10. 手元の操作 UI（本人にだけ見える 3D ボタン） ----
+var UI = {}; // pid -> { items, zones, key, mode, sel, info }
+var BTN = {go: [[46, 150, 74], "#1d6b34"], act: [[44, 96, 176], "#1f4f94"], warn: [[186, 58, 50], "#8c2720"], plain: [[84, 96, 108], "#3b4650"], sel: [[214, 92, 30], "#a83a08"], gold: [[190, 136, 20], "#6b4a00"], off: [[58, 62, 68], "#2a2f34"]};
+var PV = {u: -25.4, w: 10, d: 23.4}; // 左の表（真ん中の場所と、大きさ。中の場所と大きさは C.text.scale 倍して使う）
+var DIM = "#aeb8c0", SUB = "#cfd8e6";
+function uiOf(pid) { return UI[pid] || (UI[pid] = {items: {}, zones: [], key: "", mode: "", sel: -1, info: -1}); }
+function setMode(U, m) { U.mode = m; U.sel = -1; }
+// 長い文を幅 w（全角 = 1）で折り返す
+function fold(str, w) { var out = [], s = "", n = 0; for (var i = 0; i < str.length; i++) { var c = str[i], k = emLen(c); if (n + k > w && "、。」）".indexOf(c) < 0) { out.push(s); s = ""; n = 0; if (c === " ") continue; } s += c; n += k; } if (s.trim()) out.push(s); return out; }
+function change(T, k) { var o = T.mk.old[k], p = priceOf(T, k), d = Math.round((p / o - 1) * 100); return d > 0 ? S(` ▲${d}%`, "#ff9d94") : d < 0 ? S(` ▼${-d}%`, "#8ab6ff") : S(" ±0%", SUB); }
+// その人に出す物の一覧。{ k, u, v, w, d, box, lines: [{ p: 文字, v: ずれ, max }], bg, hit, off }
+function layout(T, pid, U) {
+  var L = [], pi = playerIn(T, pid), P = pi >= 0 ? T.players[pi] : null, host = T.host === pid, CU = PV.u;
+  function add(k, u, v, w, d, o) { var q = C.text.scale; o.k = k; o.u = CU + u * q; o.v = v * q; o.w = w * q; o.d = d * q; o.lines.forEach((x) => { x.v *= q; }); L.push(o); return o; }
+  // 箱つきの大きいボタン（1〜2 行）
+  function big(k, u, v, w, d, c, a, b, off) {
+    var tc = off ? DIM : WHITE, B2 = BTN[off ? "off" : c], ln = [{p: [S(a, tc)], v: b ? -d * 0.21 : 0, max: b ? 64 : d > 1.8 ? 90 : 70}];
+    if (b) ln.push({p: [S(b, off ? DIM : "#ffe57a")], v: d * 0.24, max: 54});
+    return add(k, u, v, w, d, {box: B2[0], lines: ln, bg: B2[1], hit: k, off: off || ""});
+  }
+  // 文字だけの小さいボタン・説明
+  function chip(k, u, v, w, d, c, text, max, off) { return add(k, u, v, w, d, {lines: [{p: [S(text, off ? DIM : WHITE)], v: 0, max: max || 60}], bg: BTN[off ? "off" : c][1], hit: k, off: off || ""}); }
+  function note(k, v, parts, max, bg, u, w) { return add("t:" + k, u || 0, v, w || 9.7, 1, {lines: [{p: typeof parts === "string" ? [S(parts)] : parts, v: 0, max: max || 58}], bg: bg || "#16222e"}); }
+  function back() { big("m:", 0, 8.9, 5, 1.5, "plain", "戻る"); }
+  // 下の空いた所: 押したマスの説明と、できごとの記録
+  function logs(v0, rows) {
+    var out = [], q = U.info >= 0 ? CELL[U.info] : null;
+    if (q) out = [[`${cellName(T, U.info)}（${KIND[q.k][0]}）`, "#fff176"]].concat(fold(cellTip(T, U.info), 16).map((x) => [x, WHITE]));
+    var rest = [];
+    for (var i = T.log.length - 1; i >= 0 && out.length + rest.length < rows; i--) { var f = fold(T.log[i][0], 16).map((x) => [x, T.log[i][1]]); if (out.length + rest.length + f.length > rows) break; rest = f.concat(rest); }
+    out.concat(rest).forEach((x, i) => note("log" + i, v0 + i, [S(x[0], x[1])], 56, "#101a26"));
+  }
+  add("panel", 0, 0, PV.w, PV.d, {box: [22, 34, 46], lines: [], low: true});
+  chip("help", -2.5, 10.75, 4.6, 1.1, "plain", "遊び方", 54);
+  chip("leave", 2.5, 10.75, 4.6, 1.1, U.leaveAt > now() ? "warn" : "plain", U.leaveAt > now() ? "本当に？" : "席を立つ", 54);
+
+  // ---- 開始前: ルール ----
+  if (T.phase === "lobby") {
+    var h = humans(T), n = botsOf(T);
+    note("title", -10.7, [S("ルール設定", YEL)], 80);
+    [["time", "制限時間", C.timeOpts, "分", T.rules.time], ["turn", "1 ターンの時間", C.turnOpts, "秒", T.rules.turn], ["bots", "Bot の人数", C.botOpts, "", n]].forEach((o, k) => {
+      note("o" + k, -8.9 + k * 3.1, o[1], 60);
+      var w = 9.8 / o[2].length;
+      o[2].forEach((x, j) => {
+        var on = x === o[4], bad = o[0] === "bots" && (h + x < 2 || h + x > 6) ? "合計が 2〜6 人になるように選んでください" : host || on ? "" : "ルールを変えられるのはホストだけです";
+        chip(`o:${o[0]}:${x}`, (j - (o[2].length - 1) / 2) * w, -7.6 + k * 3.1, w - 0.16, 1.2, on ? "sel" : "act", o[0] === "time" && !x ? "なし" : x + o[3], 64, on ? "" : bad);
+      });
+    });
+    note("sum", 0.5, [S(`合計 ${h + n} 人`, WHITE), S("  参加費なし", MINT)], 58);
+    note("win", 1.6, [S(`優勝すると ${reward()} コイン`, YEL)], 58);
+    big("start", 0, 3.9, 9.4, 2.2, "go", "ゲーム開始", null, host ? "" : "ホストが押すと始まります");
+    ["ルーレットを回して 60 マス先へ", "資産や仕事はいつでも変えられる", "ゴールのあと、総資産が多い人の勝ち"].forEach((s, i) => note("tip" + i, 6.1 + i * 1.05, [S(s, SUB)], 54));
+    return L;
+  }
+  // ---- 結果 ----
+  if (T.phase === "over") {
+    note("title", -10.7, [S("最終精算", YEL)], 80);
+    var R = pi >= 0 ? T.result[pi] : null, v = -9.3;
+    if (R) [["所持金", R.cash], ["不動産", R.land], ["株・仮想通貨", R.paper], ["お宝", R.tr], ["子どもの幸福", R.kids], ["借金の返済", R.debt], ["総資産", R.sum]].forEach((q, i) => {
+      note("ra" + i, v + i * 1.05, [S(q[0], i > 5 ? YEL : SUB)], 56, null, -2.6, 4.4); note("rb" + i, v + i * 1.05, [S(yen(q[1]), i > 5 ? YEL : q[1] < 0 ? "#ff9d94" : WHITE)], 58, null, 2.3, 5);
+    });
+    T.rank.forEach((i, k) => { note("k" + k, -1.2 + k * 1.15, [S(k + 1 + "位 ", YEL), S(T.players[i].name, ccol(T.players[i])), S("  " + yen(T.result[i].sum))], 58); });
+    note("next", 6.6, "このあと、もう一度遊べます", 54);
+    return L;
+  }
+  if (!P) return L;
+
+  // ---- 自分のようす ----
+  var mine = pi === T.turn, act = canAct(T, pi), inA = P.ins.map((x, k) => x ? INS[k][0].slice(0, -2) : "").filter((x) => x).join("・");
+  note("me", -11, [S(cname(P) + "  ", ccol(P)), S(P.student ? "大学生" : `${JOBS[P.job][0]} Lv${P.lv}`)], 64);
+  note("cash", -9.92, [S("所持金 ", SUB), S(yen(P.cash), "#fff176")], 78);
+  note("sum", -8.85, [S("総資産 ", SUB), S(yen(worth(T, P)))], 62);
+  note("st", -7.85, STAT.map((s, i) => S(`${s} ${P.st[i]}  `, STATC[i])), 58);
+  note("fam", -6.85, [S(P.mate ? "結婚" : "独身", "#ffb3d1"), S(`  子ども ${P.kids}  お宝 ${P.tr.length}`), S(P.side ? "  副業 +" + SIDE[P.side][1] + "万" : "", MINT)], 58);
+  note("ins", -5.85, [S("保険 " + (inA || "なし"), inA ? MINT : SUB), S(P.debt ? `  借金 ${yen(P.debt)}` : "", "#ff9d94")], 58);
+
+  // ---- 選ぶ場面 ----
+  if (mine && T.sub === "ask") {
+    note("aq", -4.55, [S(T.ask.title, YEL)], 74); note("at", -3.5, T.ask.text, 58);
+    T.ask.opts.forEach((o, i) => { big("a:" + i, 0, -1.7 + i * 2.35, 9.7, 2.15, i % 2 ? "act" : "go", o.t, o.d, o.off); });
+    return L;
+  }
+  if (!act) {
+    if (mine && T.sub === "card") big("ok", 0, -3.7, 9.7, 1.9, "go", "OK");
+    else note("wait", -4.2, P.goal ? [S(`${P.goal} 番目にゴールしました`, YEL)] : mine ? [S(T.sub === "spin" ? "ルーレットが回っています" : "車が進んでいます", YEL)] : [S(cname(cur(T)), ccol(cur(T))), S(" の番です")], 64);
+    logs(-2.1, 11);
+    return L;
+  }
+  // ---- 資産メニュー ----
+  var m = U.mode;
+  if (/^(paper|land|ins|debt)$/.test(m)) {
+    [["paper", "株・通貨"], ["land", "不動産"], ["ins", "保険"], ["debt", "借金"]].forEach((q, i) => chip("m:" + q[0], (i - 1.5) * 2.48, -4.6, 2.36, 1.15, q[0] === m ? "sel" : "act", q[1], 60));
+    if (m === "paper") {
+      [0, 1].forEach((k) => {
+        var v0 = -3.25 + k * 4.75, p = priceOf(T, k), have = P.units[k], most = Math.floor(P.cash / p);
+        note("p" + k, v0, [S(k ? "仮想通貨 " : "株 ", "#fff176"), S("1口 " + yen(p)), change(T, k)], 60);
+        note("h" + k, v0 + 1.05, have ? [S(`${have}口 = ${yen(have * p)}`), S(`（${plus(have * p - P.paid[k])}）`, have * p >= P.paid[k] ? MINT : "#ff9d94")] : [S("持っていません", SUB)], 56);
+        [1, 5, most].forEach((n, i) => chip(`buy:${k}:${i}`, -3.3 + i * 3.3, v0 + 2.2, 3.1, 1.05, "go", i > 1 ? `最大${most}口` : `${n}口 買う`, 56, buyBad(T, P, k, n)));
+        [1, 5, have].forEach((n, i) => chip(`sell:${k}:${i}`, -3.3 + i * 3.3, v0 + 3.35, 3.1, 1.05, "warn", i > 1 ? "全部 売る" : `${n}口 売る`, 56, n < 1 || have < n ? "そんなに持っていません" : ""));
+      });
+      note("eco", 6.5, [S("景気: "), S(ecoName(T), T.mk.eco > 0 ? MINT : T.mk.eco < 0 ? "#ff9d94" : WHITE), S("  相場は毎ターン動く", SUB)], 54);
+    } else if (m === "land") {
+      LAND.forEach((q, k) => {
+        var v1 = -3.1 + k * 2.35;
+        note("l" + k, v1, [S(q[0] + " ", "#fff176"), S(yen(landPrice(T, k)))], 58, null, -1.9, 6);
+        note("r" + k, v1 + 0.98, [S(`家賃 +${q[2]}万円  `, MINT), S(`${P.land[k]} 軒`, P.land[k] ? WHITE : SUB)], 54, null, -1.9, 6);
+        chip("lb:" + k, 3.2, v1, 3.3, 0.95, "go", "買う", 60, landBad(T, P, k)); chip("ls:" + k, 3.2, v1 + 0.98, 3.3, 0.95, "warn", "売る", 60, P.land[k] ? "" : "持っていません");
+      });
+      note("home", 6.5, [S("一番高い家は自宅。2 軒目から家賃が入る", SUB)], 54);
+    } else if (m === "ins") {
+      INS.forEach((q, k) => { big("in:" + k, 0, -2.6 + k * 2.5, 9.7, 2.2, "act", q[0] + (P.ins[k] ? "（加入中）" : "  " + yen(q[1])), q[2], insBad(P, k)); });
+      note("in", 5, [S("一度入ると、ゴールまで続く", SUB)], 54);
+    } else {
+      note("d0", -3, [S("借金 ", SUB), S(yen(P.debt), P.debt ? "#ff9d94" : WHITE)], 70); note("d1", -1.9, [S("ゴールで返す額 ", SUB), S(yen(debtOf(P)))], 60);
+      note("d2", -0.8, [S("今返せば、利息 20% は付かない", MINT)], 54);
+      big("rp:500", 0, 1.1, 9.7, 1.8, "act", "500万円 返す", null, !P.debt ? "借金はありません" : P.cash < Math.min(500, P.debt) ? "所持金が足りません" : "");
+      big("rp:0", 0, 3.2, 9.7, 1.8, "go", `${yen(Math.min(P.debt, P.cash))} 返す`, null, !P.debt ? "借金はありません" : P.cash ? "" : "所持金がありません");
+      note("d3", 5, [S("お金が足りないと自動で 2,000万円借りる", SUB)], 54);
+    }
+    back();
+    return L;
+  }
+  // ---- 転職活動 ----
+  if (m === "job") {
+    note("jt", -4.7, [S("転職活動", YEL), S("  仕事を選ぶ", SUB)], 62);
+    JOBS.forEach((q, j) => { var o = huntBad(P, j); chip("j:" + j, j % 2 ? 2.48 : -2.48, -3.5 + Math.floor(j / 2) * 1.2, 4.8, 1.08, U.sel === j ? "sel" : P.job === j ? "gold" : "act", q[0] + (P.job === j ? "" : " " + pct(chance(P, j))), 58, ""); });
+    if (U.sel >= 0) {
+      var q = JOBS[U.sel], need = q[2].map((n, i) => n ? S(`${STAT[i]}${n} `, P.st[i] >= n ? MINT : "#ff9d94") : null).filter((x) => x);
+      note("j0", 3.8, [S(q[0] + " ", "#fff176"), S("給料 " + yen(q[1]))], 60); note("j1", 4.8, need.length ? [S("目安 ", SUB)].concat(need) : "だれでもなれる", 58); note("j2", 5.8, [S(q[4], SUB)], 54);
+      big("hunt", 0, 7.25, 9.7, 1.5, "go", `応募する（成功率 ${pct(chance(P, U.sel))}）`, null, huntBad(P, U.sel));
+    } else { note("j0", 4, [S("数字は成功率。ステータスが高いほど上がる", SUB)], 54); note("j1", 5, [S("転職すると Lv1 から。落ちると体力 -3", SUB)], 54); }
+    back();
+    return L;
+  }
+  if (m === "self") {
+    note("jt", -4.7, [S("自己投資", YEL), S("  1 ターンに 1 回・100万円", SUB)], 58);
+    [["勉強", "学力"], ["ジム", "体力"], ["人脈作り", "魅力"]].forEach((q, k) => big("tr:" + k, 0, -2.8 + k * 2.5, 9.7, 2.2, "act", q[0], `${q[1]} ${P.st[k]} → ${Math.min(100, P.st[k] + 8)}`, trainBad(P)));
+    note("j1", 4.9, [S("転職・起業・できごとの成功率が上がる", SUB)], 54);
+    back();
+    return L;
+  }
+  if (m === "side") {
+    var nx = SIDE[P.side + 1];
+    note("jt", -4.7, [S("副業", YEL), S("  毎ターンお金が入る", SUB)], 60);
+    note("s0", -3.4, [S("今 ", SUB), S(P.side ? `${SIDE[P.side][0]} +${SIDE[P.side][1]}万円` : "していない")], 60);
+    if (nx) { note("s1", -2.3, [S("次 ", SUB), S(`${nx[0]} +${nx[1]}万円`, MINT)], 60); note("s2", -1.2, `費用 ${yen(nx[2])}  成功率 ${pct(sideChance(P))}`, 58); }
+    big("side", 0, 0.9, 9.7, 2, "go", P.side ? "副業を大きくする" : "副業を始める", null, sideBad(P));
+    back();
+    return L;
+  }
+  // ---- 行動ボタン ----
+  if (T.sub === "free") { big("spin", 0, -3.95, 9.7, 2.2, "go", "ルーレットを回す"); L.push({k: "z:wheel", u: WH.u, v: WH.v, w: 8.2, d: 8.2, lines: [], hit: "spin", off: ""}); } else big("end", 0, -3.95, 9.7, 2.2, "warn", "ターン終了");
+  big("m:paper", -2.48, -1.75, 4.8, 1.8, "gold", "資産メニュー"); big("m:job", 2.48, -1.75, 4.8, 1.8, "act", "転職活動");
+  big("m:side", -2.48, 0.2, 4.8, 1.8, "act", P.side ? "副業" : "副業を始める"); big("m:self", 2.48, 0.2, 4.8, 1.8, "act", "自己投資");
+  logs(2, 8);
+  return L;
+}
+// 混んでいるとき用: 箱をなくして文字だけにし、記録は短くする
+function lighten(L, lod) {
+  L = L.filter((x) => !/^t:(log[4-9]|log1.|tip|in$|home|eco|d3)/.test(x.k) && (x.k !== "panel" || lod < 2));
+  L.forEach((x) => { if (x.box && x.k !== "panel") { x.box = null; x.lines = x.lines.slice(0, 1); x.lines[0].v = 0; } });
+  return L;
+}
+// 今の場面に合う一覧を作り、押せる場所を更新する
+function relay(T, pid, U) {
+  var key = [T.phase, T.no, T.sub].join("|"); // 場面が変わったら、開いていた画面を閉じる
+  if (U.key !== key) { U.key = key; setMode(U, ""); }
+  var L = layout(T, pid, U);
+  U.zones = L.filter((x) => x.hit);
+  return slim(T) ? lighten(L, T.lod) : L;
+}
+function drawUi(pid) {
+  var T = tableOf(pid), U = uiOf(pid), L, want = {}, k;
+  if (!T) return dropUi(pid);
+  L = relay(T, pid, U);
+  L.forEach((x) => { want[x.k] = true; });
+  U.miss = [];
+  for (k in U.items) if (!want[k]) { killItem(U.items[k]); delete U.items[k]; }
+  L.forEach((x) => {
+    var it = U.items[x.k], sig = JSON.stringify([x.u, x.v, x.w, x.d, x.box, x.lines, x.bg]), geo = [x.u, x.v, x.w, x.d, !!x.box, x.lines.length].join();
+    if (it && it.sig === sig) return;
+    if (it && it.geo !== geo) { killItem(it); it = null; }
+    if (!it) it = U.items[x.k] = {geo, box: null, txt: [], col: ""};
+    var bad = false;
+    if (x.box) {
+      if (it.box === null) { it.box = mk([x.w, 0.06, x.d], x.box, at(T, x.u, x.v, x.low ? 0.02 : 0.08), pid); it.col = x.box.join(); if (it.box === null) bad = true; else if (x.hit) setHit(it.box, x.hit); }
+      else if (it.col !== x.box.join()) { it.col = x.box.join(); resize(it.box, [x.w, 0.06, x.d], x.box); }
+    }
+    x.lines.forEach((l, j) => {
+      if (it.txt[j] == null) { it.txt[j] = mkText(T, x.u, x.v + l.v, 0.16, pid); if (it.txt[j] === null) { bad = true; return; } if (x.hit) setHit(it.txt[j], x.hit); }
+      tag(it.txt[j], l.p, x.bg, x.box ? x.w * 0.95 : x.w, l.max);
+    });
+    it.sig = bad ? "" : sig; // 作れなかった物は次の描画でやり直す
+    if (bad && x.hit && !x.off) U.miss.push({id: x.hit, t: x.lines[0].p.map((q) => q.str).join("")});
+  });
+}
+function killItem(it) { del(it.box); it.txt.forEach(del); }
+function dropUi(pid) { var U = UI[pid]; if (!U) return; for (var k in U.items) killItem(U.items[k]); delete UI[pid]; }
+
+// ボタンを押したときの処理
+function press(pid, id) {
+  var T = tableOf(pid), U = UI[pid];
+  if (!T || !U) return;
+  relay(T, pid, U); // 描き直す前に手番が変わっていても、古いボタンは効かない
+  var z = U.zones.filter((x) => x.hit === id)[0], a = id.split(":"), n = Number(a[1]), P = T.players[playerIn(T, pid)], t = now();
+  if (!z) return; // もう出ていないボタン
+  if (z.off) return tell(pid, z.off, ORG);
+  if (P) { P.timeouts = 0; if (P === cur(T) && (T.sub === "free" || T.sub === "done") && id !== "spin" && id !== "end") T.deadline = Math.min(T.lastEnd, Math.max(T.deadline, t + 12000)); } // 操作している間は少し延ばす（ターン制限の 2 倍まで）
+  click(pid, 0.4, 1.2);
+  switch (a[0]) {
+    case "help": HELP.forEach((h, i) => tell(pid, h, i ? SILV : YEL)); break;
+    case "leave":
+      if (T.phase !== "play" || U.leaveAt > t) { stand(pid, "席を立つ"); after(); return; }
+      U.leaveAt = t + 5000; tell(pid, "5 秒以内にもう一度押すと席を立ちます（Bot が引き継ぎます）", ORG); break;
+    case "o":
+      if (T.host !== pid || T.rules[a[1]] === Number(a[2])) break;
+      T.rules[a[1]] = Number(a[2]);
+      say(T, "ルール変更: " + {time: "制限時間 " + (n = Number(a[2]), n ? n + " 分" : "なし"), turn: `1 ターン ${a[2]} 秒`, bots: `Bot ${a[2]} 人`}[a[1]], ASH); break;
+    case "start": startGame(T, pid); break;
+    case "spin": spin(T); break;
+    case "end": if (T.sub === "done") nextTurn(T); break;
+    case "ok": if (T.card && t > T.cardEnd - C.cardMs + 500) closeCard(T); break; // 出てすぐのダブルクリックで閉じない
+    case "a": if (t - (U.askAt || 0) > 400) { U.askAt = t; choose(T, n); } break;
+    case "m": setMode(U, a[1]); break;
+    case "buy": trade(T, P, n, [1, 5, Math.floor(P.cash / priceOf(T, n))][a[2]]); break;
+    case "sell": trade(T, P, n, -[1, 5, P.units[n]][a[2]]); break;
+    case "lb": buyLand(T, P, n, landPrice(T, n)); break;
+    case "ls": sellLand(T, P, n); break;
+    case "in": insure(T, P, n); break;
+    case "rp": repay(T, P, n || P.debt); break;
+    case "j": U.sel = n; break;
+    case "hunt": if (!huntBad(P, U.sel)) hunt(T, P, U.sel); break;
+    case "tr": train(T, P, n); break;
+    case "side": sideJob(T, P); break;
+  }
+  T.dirty = true;
+  if (tableOf(pid)) drawUi(pid);
+}
+function zoneRect(T, z) { return [T.cx + z.u - z.w / 2, T.cx + z.u + z.w / 2, T.cz - z.v - z.d / 2, T.cz - z.v + z.d / 2]; }
+// カーソルの下のボタンか、盤のマス { i }
+function zoneAt(T, pid, b) {
+  var U = UI[pid], P = AIM.point(pid, T.oy + 1.1, b), hit = null;
+  if (!U || !P) return null;
+  U.zones.forEach((z) => { if (!hit && AIM.inside(P, zoneRect(T, z), 0.02)) hit = z; });
+  if (hit || T.phase === "lobby" && !T.ev.length) return hit;
+  var i = cellAt(T, P[0], P[1]), q = i && CELL[i - 1];
+  return q ? {cell: i - 1, u: q.u, v: q.v, w: 3, d: 2} : null;
+}
+function hover(pid) { var T = tableOf(pid), z = T && zoneAt(T, pid); return z ? {r: zoneRect(T, z), y: T.oy + 1.13, w: 0.09} : null; }
+var LASTHIT = {};
+function interact(pid, x, y, z, eid) {
+  var T = tableOf(pid), hasPos = x != null, mesh = eid != null && MESHES[eid], t = now(), last = LASTHIT[pid], Q = null;
+  if (!T) {
+    // 座っていない人が盤・席・案内板をクリックしたら座る
+    TB.forEach((q) => { if (hasPos && y >= q.oy - 1 && y <= q.oy + 3 && ((x >= q.bx && x < q.bx + EDGE.w && z >= q.bz && z < q.bz + EDGE.d) || seatAt(q, x, z) >= 0)) Q = q; });
+    if (!Q && mesh) Q = nearTable(pid, 30);
+    if (!Q) return false;
+    LASTHIT[pid] = t;
+    if (!last || t - last >= 220) sit(pid, Q, hasPos ? seatAt(Q, x, z) : -1);
+    return true;
+  }
+  LASTHIT[pid] = t; // 押しっぱなしの連続や、左右両方のコールバックが来る場合をまとめる
+  if (last && t - last < 220) return true;
+  var hit = zoneAt(T, pid, hasPos ? [x, y, z] : null);
+  if (hit && hit.hit) press(pid, hit.hit);
+  else if (hit) { var U = uiOf(pid); U.info = U.info === hit.cell ? -1 : hit.cell; click(pid, 0.3, 1.5); if (T.phase === "lobby" || T.lod > 1) tell(pid, `${cellName(T, hit.cell)}: ${cellTip(T, hit.cell)}`, SILV); drawUi(pid); }
+  else if (mesh && HIT[eid] && (!PRIV[eid] || PRIV[eid] === pid) && !AIM.point(pid, T.oy + 1.1, null)) press(pid, HIT[eid]); // カーソルの位置が取れない環境
+  return true;
+}
+
+// ---- 11. 右の表示・カメラ・入口 ----
+var HUDKEY = {}, CAMAT = {}, LEFT = [], acc = 0, drawAt = 0;
+function hud(T, pid) {
+  var out = [hudS(T.name + "\n", YEL, true, "18px")], add = (a, b, c, d) => out.push(hudS(a, b, c, d)), dim = "#c3ccd3";
+  if (T.phase === "idle" || T.phase === "lobby") {
+    add(T.phase === "idle" ? "参加者を募集中\n" : `参加 ${humans(T)} 人\n`, "#80e0d4", true, "16px");
+    T.seats.forEach((s, i) => { if (s) out.push(hudS("■ ", C.colors[i][1], true, "16px"), hudS(s.name + (s.pid === T.host ? "（ホスト）" : "") + "\n", WHITE, true, "16px")); });
+    add(`盤をクリックで参加\n優勝 ${reward()} コイン / 参加費なし`, dim, false, "15px");
+    return out;
+  }
+  if (T.phase === "play") {
+    if (T.endAt) { var s = secsLeft(T.endAt); add(`残り時間 ${Math.floor(s / 60)}:${("0" + s % 60).slice(-2)}\n`, s < 120 ? "#ff9d94" : dim, true, "16px"); }
+    add("景気 " + ecoName(T) + "\n", T.mk.eco > 0 ? MINT : T.mk.eco < 0 ? "#ff9d94" : dim, true, "16px");
+    [0, 1].forEach((k) => { var q = change(T, k); out.push(hudS((k ? "仮想通貨 " : "株 ") + yen(priceOf(T, k)), WHITE, true, "16px"), hudS(q.str + "\n", q.style.color, true, "16px")); });
+  }
+  ranking(T).forEach((i) => {
+    var P = T.players[i], on = T.phase === "play" && i === T.turn;
+    out.push(hudS(on ? "＞ " : "■ ", ccol(P), true, "17px"), hudS(P.name + " ", on ? "#ffe03a" : WHITE, true, "17px"), hudS(yen(worth(T, P)) + "\n", YEL, true, "17px"));
+    add(`${P.goal ? `${P.goal}着ゴール` : P.student ? "大学生" : `${JOBS[P.job][0]} Lv${P.lv}`}${P.mate ? "  既婚" : ""}${P.kids ? "  子" + P.kids : ""}${P.bot ? "  " + MIND[P.mind].name : ""}\n`, "#e3e8ec", false, "15px");
+  });
+  return out;
+}
+function updateHud() { pids().forEach((pid) => { var T = tableOf(pid) || (nearGame(pid) === "life" ? nearTable(pid, C.viewDist) : null); if (!hudBusy(pid)) pushHud(HUDKEY, pid, T && T.ready && hud(T, pid), hudFreed); }); }
+function setCamera(T, pid) {
+  var K = C.camera, u = T.cx + K.side;
+  if (!K.enabled) return;
+  CAMAT[pid] = now();
+  lockCamera(pid, K, [u, T.oy + 1 + K.height, T.cz - K.back], [u, T.oy + 1, T.cz - K.look], {maxYaw: 45, maxPitch: 35});
+}
+// 席を立った人のカメラと表示を元に戻す
+function after() {
+  while (LEFT.length) {
+    var pid = LEFT.pop();
+    if (tableOf(pid)) continue;
+    delete CAMAT[pid];
+    if (!elsewhere(pid)) freeCamera(pid, C.camera.blendMs);
+    refreshVis();
+  }
+}
+function checkAway(T, ms) {
+  T.seats.forEach((s) => {
+    if (!s) return;
+    var p = ppos(s.pid);
+    s.away = p && dist(T, p) > C.awayDist ? (s.away || 0) + ms : 0;
+    if (s.away >= C.awayGraceMs) stand(s.pid, "卓から離れた");
+  });
+}
+var STARTED = false;
+function tick(ms) {
+  var t = now();
+  acc += ms;
+  if (!STARTED) {
+    if (acc < 500) return;
+    acc = 0;
+    if ((CFG.lifeTables || []).some((d, i) => !d.base && !i) && !lifeAnnex()) return; // ホールの場所が決まるまで待つ
+    STARTED = true;
+    initTables();
+  }
+  after();
+  TB.forEach((T) => {
+    if (!T.ready) { if (t >= (T.tryAt || 0) && !buildTable(T)) T.tryAt = t + 1000; return; }
+    try { if (T.phase === "play") timers(T); else if (T.phase === "over" && t >= T.overAt) reset(T); } catch (e) {
+      // 続けられないときは試合をリセットして、卓が止まったままにならないようにする
+      apiLog("life", e);
+      if ((T.errs = (T.errs || 0) + 1) > 10) { T.errs = 0; say(T, "エラーが続いたため、ゲームをリセットしました", PINK); reset(T); }
+    }
+    if (T.wheel) drawWheel(T);
+    if (T.sub === "move" && T.phase === "play" && T.cars["c" + T.turn]) driveCar(T);
+  });
+  if (t - drawAt >= 150) {
+    drawAt = t;
+    if (FULL) shrink();
+    TB.forEach((T) => {
+      if (!T.ready) return;
+      if (T.dirty) { T.dirty = false; drawLand(T); drawCars(T); drawWheel(T); if (FULL) T.dirty = true; }
+      drawPublic(T);
+      T.seats.forEach((s) => { if (s) drawUi(s.pid); });
+    });
+  }
+  if (acc >= 500) {
+    TB.forEach((T) => { if (T.ready) { checkAway(T, acc); crowd(T, acc); } });
+    acc = 0;
+    updateHud();
+    refreshVis();
+    for (var pid in CAMAT) if (t - CAMAT[pid] > 3000) { var T = tableOf(pid); if (T) setCamera(T, pid); }
+  }
+}
+var HELP = [
+  "--- 人生ゲームの遊び方 ---", "番になったら「ルーレットを回す」（中央のルーレットを押しても回る）。出た数だけ車が進み、止まったマスのできごとが起きる", "赤いマスでは必ず止まって、仕事・結婚・家・進む道などを自分で選ぶ。緑のマスは通るだけで給料がもらえる",
+  "自分の番の間は、株と仮想通貨・不動産・保険・借金の返済・転職・副業・自己投資をいつでもできる。学力・体力・魅力が高いほど成功しやすい", "お金が足りなくなると自動で 2,000万円ずつ借りる（ゴールで 20% の利息。先に返せば利息なし）",
+  "先着ボーナスは 1 着 3,000万円 / 2 着 2,000万円 / 3 着 1,000万円。全員がゴールするか時間が来たら、総資産が一番多い人の優勝", "マスをクリックすると説明が出ます", "コマンド: !life（この説明） !lfsit !lfstand !lfstart !lfstats !lfreset",
+];
+function command(pid, text) {
+  var c = words(text)[0].toLowerCase(), T = tableOf(pid) || nearTable(pid, 30);
+  switch (c) {
+    case "life": HELP.forEach((h, i) => tell(pid, h, i ? SILV : YEL)); return true;
+    case "lfsit": if (T) sit(pid, T, -1); else tell(pid, "人生ゲーム卓の近くで使ってください"); return true;
+    case "lfstand": if (tableOf(pid)) { stand(pid, "退席コマンド"); after(); } else tell(pid, "参加していません"); return true;
+    case "lfstart": if (tableOf(pid)) startGame(T, pid); else tell(pid, "先に席に座ってください"); return true;
+    case "lfstats": tell(pid, `人生ゲーム 戦績: 優勝 ${dbGet(pid, "life_win")} / 試合 ${dbGet(pid, "life_play")}  最高総資産 ${yen(dbGet(pid, "life_best"))}  コイン ${dbGet(pid, "coins")}`, YEL); return true;
+    case "lfreset":
+      if (!T) tell(pid, "人生ゲーム卓の近くで使ってください");
+      else if (T.phase === "play" && seatIn(T, pid) < 0) tell(pid, "対局中は参加者しかリセットできません");
+      else if (T.phase !== "idle") { say(T, pname(pid) + " がゲームをリセットしました"); reset(T); }
+      return true;
+  }
+  return false;
+}
+function active() { return TB.some((T) => T.phase !== "idle"); }
+
+return {
+  tick(ms) { try { tick(ms); } catch (e) { apiLog("life", e); } },
+  interact,
+  hover,
+  command,
+  buttons(pid) { return !tableOf(pid) && nearTable(pid, C.joinDist) ? [btn("lf_join", "user", "KeyZ", "人生ゲームに参加する")] : []; },
+  button(pid, id) { if (id === "lf_join") sit(pid, nearTable(pid, C.joinDist), -1); else if (id.indexOf("lf_") === 0) press(pid, id.slice(3)); },
+  // 混んでいてメッシュを出せなかったボタンは、画面の右の普通のボタンで押せるようにする
+  spare(pid) { return ((UI[pid] || {}).miss || []).slice(0, 8).map((q, i) => btn("lf_" + q.id, "hand", "Digit" + (i + 1), q.t)); },
+  isSeated(pid) { return !!tableOf(pid); },
+  dist(pid) { var T = nearTable(pid, C.viewDist); return T ? dist(T, ppos(pid)) + 5 : 1e9; }, // ほかの卓は中心からの距離なので、少し足して比べる
+  ownsHud(pid) { return !!HUDKEY[pid]; },
+  dirtyHud(pid) { if (HUDKEY[pid]) HUDKEY[pid] = "dirty"; },
+  meshCount() { return COUNT; },
+  // ほかのゲームに空けておいてもらう数（対局中は、これから増える分も含める）
+  reserve() {
+    if (!active()) return COUNT;
+    var n = 2;
+    TB.forEach((T) => { if (T.phase !== "idle") n = Math.min(n, T.lod); });
+    return Math.max(COUNT, C.reserve[n]);
+  },
+  active,
+  shrink,
+  standUp(pid, reason) { stand(pid, reason || "ほかの卓へ移動"); },
+  leave(pid) { stand(pid, "ログアウト"); LEFT = LEFT.filter((q) => q !== pid); dropUi(pid); delete HUDKEY[pid]; delete VISKEY[pid]; delete CAMAT[pid]; delete LASTHIT[pid]; },
+  protects(x, y, z) { return TB.some((T) => y >= T.oy - 2 && y <= T.oy + 3 && (onMat(T.base, x, z) || seatAt(T, x, z) >= 0)); },
+  owns(id) { return !!MESHES[id]; },
+  usesAnnex() { var d = (CFG.lifeTables || [])[0]; return !!d && !d.base; },
+  // 別館の中で、床を張らない場所（盤・左の表・席）。base は盤面基準点
+  covers(base, x, z) { return onMat(base, x, z) || seatsFor(base).some((s) => Math.floor(s[0]) === x && Math.floor(s[2]) === z); },
+  rects() { return (CFG.lifeTables || []).filter((d) => d.base).map((d) => ({x0: d.base[0] - EDGE.left, x1: d.base[0] + EDGE.w, z0: d.base[2] - 3, z1: d.base[2] + EDGE.d + 3})); },
+  cameraHeight() { return C.camera.enabled ? C.camera.height + 1 : 0; },
+  close() { for (var id in MESHES) dropMesh(id); MESHES = {}; PRIV = {}; SIGN = {}; HIT = {}; TAGKEY = {}; COUNT = 0; },
+  _test: {tables: TB, ui: UI, press, cell: CELL, ev: EV, jobs: JOBS, cfg: C, worth, yen, spin, trade, chance, next: nextCell},
+};
+})();
+
 /* ==== [11] CALLBACKS */
 function boot() { playerIds().forEach((pid) => prec(pid)); }
 
@@ -9695,7 +11116,7 @@ function sweepOldMeshes() {
   for (var q of TABLES) if (!q.ready) return;
   SWEPT = true;
   if (typeof api.getEntitiesInRect !== "function") return;
-  var h = hallBounds(), boxes = [h, BG.tableCount() ? annexLayout() : null, MONO.usesAnnex() ? monoAnnex() : null, CATAN.usesAnnex() ? catanAnnex() : null].concat(CATAN.rects()), own = MONO.boardRect();
+  var h = hallBounds(), boxes = [h, BG.tableCount() ? annexLayout() : null, MONO.usesAnnex() ? monoAnnex() : null, CATAN.usesAnnex() ? catanAnnex() : null, LIFE.usesAnnex() ? lifeAnnex() : null].concat(CATAN.rects(), LIFE.rects()), own = MONO.boardRect();
   if (own) boxes.push(own);
   var players = {}, n = 0;
   playerIds().forEach((p) => { players[p] = true; });
@@ -9703,7 +11124,7 @@ function sweepOldMeshes() {
     if (!b) return;
     var ids = api.getEntitiesInRect([b.x0, h.top - 4, b.z0], [b.x1 + 1, h.top + 12, b.z1 + 1]) || [];
     ids.forEach((id) => {
-      if (players[id] || MESH[id] || BG.owns(id) || MONO.owns(id) || CATAN.owns(id) || AIM.owns(id)) return;
+      if (players[id] || MESH[id] || BG.owns(id) || MONO.owns(id) || CATAN.owns(id) || LIFE.owns(id) || AIM.owns(id)) return;
       try { if (api.deleteMeshEntity(id)) n++; } catch (e) {} // メッシュ以外（動物など）は消えない
     });
   });
@@ -9715,6 +11136,7 @@ tick = (ms) => {
   safe("board", () => BG.tick(ms));
   safe("estate", () => MONO.tick(ms));
   safe("catan", () => CATAN.tick(ms));
+  safe("life", () => LIFE.tick(ms));
   safe("press", PRESS.tick);
   safe("aim", AIM.tick);
   safe("hall", tickHall);
@@ -9741,6 +11163,7 @@ onPlayerLeave = (pid) => {
   safe("leave", () => { leaveSeat(pid, true, false); delete PL[pid]; });
   safe("estateLeave", () => MONO.leave(pid));
   safe("catanLeave", () => CATAN.leave(pid));
+  safe("lifeLeave", () => LIFE.leave(pid));
   safe("boardLeave", () => BG.leave(pid));
 };
 
@@ -9756,6 +11179,7 @@ onPlayerAltAction = (pid, x, y, z, block, targetEId) => {
     PRESS.real(pid, "alt");
     if (MONO.isSeated(pid)) return MONO.interact(pid, x, y, z, targetEId);
     if (CATAN.isSeated(pid)) return CATAN.interact(pid, x, y, z, targetEId);
+    if (LIFE.isSeated(pid)) return LIFE.interact(pid, x, y, z, targetEId);
     if (pressBoards(pid, x, y, z, targetEId)) return;
     if (cardSeated(pid)) return clickCard(pid, x, y, z, block, targetEId);
     onAlt(pid, x, y, z, block, targetEId);
@@ -9778,16 +11202,16 @@ onPlayerAttemptAltAction = (pid, x, y, z, block, targetEId) => { safe("tryAlt", 
 
 onPlayerChat = (pid, message) => {
   if (typeof message === "string" && message.charAt(0) === "!") {
-    var handled = safe("chat", () => BG.command(pid, message) || MONO.command(pid, message) || CATAN.command(pid, message) || handleCommand(pid, message));
+    var handled = safe("chat", () => BG.command(pid, message) || MONO.command(pid, message) || CATAN.command(pid, message) || LIFE.command(pid, message) || handleCommand(pid, message));
     if (handled) return false;
   }
 };
 
-playerCommand = (pid, command) => { var handled = safe("cmd", () => BG.command(pid, command) || MONO.command(pid, command) || CATAN.command(pid, command) || handleCommand(pid, command)); if (handled) return true; };
+playerCommand = (pid, command) => { var handled = safe("cmd", () => BG.command(pid, command) || MONO.command(pid, command) || CATAN.command(pid, command) || LIFE.command(pid, command) || handleCommand(pid, command)); if (handled) return true; };
 
 onPlayerAttemptChangeBlock = (pid, x, y, z) => {
   if (safe("boardProtect", () => {
-    return AIM.seated(pid) || BG.protects(x, y, z) || MONO.protects(x, y, z) || CATAN.protects(x, y, z); // 座っている間は、クリックでブロックを壊さない
+    return AIM.seated(pid) || BG.protects(x, y, z) || MONO.protects(x, y, z) || CATAN.protects(x, y, z) || LIFE.protects(x, y, z); // 座っている間は、クリックでブロックを壊さない
   })) return "preventChange";
 };
 
@@ -9798,5 +11222,6 @@ onClose = () => {
   safe("boardClose", BG.close);
   safe("estateClose", MONO.close);
   safe("catanClose", CATAN.close);
+  safe("lifeClose", LIFE.close);
   for (var key in MESH) dropMesh(MESH[key].id);
 };

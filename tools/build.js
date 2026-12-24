@@ -5,7 +5,7 @@ const fs = require("fs"), path = require("path"), { minify } = require("terser")
 const root = path.join(__dirname, ".."), src = process.argv[2] || path.join(root, "world_code.js"), out = process.argv[3] || path.join(root, "world_code.min.js");
 const LIMIT = 512000;
 // 名前を変えない物: 設定（CFG）と、tools/sim_test.js が中をのぞくための名前
-const KEEP = ("CFG MESH TABLES PL CATAN MONO BG AIM PRESS RULE_OPTS GAME_HANDLERS sit onButton startMatch renderTable markDirty optGet omTarget hallBounds " +
+const KEEP = ("CFG MESH TABLES PL CATAN LIFE MONO BG AIM PRESS RULE_OPTS GAME_HANDLERS sit onButton startMatch renderTable markDirty optGet omTarget hallBounds " +
   "snapDir setPhase nextActive leaveSeat isJoker endMatch doAction activeCount").split(" ");
 // いちばん外側の名前は $ から始める（Bloxd や、ほかのコードの短い名前とぶつからないように）
 const AZ = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
