@@ -178,7 +178,7 @@ function lookCards(S, T, M, p) {
 }
 // オセロ・将棋: 字は暗い駒の上の明るい字。盤のマスは全部、画面の中（体力バーより上）に入る
 function lookBoard(S, T, pid) {
-  const body = {}, C = camera(S, pid), N = T.st && T.gameId === "othello" ? 8 : 9;
+  const body = {}, C = camera(S, pid), N = T.st && T.gameId !== "shogi" ? 8 : 9;
   for (const k in T.slots) T.slots[k].eids.forEach((id) => (body[id] = S.meshes.get(T.slots[k].eids[0])));
   const L = labelsOf(S, pid, 17, (id) => body[id] && body[id].o.diffuseColor);
   for (const q of [[0, 0], [N, 0], [0, N], [N, N]]) { const p = C.at([T.ox + q[0], T.oy + 1, T.oz + q[1]]); if (p.y < 5 || p.y > BAR - 100 || p.x < 0 || p.x > 1200) throw new Error("board square off screen " + JSON.stringify(p)); }
@@ -333,7 +333,7 @@ function CFGsec(S, k) { return S.ctx.CFG.timing[k]; }
 
 const games = ["daifugo", "oldmaid", "uno", "doubt"];
 const N = Number(process.argv[3] || 100);
-// ONLY=uno,om,look,click,press,brain,aim,othello,shogi,estate,draw,catan,catan_load,turns_board,turns_mono,turns_uno（ほかのカードも同じ形）のように、一部だけを動かせる（分けて同時に走らせる用）
+// ONLY=uno,om,look,click,press,brain,aim,othello,shogi,chess,estate,draw,catan,catan_load,turns_board,turns_mono,turns_uno（ほかのカードも同じ形）のように、一部だけを動かせる（分けて同時に走らせる用）
 const ONLY = (process.env.ONLY || "").split(",").filter(Boolean), want = (k) => !ONLY.length || ONLY.indexOf(k) >= 0;
 for (const g of games.filter(want)) {
   let total = 0, maxT = 0;
@@ -415,7 +415,7 @@ function runAim(verbose) {
   }
   // --- オセロ / 将棋: 開始ボタンと、将棋の自分の駒すべて（手前の駒が視線をさえぎる）
   for (const how of HOW) {
-    for (const [txt, id] of [["オセロ CPU", "othello"], ["将棋 CPU", "shogi"]]) {
+    for (const [txt, id] of [["オセロ CPU", "othello"], ["将棋 CPU", "shogi"], ["チェス CPU", "chess"]]) {
       const S = makeCtx(); S.adv(4000);
       const T = S.ctx.BG._test.TABLES[0];
       S.join("p0", "Human0", [T.ox + 4.5, T.oy + 1, T.oz - 2]); S.ctx.onPlayerChat("p0", "!bgsit 1"); S.adv(1500);
@@ -423,15 +423,16 @@ function runAim(verbose) {
       let eid = aimAt(S, "p0", [b.pos[0] + 0.3 * b.o.width, b.pos[1] + b.o.height / 2, b.pos[2] + 0.3 * b.o.depth], how); S.adv(100);
       S.ctx.onPlayerClick("p0", false, null, null, null, "", eid); S.adv(500);
       note("board start/" + how, T.phase === "play" && T.gameId === id, txt);
-      if (id !== "shogi" || T.phase !== "play") continue;
-      for (let r = 6; r < 9; r++) for (let c = 0; c < 9; c++) {
+      if (id === "othello" || T.phase !== "play") continue;
+      const Z = id === "chess" ? 8 : 9;
+      for (let r = 6; r < Z; r++) for (let c = 0; c < Z; c++) {
         if (!T.slots["p" + r + "," + c]) continue;
         T.sel = null; T.turnEnd = S.api.now ? S.api.now() + 1e6 : T.turnEnd;
-        eid = aimAt(S, "p0", [T.ox + c + 0.5, T.oy + 1, T.oz + (8 - r) + 0.5], how); S.adv(400);
-        if (S.ctx.AIM && how === "eye") note("board ring", ringOn(S, "p0", [T.ox + c + 0.5, 0, T.oz + (8 - r) + 0.5]), r + "," + c);
+        eid = aimAt(S, "p0", [T.ox + c + 0.5, T.oy + 1, T.oz + (Z - 1 - r) + 0.5], how); S.adv(400);
+        if (S.ctx.AIM && how === "eye") note("board ring", ringOn(S, "p0", [T.ox + c + 0.5, 0, T.oz + (Z - 1 - r) + 0.5]), r + "," + c);
         S.ctx.onPlayerClick("p0", false, null, null, null, "", eid);
         const sel = JSON.stringify(T.sel);
-        note("board piece/" + how, sel === JSON.stringify({ from: r * 9 + c }), r + "," + c + " -> " + sel);
+        note(id + " piece/" + how, sel === JSON.stringify({ from: r * Z + c }), r + "," + c + " -> " + sel);
       }
     }
   }
@@ -600,7 +601,7 @@ function runBoard(gameId, iter) {
   lookBoard(S, T, "p0");
   const way = iter % 3, cpuId = menuId(name + " CPU");
   if (way === 0) S.ctx.onPlayerClick("p0", false, null, null, null, "", cpuId);
-  else if (way === 1) S.ctx.onPlayerPressedButton("p0", S.opts.p0.customButtons.find((b) => b.keycode === (gameId === "othello" ? "Digit1" : "Digit2")).id);
+  else if (way === 1) S.ctx.onPlayerPressedButton("p0", S.opts.p0.customButtons.find((b) => b.keycode === ({ othello: "Digit1", shogi: "Digit3", chess: "Digit5" })[gameId]).id);
   else {
     const c = S.opts.p0.gameCamera.position, q = S.meshes.get(cpuId).pos, d = q.map((v, i) => v - c[i]), l = Math.hypot(...d);
     S.facing.p0 = { camPos: c, dir: d.map((v) => v / l) };
@@ -615,11 +616,13 @@ function runBoard(gameId, iter) {
   const N = BG._test.games[gameId].N, cell = (r, c) => [T.ox + c, T.oy, T.oz + (N - 1 - r)];
   const click = (r, c) => { const p = cell(r, c); S.ctx.onPlayerAltAction("p0", p[0], p[1], p[2], "", null); S.adv(400); };
   if (gameId === "shogi") click(6, 2); // 先手の歩（7七）
+  if (gameId === "chess") click(6, 4); // 白のポーン（e2）
   const h = Object.keys(T.hints).map(Number);
   if (!h.length) throw new Error("no hints");
   click(Math.floor(h[0] / N), h[0] % N);
   if (!T.last) throw new Error("human move not applied");
   if (gameId === "othello" && [...S.meshes.values()].filter((m) => m.type === "Box" && m.o.height === 0.16).length < 5) throw new Error("no othello disc meshes");
+  if (gameId === "chess" && [...S.meshes.values()].filter((m) => m.type === "Box" && [0.3, 0.26, 0.22, 0.16].indexOf(m.o.height) >= 0).length < 32) throw new Error("no chess piece boxes");
   if (gameId === "shogi" && ![...S.meshes.values()].some((m) => m.type === "Box" && m.o.depth > 0.8)) throw new Error("no shogi piece boxes");
   T.seats[0] = { cpu: true, name: "CPU" };
   T.cpuAt = 0;
@@ -640,7 +643,7 @@ function runBoard(gameId, iter) {
   if (S.errors.length) throw new Error("api errors: " + S.errors.slice(0, 5).join(", "));
   if (S.logs.length) throw new Error("logs: " + S.logs.slice(0, 3).join("\n"));
 }
-for (const g of ["othello", "shogi"].filter(want)) {
+for (const g of ["othello", "shogi", "chess"].filter(want)) {
   const n = Math.max(1, Math.floor(N / 5));
   for (let i = 0; i < n; i++) runBoard(g, i);
   console.log("board " + g, "OK x" + n);
@@ -658,13 +661,14 @@ function runBrain() {
       const s = G.turn(st), mv = fs[s](st);
       if (mv === null || mv === undefined) throw new Error(G.id + " cpu returned no move");
       if (G.id === "shogi" && !X.legal(st, s, mv)) throw new Error("illegal shogi move " + JSON.stringify(mv));
+      if (G.id === "chess" && !X.chess.moves(st, s).some((m) => m.from === mv.from && m.to === mv.to && m.promo === mv.promo)) throw new Error("illegal chess move " + JSON.stringify(mv));
       if (G.id === "othello" && G.apply(JSON.parse(JSON.stringify(st)), mv).err) throw new Error("illegal othello move " + mv);
       G.apply(st, mv); n++; if (each) each(st, s, n); r = G.result(st);
     }
     return { winner: r.winner, plies: n, st: st, text: r.text };
   };
-  X.cfg.think.othelloNodes = 3000; X.cfg.think.shogiNodes = 4000;
-  [["othello", 6], ["shogi", 4]].forEach(([id, games]) => {
+  X.cfg.think.othelloNodes = 3000; X.cfg.think.shogiNodes = 4000; X.cfg.think.chessNodes = 5000;
+  [["othello", 6], ["shogi", 4], ["chess", 6]].forEach(([id, games]) => {
     const G = X.games[id]; let win = 0;
     for (let g = 0; g < games; g++) { const T = {}, me = g % 2, fs = []; fs[me] = (st) => full(G, T, st); fs[1 - me] = (st) => G.cpu(st, 1 - me); if (play(G, fs).winner === me) win++; }
     if (win < games - 1) throw new Error(id + " cpu too weak: " + win + "/" + games);
@@ -689,7 +693,7 @@ function runBrain() {
   // 卓の上で: 1 tick の局面数の上限、時間の上限、途中で止められたときの立て直し
   X.cfg.think.shogiNodes = 1e7; X.cfg.think.maxMs = 2000;
   const T = X.TABLES[0]; S.join("p0", "Human0", [T.ox + 4.5, T.oy + 1, T.oz - 2.5]); S.ctx.onPlayerChat("p0", "!bgsit 1"); S.ctx.onPlayerPressedButton("p0", "bg_pick_shogi_cpu"); S.adv(500);
-  if (T.phase !== "play") { S.ctx.onPlayerPressedButton("p0", S.opts.p0.customButtons.find((b) => b.keycode === "Digit2").id); S.adv(500); }
+  if (T.phase !== "play") { S.ctx.onPlayerPressedButton("p0", S.opts.p0.customButtons.find((b) => b.keycode === "Digit3").id); S.adv(500); }
   if (T.phase !== "play") throw new Error("brain: not started");
   T.seats[0] = { cpu: true, name: "CPU" };
   const until = (n) => { const p0 = T.st.ply; let k = 0; while (T.st.ply === p0 && k++ < n) S.adv(50); if (T.st.ply === p0) throw new Error("cpu did not move in " + n + " ticks"); return k; };
@@ -998,7 +1002,7 @@ function turnsBoard(gameId, two) {
   if (T.phase !== "play") throw new Error("not started " + gameId);
   const P = (r, c) => [T.ox + c, T.oy, T.oz + (N - 1 - r)], board = () => JSON.stringify([T.st.b, T.st.hand, T.st.turn]);
   const ringIds = (pid) => [...S.meshes].filter(([id, m]) => m.o.diffuseColor + "" === "255,214,0" && S.vis.get(pid + "|" + id)).length;
-  let own = 0, off = 0, held = 0, maxBox = 0;
+  let own = 0, off = 0, held = 0, maxBox = 0, promos = 0;
   const raw = (pid, r, c) => S.ctx.onPlayerAltAction(pid, ...P(r, c), "", null);
   for (let step = 0; step < 260 && T.phase === "play"; step++) {
     const s = T.st.turn, pid = two ? "p" + s : "p0", other = two ? "p" + (1 - s) : "p0";
@@ -1019,10 +1023,10 @@ function turnsBoard(gameId, two) {
     S.adv(400);
     if (T.phase !== "play" || T.st.turn !== s) continue;
     // 自分の番: 指せる手をでたらめに選ぶ
-    if (gameId === "shogi") {
+    if (gameId !== "othello") {
       const mine = T.st.b.map((q, i) => (q && q.s === s ? i : -1)).filter((i) => i >= 0);
       let hs = [];
-      for (let k = 0; k < 60 && !hs.length; k++) { const i = pick(mine); raw(pid, Math.floor(i / 9), i % 9); S.adv(300); hs = Object.keys(T.hints).map(Number); }
+      for (let k = 0; k < 60 && !hs.length; k++) { const i = pick(mine); raw(pid, Math.floor(i / N), i % N); S.adv(300); hs = Object.keys(T.hints).map(Number); }
       if (!hs.length) { S.adv(50000); continue; }
       if (hs.some((i) => T.st.b[i] && T.st.b[i].k === "K")) throw new Error("king can be taken");
     }
@@ -1035,18 +1039,26 @@ function turnsBoard(gameId, two) {
     // 押しっぱなし: 100 ms ごとに 1.2 秒続けて届く
     let turns = 0, last = T.st.turn;
     for (let k = 0; k < 12; k++) { raw(pid, Math.floor(t / N), t % N); if (T.pending) { S.ctx.onUiRequestResponded(pid, T.pending.req, true); } if (T.st && T.st.turn !== last) { turns++; last = T.st.turn; } S.adv(100); }
+    // ポーンが奥に着いた: 盤の横に並んだ駒から選ぶ（関係ない所を押しても決まらない）
+    if (T.pending && T.pending.pick) {
+      S.adv(300); raw(pid, 4, 4); if (!T.pending) throw new Error("promotion chosen by a wrong click");
+      const side = s, i = pick([0, 1, 2, 3]), hp = side === 0 ? [T.ox + 10, T.oz + i] : [T.ox - 2, T.oz + 8 - i], want_ = "QRBN"[i];
+      S.adv(300); S.ctx.onPlayerAltAction(pid, hp[0], T.oy, hp[1], "", null); S.adv(300);
+      if (T.pending || (T.st && T.phase === "play" && T.st.b[t] && T.st.b[t].s === side && T.st.b[t].k !== want_)) throw new Error("promotion not applied " + want_);
+      if (T.phase === "play") { turns++; last = T.st.turn; } promos++;
+    }
     if (T.phase === "play" && turns !== 1 && !(gameId === "othello" && turns === 0)) throw new Error("held click made " + turns + " moves");
     if (T.sel) throw new Error("held click selected something");
     if (JSON.stringify(before) === JSON.stringify(T.st.b)) throw new Error("move ignored");
     own++; held++;
     maxBox = Math.max(maxBox, [...S.meshes].filter(([id, m]) => m.type === "Box" && !S.ctx.MESH[id] && seen(S, pid, id)).length);
-    if (gameId === "shogi" && T.phase === "play") {
-      // 漢字: 座っている人のカメラから見て、駒の真ん中に重なる
+    if (gameId !== "othello" && T.phase === "play") {
+      // 駒の字: 座っている人のカメラから見て、駒の真ん中に重なる
       for (const q of two ? ["p0", "p1"] : ["p0"]) {
-        const cam = S.opts[q].gameCamera.position, i = pick(T.st.b.map((x, k) => (x ? k : -1)).filter((k) => k >= 0)), r = Math.floor(i / 9), c = i % 9;
+        const cam = S.opts[q].gameCamera.position, i = pick(T.st.b.map((x, k) => (x ? k : -1)).filter((k) => k >= 0)), r = Math.floor(i / N), c = i % N;
         const lb = T.slots["p" + r + "," + c].eids.filter((id) => (S.meshes.get(id).set || {}).nameTagInfo && seen(S, q, id));
         if (lb.length !== 1) throw new Error("labels seen: " + lb.length);
-        const m = S.meshes.get(lb[0]).pos, a = [m[0], m[1] + 0.82, m[2] + 0.086 * Math.sign(T.center[2] - cam[2])], k = (cam[1] - (T.oy + 1.24)) / (cam[1] - a[1]);
+        const m = S.meshes.get(lb[0]).pos, a = [m[0], m[1] + 0.82, m[2] + 0.086 * Math.sign(T.center[2] - cam[2])], k = (cam[1] - (T.oy + 1.24)) / (cam[1] - a[1]); // 1.24 = 駒の上の面
         const hit = [cam[0] + (a[0] - cam[0]) * k, cam[2] + (a[2] - cam[2]) * k], w = P(r, c);
         if (Math.hypot(hit[0] - w[0] - 0.5, hit[1] - w[2] - 0.5) > 0.03) throw new Error("label off centre " + hit + " vs " + w);
       }
@@ -1065,7 +1077,7 @@ function turnsBoard(gameId, two) {
     }
   }
   clean(S, gameId);
-  return own + "/" + off;
+  return own + "/" + off + (promos ? " (" + promos + " promotions)" : "");
 }
 // 将棋の反則: 王手放置・打ち歩詰め・詰みの判定・千日手
 function shogiRules() {
@@ -1091,6 +1103,44 @@ function shogiRules() {
   let end = null; for (let k = 0; k < 4; k++) { end = G.result(st); if (k < 3 && end) throw new Error("early draw"); }
   if (!end || end.winner !== -1) throw new Error("no repetition draw");
   if (T.phase !== "idle") throw new Error("table touched");
+}
+// チェスのルール: 手の数（既知の局面数と比べる）・キャスリング・アンパッサン・成り・終わり方。思考部品の手の作り方も同じか
+function chessRules() {
+  const S = makeCtx(); S.adv(4000);
+  const X = S.ctx.BG._test, C = X.chess, G = X.games.chess, e = C.engine();
+  const fen = (f) => {
+    const [b, t, ca, ep] = f.split(" "), o = [];
+    for (const ch of b.replace(/\//g, "")) if (/\d/.test(ch)) for (let i = 0; i < +ch; i++) o.push(null); else o.push({ s: ch === ch.toUpperCase() ? 0 : 1, k: ch.toUpperCase() });
+    return { b: o, turn: t === "w" ? 0 : 1, castle: [[ca.includes("K"), ca.includes("Q")], [ca.includes("k"), ca.includes("q")]], ep: ep === "-" ? -1 : (8 - +ep[1]) * 8 + "abcdefgh".indexOf(ep[0]), half: 0, ply: 0, cap: [{}, {}], log: "fen" };
+  };
+  const copy = (st) => ({ ...st, b: st.b.slice(), castle: st.castle.map((x) => x.slice()), cap: [{}, {}], rep: {} });
+  const P = (st, d) => { if (!d) return 1; let n = 0; for (const m of C.moves(st, st.turn)) { const q = copy(st); G.apply(q, m); n += P(q, d - 1); } return n; };
+  const Q = (d) => { let n = 0; for (const m of e.legal()) { if (d === 1) { n++; continue; } e.make(m); n += Q(d - 1); e.unmake(m); } return n; };
+  for (const [f, w] of [["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -", [20, 400, 8902]], ["r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq -", [48, 2039, 97862]], ["8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - -", [14, 191, 2812, 43238]], ["r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq -", [6, 264, 9467]], ["rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ -", [44, 1486, 62379]]]) {
+    const st = fen(f); e.load(st); const h = e.hash();
+    w.forEach((n, i) => { if (n < 3000 && P(st, i + 1) !== n) throw new Error("chess rules: " + f + " depth " + (i + 1) + " = " + P(st, i + 1)); if (Q(i + 1) !== n) throw new Error("chess engine: " + f + " depth " + (i + 1)); });
+    if (e.hash() !== h) throw new Error("chess engine did not restore the board");
+  }
+  const end = (f) => { const r = G.result(fen(f)); return r ? r.winner + r.text.slice(0, 3) : ""; };
+  if (end("R5k1/5ppp/8/8/8/8/8/4K3 b - -") !== "0チェッ") throw new Error("no checkmate");
+  if (end("k7/2Q5/8/8/8/8/8/4K3 b - -") !== "-1ステイ") throw new Error("no stalemate");
+  if (end("k7/8/8/8/8/8/8/4KB2 b - -") !== "-1どちら" || end("k7/8/8/8/8/8/8/3QK3 b - -") !== "") throw new Error("dead position");
+  const st = fen("k7/8/8/8/8/8/8/4K2R w - -"); st.half = 100; if (G.result(st).winner !== -1) throw new Error("no 50 move draw");
+  const s3 = G.init(), go = (t) => G.apply(s3, { from: (8 - +t[1]) * 8 + "abcdefgh".indexOf(t[0]), to: (8 - +t[3]) * 8 + "abcdefgh".indexOf(t[2]) }); let r3 = G.result(s3), n3 = 0;
+  while (!r3 && n3 < 20) { go(["g1f3", "g8f6", "f3g1", "f6g8"][n3++ % 4]); r3 = G.result(s3); } if (n3 !== 8 || r3.winner !== -1) throw new Error("repetition after " + n3);
+  for (const [name, l] of C.book) { const q = G.init(); for (const t of l.split(" ")) { const m = C.moves(q, q.turn).find((x) => x.from === (8 - +t[1]) * 8 + "abcdefgh".indexOf(t[0]) && x.to === (8 - +t[3]) * 8 + "abcdefgh".indexOf(t[2])); if (!m) throw new Error("bad book line " + name + " " + t); G.apply(q, m); } }
+  // 詰みの手を見つける・ただの駒を取る
+  const full = (f) => { const q = fen(f), b = G.think({}, q, q.turn); while (!b.done()) b.run(() => false, 0); const m = b.move(); return "abcdefgh"[m.from % 8] + (8 - (m.from >> 3)) + "abcdefgh"[m.to % 8] + (8 - (m.to >> 3)); };
+  for (const [f, w] of [["r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq -", "h5f7"], ["7k/p7/1R5K/6r1/6p1/6P1/8/8 w - -", "b6b7"], ["r1bq2rk/pp3pbp/2p1p1pQ/7P/3P4/2PB1N2/PP3PPR/2KR4 w - -", "h6h7"], ["rnbqkb1r/pppp1ppp/8/4P3/6n1/7P/PPPNPPP1/R1BQKBNR b KQkq -", "g4e3"]]) if (full(f) !== w) throw new Error("chess cpu missed " + w + " in " + f + ": " + full(f));
+  // 卓の上で成る: 時間切れならクイーン。駒台と盤の字も読める
+  const T = X.TABLES[0]; S.join("p0", "Human0", [T.ox + 4.5, T.oy + 1, T.oz - 2.5]); S.ctx.onPlayerChat("p0", "!bgsit 1"); S.adv(1000); S.ctx.onPlayerPressedButton("p0", "bg_chess_cpu"); S.adv(500);
+  T.seats[1] = { pid: "zz", name: "Ghost" }; T.st = fen("2r4k/1P6/8/8/8/8/8/4K3 w - -"); T.st.cap = [{ Q: 1, R: 1, N: 2, P: 6 }, { Q: 1, B: 2, P: 5 }]; T.sel = null; T.hints = {}; S.adv(400);
+  const cl = (r, c) => { S.ctx.onPlayerAltAction("p0", T.ox + c, T.oy, T.oz + 7 - r, "", null); S.adv(400); };
+  cl(1, 1); if (Object.keys(T.hints).sort().join() !== "1,2") throw new Error("pawn targets " + Object.keys(T.hints)); cl(0, 2); if (!T.pending || !T.pending.pick) throw new Error("no promotion choice"); lookBoard(S, T, "p0");
+  if (["Q", "R", "B", "N"].some((k, i) => !T.slots["h0," + i])) throw new Error("promotion pieces not shown");
+  S.adv(X.cfg.promoteAskMs + 500); if (!T.st.b[2] || T.st.b[2].k !== "Q") throw new Error("no auto queen");
+  T.seats[1] = null; S.errors.length = 0;
+  if (S.logs.length) throw new Error("chess logs " + S.logs[0]);
 }
 function turnsCards(key, iter) {
   const S = makeCtx(); S.adv(3500);
@@ -1181,8 +1231,8 @@ function monoHost() {
   clean(S, "estate host");
 }
 if (want("turns_board")) {
-  shogiRules();
-  const o = []; for (const g of ["othello", "shogi"]) for (const two of [false, true]) o.push(g + (two ? " 2p " : " cpu ") + turnsBoard(g, two));
+  shogiRules(); chessRules();
+  const o = []; for (const g of ["othello", "shogi", "chess"]) for (const two of [false, true]) o.push(g + (two ? " 2p " : " cpu ") + turnsBoard(g, two));
   console.log("turns board OK (moves/off-turn clicks)", o.join(", "));
 }
 if (games.some((g) => want("turns_" + g))) {
@@ -2264,7 +2314,7 @@ function runSight(all) {
   const CT = X.CATAN, MO = X.MONO, BG = X.BG, T = CT._test.tables[0], M = MO._test(), LF = X.LIFE, L = LF._test.tables[0], on = { c0: () => X.PL.c0.t === 0, c1: () => X.PL.c1.t === 1, b0: () => BG.isSeated("b0"), m0: () => MO.isSeated("m0"), k0: () => CT.isSeated("k0"), l0: () => LF.isSeated("l0") };
   const own = { c0: "card0", c1: "card1", b0: "bg", m0: "mono", k0: "catan", l0: "life" }, kind = (id) => (X.MESH[id] ? "card" + X.MESH[id].t : CT.owns(id) ? "catan" : LF.owns(id) ? "life" : MO.owns(id) ? "mono" : BG.owns(id) ? "bg" : "ring");
   const text = (id) => (((S.meshes.get(id).set || {}).nameTagInfo || {}).content || []).map((c) => c.str).join("");
-  const SIGNS = /^[1-6] |番席|オセロ \/ 将棋|ここに座って遊ぶ|クリックして座る|クリックか Z キー|クリックで参加|クリックして参加|カタン卓|人生ゲーム卓|満席です|モノポリー|もうすぐ|満席/;
+  const SIGNS = /^[1-6] |番席|オセロ \/ 将棋 \/ チェス|ここに座って遊ぶ|クリックして座る|クリックか Z キー|クリックで参加|クリックして参加|カタン卓|人生ゲーム卓|満席です|モノポリー|もうすぐ|満席/;
   const pos = { c0: [0.5, 5, 4], c1: [0.5, 5, 4], b0: [42, 5, 14], m0: [M.ox + 6, M.oy + 1, M.oz - 3], k0: [T.cx, T.oy + 1, T.cz - 8], l0: [L.cx, L.oy + 1, L.cz - 15], s0: [0.5, 5, 0], s1: [M.ox + 6, M.oy + 1, M.oz - 3] };
   for (const p in pos) S.join(p, "N" + p, pos[p]);
   let n = 0;
