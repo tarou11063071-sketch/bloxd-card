@@ -107,7 +107,7 @@ function makeCtx() {
   if (EN) {
     const f = ctx.tr, g = ctx.foldEn; let real = false;
     const cut = {}, h = ctx.tidyInfo; ctx.tidyInfo = (a) => { const o = h(a); if (EN === "log") o.forEach((q) => (cut[q.str] = 1)); return o; }; // 行に分けたあとの切れはしは数えない
-    ctx.tr = (s) => { const t = f(s); if (typeof s === "string" && JA.test(s) && !cut[s]) TRS[s] = t; return real ? t : s; };
+    ctx.tr = (s) => { const t = f(s); if (/NaN|undefined|\bnull\b/.test(t) && t !== s) errors.push("broken translation: " + s + " => " + t); if (typeof s === "string" && JA.test(s) && !cut[s]) TRS[s] = t; return real ? t : s; };
     ctx.foldEn = (s, w) => { real = true; try { return g(s, w); } finally { real = false; } };
     if (EN === "1") { const ta = ctx.trAll; ctx.trFor = (pid, x) => x; ctx.trAll = (x) => { const o = real; real = true; try { return ta(x); } finally { real = o; } }; } // 名札を作る所が使う trAll は本当に訳す
     // 名札だけは英語の形も作る。EN=1 のときは、大きさと重なりを英語の名札で調べる（中身を読むテストには日本語のほうを見せる）
@@ -182,7 +182,7 @@ function lookCards(S, T, M, p) {
   const faces = Object.entries(v.faces).filter(([id, g]) => g.body && !g.anim && up.indexOf(id) < 0 && PLsel(S, p.pid).indexOf(id) < 0).map(([, g]) => g), hand = faces.map((g) => boxOnScreen(S, C, g.body));
   // UNO: 暗くしたカードでも、字（白か黒のブロック）と地の色の差が残っている
   faces.forEach((g) => { if (!g.uno || !g.parts.some((q) => !q.box)) return; const m = S.meshes.get(g.parts.filter((q) => q.box).pop().id), a = lum(m.o.diffuseColor), t = g.uno === 2 ? 0.01 : 0.9, k = (Math.max(a, t) + 0.05) / (Math.min(a, t) + 0.05); if (k < 2.9) throw new Error("UNO digit hard to read " + m.o.diffuseColor + " " + k.toFixed(2)); });
-  const own = {}; faces.forEach((g) => g.parts.forEach((q) => (own[q.id] = 1)));
+  const own = {}; Object.values(v.faces).forEach((g) => { if (g.parts && (g.anim || faces.indexOf(g) >= 0)) g.parts.forEach((q) => (own[q.id] = 1)); }); // 自分の手札と、山札から飛んでくる途中のカード
   hand.forEach((h) => { if (h.y1 > BAR || h.x0 < 0 || h.x1 > 1600) throw new Error("hand under the bar: " + JSON.stringify(h)); if (faces.length <= 20 && h.x1 - h.x0 < 60) throw new Error("hand cards too small"); });
   const c = Object.keys(T.view.centers).map((k) => T.view.centers[k]).filter((q) => Object.keys(q.names).some((k) => q.names[k].id && seen(S, p.pid, q.names[k].id)))[0];
   if (!c) throw new Error("no names for " + p.pid);

@@ -588,7 +588,7 @@ var EN_WORDS = {
   "医療費": "Doctor's fee", "株を売って $50 を受け取る": "You sell stock: collect $50", "誕生日: 全員から $10 ずつもらう": "It is your birthday: collect $10 from everyone", "税金の還付 $20 を受け取る": "Tax refund: collect $20",
   "保険の満期 $100 を受け取る": "Insurance matures: collect $100", "入院費 $100 を払う": "Hospital fee: pay $100", "入院費": "Hospital fee", "学費 $50 を払う": "School fee: pay $50", "学費": "Tuition",
   "道路の修理: 家 1 軒 $40 / ホテル 1 軒 $115": "Street repairs: $40 per house / $115 per hotel", "遺産 $100 を相続する": "You inherit $100", "選ぶ": "Select", "サイコロ": "Dice", "チャンスの山札": "Chance pile",
-  "町内会の山札": "Chest pile", "チャ": "Cha", "抵当中": "Mortg'd", "（抵当中）": " (mortgaged)", "0人": "0", "1人": "1", "2人": "2", "3人": "3", "ホテル": "Hotel", "家": "House", "休み": "Rest", "ンス": "nce", " の番  ": "'s turn  ", "残り ": "Left ", "目標 ": "Goal ",
+  "町内会の山札": "Chest pile", "チャ": "Chance", "抵当中": "Mortg'd", "（抵当中）": " (mortgaged)", "0人": "0", "1人": "1", "2人": "2", "3人": "3", "ホテル": "Hotel", "家": "House", "休み": "Rest", "ンス": "?", " の番  ": "'s turn  ", "残り ": "Left ", "目標 ": "Goal ",
   "青い札をクリックでルール変更": "Click a blue tag to change a rule", "  ゲーム終了": "  Game over", "  盤をクリックか Z キーで参加": "  Click the board or press Z to join", "盤をクリックか Z キーで参加": "Click the board or press Z to join",
   "（1 人でも Bot と遊べる）": " (you can play alone with Bots)", " の返事を待っています": " is thinking about the offer", "家を建てる土地をクリック": "Click a lot to build a house on",
   "建物を売る土地をクリック": "Click a lot to sell a building", "抵当にする / 戻す土地をクリック": "Click a lot to mortgage or to pay back", "渡す土地・もらう土地をクリック": "Click the lots to give and to get",
@@ -615,7 +615,7 @@ var EN_WORDS = {
   "条件を変えましょう": "Let us change the terms", "気まぐれ": "Whimsical", "ターンごとに考えが変わる": "Changes its mind every turn", "なんとなく、どう": "Just because. What do you say?", "気分がいいので": "I am in a good mood",
   "今日は気が乗らない": "Not in the mood today", "やっぱりこうしよう": "Actually, let us do this", " の提案": "'s offer", " から交渉の提案": " offers you a trade", "（相場に合わないため）": " (far from the usual price)",
   "（得が少ないため）": " (too little gain)", " が返事をしなかったので交渉は取り消されました": " did not answer, so the trade was cancelled", " は時間切れが続いたので Bot に交代します": " ran out of time too often and is replaced by a Bot",
-  " の勝ち": " wins", "勝者なし": "No winner", "順位: ": "Ranking: ", " 分": " min", "承諾する": "Accept", "断る": "Refuse", "提案を送る": "Send offer", "渡す物かもらう物を選んでください": "Choose something to give or to get",
+  " の勝ち": " wins", "勝者なし": "No winner", "順位": "Ranking", "順位: ": "Ranking: ", " 分": " min", "承諾する": "Accept", "断る": "Refuse", "提案を送る": "Send offer", "渡す物かもらう物を選んでください": "Choose something to give or to get",
   "選び直す": "Choose again", "もらう": "Get", "現金は入っていません": "No cash is in the offer", "0 に戻す": "Back to 0", "本当に破産する": "Yes, go bankrupt", "もう一度振る": "Roll again", "保釈金を払う\n": "Pay bail\n", "買う\n": "Buy\n",
   "見送る": "Pass", "カードを引く": "Draw a card", "読んだ": "OK, read it", "ターン終了": "End turn", "支払う\n": "Pay\n", "自動で売って払う": "Sell things to pay", "破産する": "Go bankrupt", "家を建てる": "Build house",
   "建てられる土地がありません（同じ色を全部そろえると建てられます）": "No lot to build on (own every lot of a color to build)", "建物を売る": "Sell building", "売れる建物がありません": "You have no buildings to sell", "抵当": "Mortgage",
@@ -933,9 +933,9 @@ var EN_FORMS = [
   ["{} が大学に入りました（奨学金の借金 1,000万円・学力 {}）", "{0} entered college (¥10M student loan, Brains {1})"], ["かなえると、精算で +{}", "Reach it for +{} at the end"], ["{} が人生の目標を決めました", "{} chose a life goal"],
   ["給料 {}  成功率 {}", "Pay {}  Success {}"], ["{}になった", "New job: {}"], ["{}として働きはじめた", "New job: {}"], ["給料 {}", "Pay {}"], ["{} Lv{} になる", "Become {} Lv{}"], ["{}を手に入れた", "You got: {}"],
   ["成功率 {}  +3,500万円 / -1,000万円", "Success {}  +¥35M / -¥10M"], ["成功率 {}  成功で社長 / 失敗 -500万円", "Success {}  win: owner / lose: -¥5M"],
-  ["{} が借金を利息つきで返しました（{}）", "{} paid back the debt with interest ({})"], ["{} 番目にゴールした", "{0} reached the goal {#1}"], ["  借金の返済 -{}", "  Debt paid -{}"],
+  ["{} が借金を利息つきで返しました（{}）", "{} paid back the debt with interest ({})"], ["{} 番目にゴールした", "Reached the goal {#}"], ["  借金の返済 -{}", "  Debt paid -{}"],
   ["子ども {} 人  ゴールで +{}", "Children {}  +{} at the goal"], ["優勝: {}  総資産 {}", "Winner: {}  Total assets {}"], ["{}位 {}  {}", "{#} {}  {}"], ["{}位 ", "{#} "], ["  総資産 {}", "  Total {}"],
-  ["{} マス進む", "Move {}"], ["  子ども {}  お宝 {}", "  Children {}  Treasure {}"], ["  借金 {}", "  Debt {}"], ["{} 番目にゴールしました", "{} reached the goal {#}"], ["{}口 = {}", "{} units = {}"],
+  ["{} マス進む", "Move {}"], ["  子ども {}  お宝 {}", "  Children {}  Treasure {}"], ["  借金 {}", "  Debt {}"], ["{} 番目にゴールしました", "Reached the goal {#}"], ["{}口 = {}", "{} units = {}"],
   ["最大{}口", "Max {}"], ["{}口 買う", "Buy {}"], ["{}口 売る", "Sell {}"], ["家賃 +{}万円  ", "Rent +{$}  "], ["{} 軒", "You own {}"], ["{} 返す", "Pay back {}"],
   ["昇進試験を受ける（{}）", "Take the promotion exam ({})"], ["応募する（成功率 {}）", "Apply (success {})"], ["{} +{}万円", "{} +{$}"], ["費用 {}  成功率 {}", "Cost {}  Success {}"], ["毎ターン {}〜{}万円", "{$}-{$} every turn"],
   ["{}で Lv{}", "{}: Lv{}"], ["{}になる", "You get {}"], [" {}万", "  {$}"], ["達成していると、精算で +{}", "If done, +{} at the end"], ["{}（{}）{}", "{} ({}){}"], ["{}万円", "{$}"], ["1 ターン {} 秒", "{} s per turn"],
@@ -982,7 +982,7 @@ function trReady(n) {
   if (J.step < 4) return;
   TR_FORMS = J.forms.map((f) => {
     var p = f[0].split("{}");
-    return {p, e: f[1], w: p.join("").replace(/[\x00-\x7f]/g, "").length};
+    return {p, e: f[1], n: (f[1].match(/\{[$#]\d/g) || []).map((x) => Number(x[2])), w: p.join("").replace(/[\x00-\x7f]/g, "").length};
   }).sort((a, b) => b.w - a.w);
   TR_IDX = J.idx; TR_JOB = null;
 }
@@ -992,7 +992,7 @@ function trMatch(f, s) {
   if (at > end || s.slice(0, at) !== p[0] || s.slice(end) !== p[n]) return null;
   for (var i = 1; i < n; i++) { var j = p[i] ? s.indexOf(p[i], at) : at; if (j < 0 || j + p[i].length > end) return null; out.push(s.slice(at, j)); at = j + p[i].length; }
   out.push(s.slice(at, end));
-  return out;
+  return f.n.some((k) => !/^[\d,]+$/.test(out[k])) ? null : out; // お金と順位の所に文が入る形は、別の文
 }
 function trFill(f, args, raw) {
   return f.e.replace(/\{([$#]?)(\d)\}/g, (_, m, i) => m === "$" ? enYen(enNum(raw[i])) : m === "#" ? enNth(enNum(raw[i])) : args[i]);
