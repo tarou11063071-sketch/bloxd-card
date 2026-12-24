@@ -69,6 +69,7 @@ function makeCtx() {
     getBlockSolidity(x, y, z) { return api.getBlock(x, y, z) !== "Air"; },
     setBlock(x, y, z, n) { if (badBlock(n)) errors.push("no such block " + n); blocks.set(x + "," + y + "," + z, n); },
     // 「Oak Planks」のような Bloxd に無い名前は null（本物は「Maple Wood Planks」の形）
+    getPlayerGamemode(pid) { return modes[pid] || "creative"; },
     blockNameToBlockId(n) { return badBlock(n) ? null : 1; },
     isBlockInLoadedChunk() { return true; },
     setPlayerDbValue(pid, k, v) { pdb[pid + "|" + k] = v; },
@@ -83,13 +84,14 @@ function makeCtx() {
   };
   const shop = { open: null, items: {} };
   const vis = new Map(), inter = new Map();
+  const modes = {}; // pid -> 世界の種類
   const facing = {}; // pid -> { camPos, dir }
   const pdb = {}, ldb = {};
   const ctx = { api, console: { log: (m) => logs.push(String(m)) }, Date: { now: () => T } };
   vm.createContext(ctx);
   vm.runInContext(code, ctx);
   return {
-    sounds, fx, facing, vis, inter, blocks, shop, pdb, ldb, ctx, api, meshes, opts, logs, msgs, players, errors,
+    sounds, fx, facing, modes, vis, inter, blocks, shop, pdb, ldb, ctx, api, meshes, opts, logs, msgs, players, errors,
     adv(ms) { const steps = Math.round(ms / 50); for (let i = 0; i < steps; i++) { T += 50; ctx.tick(50); } },
     join(pid, name, pos) { players.set(pid, { name, pos }); ctx.onPlayerJoin(pid); },
     leave(pid) { ctx.onPlayerLeave(pid); players.delete(pid); },
@@ -331,7 +333,7 @@ function CFGsec(S, k) { return S.ctx.CFG.timing[k]; }
 
 const games = ["daifugo", "oldmaid", "uno", "doubt"];
 const N = Number(process.argv[3] || 100);
-// ONLY=uno,om,look,click,brain,aim,othello,shogi,estate,draw,catan,catan_load,turns_board,turns_mono,turns_uno（ほかのカードも同じ形）のように、一部だけを動かせる（分けて同時に走らせる用）
+// ONLY=uno,om,look,click,press,brain,aim,othello,shogi,estate,draw,catan,catan_load,turns_board,turns_mono,turns_uno（ほかのカードも同じ形）のように、一部だけを動かせる（分けて同時に走らせる用）
 const ONLY = (process.env.ONLY || "").split(",").filter(Boolean), want = (k) => !ONLY.length || ONLY.indexOf(k) >= 0;
 for (const g of games.filter(want)) {
   let total = 0, maxT = 0;
@@ -1311,18 +1313,54 @@ function runClick() {
   console.log("click OK (" + n + " clicks)");
 }
 if (want("click")) runClick();
+// ふつうのクリックが届かない世界（ピースフルなど）: 「離した」「右クリックしようとした」の知らせやキーだけでも選べる。ふつうのクリックと一緒に届いても、2 回押したことにはならない
+function runPress() {
+  let n = 0;
+  for (const how of ["up", "try", "key", "both", "hold"]) {
+    const S = makeCtx(); S.adv(4000);
+    const X = S.ctx, T = X.TABLES[0], fail = (m) => { throw new Error("press/" + how + ": " + m); }, ids = () => (S.opts.p0.customButtons || []).map((b) => b.id).join();
+    if (how !== "both") S.modes.p0 = "peaceful";
+    S.join("p0", "Human0", [0.5, 5, 4]); X.onPlayerChat("p0", "!sit 1"); S.adv(1500);
+    if (ids() !== (how === "both" ? "" : "press,keys")) fail("side buttons " + ids());
+    const press = (P) => {
+      aimAt(S, "p0", P, "eye"); S.adv(200);
+      const a = [null, null, null, "", null];
+      if (how === "up") X.onPlayerClickUp("p0", false, ...a);
+      else if (how === "try") X.onPlayerAttemptAltAction("p0", ...a);
+      else if (how === "key") X.onPlayerPressedButton("p0", "press");
+      else { X.onPlayerAttemptAltAction("p0", ...a); X.onPlayerClick("p0", false, ...a); if (how === "hold") for (let i = 0; i < 20; i++) { S.adv(50); X.onPlayerAttemptAltAction("p0", ...a); X.onPlayerAltAction("p0", ...a); } X.onPlayerClickUp("p0", false, ...a); }
+      S.adv(600); delete S.facing.p0; S.adv(300); n++;
+    };
+    const at = (id) => { const m = X.MESH[id], q = m.rect; return [(q[0] + q[1]) / 2, m.y, (q[2] + q[3]) / 2]; };
+    const btnOf = (act) => T.view.lobby[X.PL.p0.s].btns.find((q) => (X.MESH[q.id || q.tag] || {}).act === act);
+    for (const g of ["uno", "daifugo"]) { const b = btnOf("v_" + g); press(at(b.id || b.tag)); if (T.votes.p0 !== g) fail("vote " + g); }
+    { const b = btnOf("start"); press(at(b.id || b.tag)); }
+    let g = 0; while (!(T.match && T.state === "play") && g++ < 400) S.adv(100);
+    if (!T.match || T.match.key !== "daifugo") fail("not started");
+    S.adv(2500);
+    // 手札を 1 枚えらぶ（もう一度押すと戻る）。2 回分になっていたら、選ばれていないことになる
+    const p = X.PL.p0, me = T.match.players.find((q) => q.pid === "p0"), v = T.view.seatv[p.s];
+    for (const c of [me.hand[2], me.hand[5]]) { const q = S.meshes.get(v.faces[c.id].body).pos; T.match.deadline = X.Date.now() + 60000; press([q[0], q[1], q[2]]); if (p.sel.indexOf(c.id) < 0) fail("card not selected"); }
+    if (p.sel.length !== 2) fail("selected " + p.sel.length);
+    if (how === "key") { X.onPlayerPressedButton("p0", "keys"); S.adv(600); if (ids().indexOf("play") < 0 && ids().indexOf("sel") < 0 && ids().indexOf("left") < 0) fail("no key buttons " + ids()); X.onPlayerPressedButton("p0", "keys"); S.adv(600); if (ids() !== "press,keys") fail("key buttons left " + ids()); }
+    S.msgs.length = 0; X.onPlayerChat("p0", "!aim"); if (!S.msgs.some((m) => /届いたクリック: ./.test(m[1]))) fail("no report");
+    clean(S, "press " + how);
+  }
+  console.log("press OK (" + n + " clicks)");
+}
+if (want("press")) runPress();
 /* ---- カタン ----
  *   人は画面のボタン（視線のクリック）だけで操作する。1 手ごとに、資源の枚数・置ける場所・点数・メッシュの数を調べる */
 function catanTools(S, T, pid) {
   const X = S.ctx.CATAN._test, zones = () => (X.ui[pid] ? X.ui[pid].zones : []), zone = (id) => zones().find((z) => z.hit === id);
-  // ボタンの場所を見てクリックする。label: 左の表ではなく、盤の上の番号を押す
+  // ボタンの場所を見てクリックする。off: 真ん中からずらす量 [右, 手前]
   let last = -1e9;
-  const click = (id, label) => {
+  const click = (id, off) => {
     const t = S.ctx.Date.now(); if (t - last < 250) S.adv(250);
     last = S.ctx.Date.now();
-    const z = label ? zones().filter((q) => q.hit === id).pop() : zone(id);
+    const z = zone(id), [du, dv] = off || [0, 0];
     if (!z) throw new Error("no catan button " + id + " / " + zones().map((q) => q.hit).join(" "));
-    const c = S.opts[pid].gameCamera.position, p = [T.cx + z.u, T.oy + 1.1, T.cz - z.v], d = p.map((v, i) => v - c[i]), l = Math.hypot(...d);
+    const c = S.opts[pid].gameCamera.position, p = [T.cx + z.u + du, T.oy + 1.1, T.cz - z.v - dv], d = p.map((v, i) => v - c[i]), l = Math.hypot(...d);
     S.facing[pid] = { camPos: c, dir: d.map((v) => v / l) };
     if (Math.random() < 0.5) S.ctx.onPlayerClick(pid, false, null, null, null, "", null); else S.ctx.onPlayerAltAction(pid, null, null, null, "", null);
     delete S.facing[pid];
@@ -1369,7 +1407,6 @@ const EMOJI = /(?![\d#*©®])\p{Extended_Pictographic}|\ufe0f/u;
 // 文字: 画面の中にあり、小さすぎず、重ならない。手札・ボタンは体力バーより上
 function lookCatan(S, T, pid) {
   const L = labelsOf(S, pid, 12), C = camera(S, pid), X = S.ctx.CATAN._test, it = X.ui[pid].items, onBoard = {};
-  for (const k in it) if (k[0] === "m") it[k].txt.forEach((id) => (onBoard[id] = 1));
   T.land.concat(T.num, T.names).forEach((id) => (onBoard[id] = 1));
   for (const l of L) {
     if (EMOJI.test(l.txt)) throw new Error("emoji on the catan board: " + l.txt);
@@ -1388,7 +1425,25 @@ function lookCatan(S, T, pid) {
   if (T.phase === "play" && !T.players.every((p) => hud.indexOf(p.name) >= 0)) throw new Error("catan hud without players");
   return L.length;
 }
-// 人の 1 手（ボタンだけで進める）。何をしたかを返す
+// 置ける場所の光: 全部に出ていて、本人にだけ見え、場所の真上にあり、点滅する。となりの光や手札と重ならない
+function lookSpots(S, T, pid, L) {
+  const X = S.ctx.CATAN._test, it = X.ui[pid].items, G = X.geo, C = camera(S, pid), look = (m) => m.o.blockName || m.o.diffuseColor.join(), all = [];
+  const ids = L.map((z) => { const q = it[z.k]; if (!q || !q.glow || q.glow.some((g) => g.id === null)) throw new Error("place without a light: " + z.name); return q.glow.map((g) => g.id); });
+  L.forEach((z, i) => {
+    const id = Number(z.hit.slice(3)), g = (z.name.endsWith("ふち") ? G.edges : z.name.endsWith("角") ? G.verts : G.tiles)[id];
+    const c = ids[i].reduce((a, k) => { const p = S.meshes.get(k).pos; return [a[0] + p[0] / ids[i].length, a[1] + p[2] / ids[i].length]; }, [0, 0]);
+    if (Math.hypot(c[0] - T.cx - g.u, T.cz - c[1] - g.v) > 0.01) throw new Error("light beside its place: " + z.name);
+    for (const k of ids[i]) for (const q of S.players.keys()) if (seen(S, q, k) !== (q === pid)) throw new Error("light seen by " + q);
+    all.push(ids[i].map((k) => boxOnScreen(S, C, k)));
+  });
+  all.forEach((a, i) => all.forEach((b, j) => { if (j > i && a.some((p) => b.some((q) => over(p, q) > 3))) throw new Error("lights overlap: " + L[i].name + " / " + L[j].name); }));
+  const first = ids.map((a) => a.map((k) => look(S.meshes.get(k)))), one = [...new Set(first.flat())], key = [T.sub, T.turnNo, T.turn, T.step].join();
+  if (one.length !== 1) throw new Error("lights out of step " + one);
+  let blink = false;
+  for (let g = 0; g < 12 && !blink; g++) { S.adv(150); if ([T.sub, T.turnNo, T.turn, T.step].join() !== key) return; blink = ids.every((a) => a.every((k) => S.meshes.has(k) && look(S.meshes.get(k)) !== one[0])); }
+  if (!blink) throw new Error("lights do not blink");
+}
+// 人の 1 手（ボタンと、光っている場所のクリックだけで進める）。何をしたかを返す
 function catanMove(S, T, pid, U, log) {
   const X = S.ctx.CATAN._test, pi = U.me(), P = T.players[pi], did = (k) => { log[k] = (log[k] || 0) + 1; return k; };
   if (T.sub === "wait" || T.phase !== "play") return null;
@@ -1414,22 +1469,21 @@ function catanMove(S, T, pid, U, log) {
     if (catanSum(P.res) !== n - need) throw new Error("discard failed");
     return did("discard");
   }
-  if (T.turn !== pi) { if (U.zones().some((z) => /^(roll|do|ok|n|use|bank|send|steal)/.test(z.hit))) throw new Error("catan buttons off turn: " + U.zones().map((z) => z.hit)); return null; }
+  if (T.turn !== pi) { if (U.zones().some((z) => /^(roll|do|at|use|bank|send|steal)/.test(z.hit))) throw new Error("catan buttons off turn: " + U.zones().map((z) => z.hit)); return null; }
   const choose = () => {
-    const nums = U.zones().filter((z) => /^n:/.test(z.hit) && z.k[0] === "m"), i = Math.floor(Math.random() * nums.length), id = "n:" + i;
-    if (!nums.length) throw new Error("no candidates in " + T.sub + " " + JSON.stringify([T.turn, U.me(), T.step, T.offer, X.ui[pid].key, U.zones().map((z) => z.k)]));
-    if (nums.length > 1 && U.can("ok")) throw new Error("confirm before choosing");
-    lookCatan(S, T, pid);
-    const before = JSON.stringify([T.V, T.E, T.robber]), byLabel = Math.random() < 0.4;
-    if (nums.length > 1) {
-      for (let g = 0; !byLabel && !U.zones().some((z) => z.k === id) && g < 5; g++) U.click(U.zones().find((z) => z.k === "page:1" && !z.off) ? "page:1" : "page:-1");
-      U.click(id, byLabel);
-      if (JSON.stringify([T.V, T.E, T.robber]) !== before) throw new Error("built with one click");
-    }
-    if (Math.random() < 0.3) U.click(id, true); else U.click("ok");
-    if (JSON.stringify([T.V, T.E, T.robber]) === before) throw new Error("nothing built");
-    const left = U.zones().filter((z) => z.k[0] === "m").length; // 次の候補（初期配置の街道など）以外は、番号が残らない
-    if (left && T.sub !== "setR" && T.sub !== "free" && T.sub !== "setS" && T.sub !== "robber") throw new Error("candidate labels left");
+    const L = U.zones().filter((z) => /^at:/.test(z.hit)), it = X.ui[pid].items;
+    if (!L.length) throw new Error("no candidates in " + T.sub + " " + JSON.stringify([T.turn, U.me(), T.step, T.offer, X.ui[pid].key, U.zones().map((z) => z.k)]));
+    lookCatan(S, T, pid); lookSpots(S, T, pid, L);
+    // 光っていない場所（盤の外）を押しても、何も起きない
+    const state = () => JSON.stringify([T.V, T.E, T.robber]), before = state(), z = pick(L), id = Number(z.hit.slice(3)), kind = T.sub === "robber" ? "robber" : z.name.endsWith("ふち") ? "road" : "house";
+    if (Math.random() < 0.2) { const c = S.opts[pid].gameCamera.position, d = [T.cx + 5.8 - c[0], T.oy + 1.1 - c[1], T.cz + 5.8 - c[2]]; S.adv(300); S.facing[pid] = { camPos: c, dir: d }; S.ctx.onPlayerClick(pid, false, null, null, null, "", null); delete S.facing[pid]; S.adv(300); if (state() !== before) throw new Error("built by a click beside the board"); }
+    // 真ん中から少しずれていても、クリックしたその場所に、1 回で建つ
+    const far = kind === "robber" ? 0.6 : 0.2, a = Math.random() * 6.3, off = [Math.cos(a) * far * Math.random(), Math.sin(a) * far * Math.random()], V0 = JSON.parse(JSON.stringify(T.V)), E0 = Object.keys(T.E).length;
+    U.click(z.hit, off);
+    if (state() === before) throw new Error("nothing built " + JSON.stringify([T.sub, T.turn, pi, z.name, z.hit, off, z.u, z.v, X.ui[pid] && X.ui[pid].putAt - S.ctx.Date.now(), T.deadline - S.ctx.Date.now(), T.phase, T.rush]));
+    if (kind === "robber" ? T.robber !== id : kind === "road" ? Object.keys(T.E).length !== E0 + 1 || !T.E[id] || T.E[id].o !== pi : !T.V[id] || T.V[id].o !== pi || (V0[id] ? !T.V[id].city : T.V[id].city)) throw new Error("built at another place: " + z.name);
+    const left = U.zones().filter((q) => q.spot).length; // 次の候補（初期配置の街道など）以外は、光が残らない
+    if (left && T.sub !== "setR" && T.sub !== "free" && T.sub !== "setS" && T.sub !== "robber") throw new Error("glowing places left");
   };
   switch (T.sub) {
     case "setS": case "setR": case "robber": case "free": { const k = T.sub; choose(); return did(k); }
@@ -1581,7 +1635,7 @@ function catanCases() {
   S.adv(1000);
   const U = ["p0", "p1"].map((p) => catanTools(S, T, p));
   U[0].click("o:bots:1"); U[0].click("start");
-  let g = 0; while (!T.turnNo && g++ < 4000) { S.adv(100); [0, 1].forEach((i) => { if (!T.turnNo && U[i].me() === T.turn && /^set/.test(T.sub)) { S.adv(250); U[i].click("n:0"); U[i].click("ok"); } }); }
+  let g = 0; while (!T.turnNo && g++ < 4000) { S.adv(100); [0, 1].forEach((i) => { if (!T.turnNo && U[i].me() === T.turn && /^set/.test(T.sub)) { S.adv(250); U[i].click(U[i].zones().find((z) => z.spot).hit); } }); }
   const a = U[0].me(), b = U[1].me(), A = T.players[a], B = T.players[b], c = [0, 1, 2].find((i) => i !== a && i !== b);
   const go = (pi, sub) => { T.turn = pi; T.sub = sub; T.q = []; T.offer = null; T.disc = null; T.rush = false; T.deadline = now() + 60000; T.turnNo += 1; T.devUsed = false; T.offers = 0; S.adv(300); };
   const set = (pi, res) => { const p = T.players[pi]; res.forEach((n, r) => { T.bank[r] += p.res[r] - n; p.res[r] = n; }); T.dirty = true; S.adv(200); };
@@ -1675,7 +1729,7 @@ function catanLoad(how) {
         const why = () => how + " total " + S.meshes.size + " catan " + CT.meshCount() + " lod " + T.lod + " estate " + MO.meshCount() + " cards " + Object.keys(S.ctx.MESH).length + " turn " + T.turnNo;
         const late = [], left = (pid) => (S.opts[pid].customButtons || []).length && !(CT._test.ui[pid].miss || []).length;
         ct.forEach((pid) => { const u = CT._test.ui[pid]; if (!u) throw new Error("no catan ui"); const side = (S.opts[pid].customButtons || []).map((b) => b.id.slice(3)); let lost = 0;
-          for (const k in u.items) { const it = u.items[k], z = u.zones.find((q) => q.k === k); if (it.sig && !it.txt.some((x) => x === null)) continue; if (how !== "estate") throw new Error("catan button missing: " + k + " " + why()); if (z && !z.off && ++lost <= 8 && side.indexOf(z.hit) < 0) throw new Error("no spare button for " + z.hit + " " + side + " " + why()); }
+          for (const k in u.items) { const it = u.items[k], z = u.zones.find((q) => q.k === k); if (it.sig && !it.txt.some((x) => x === null) && !(it.glow || []).some((g) => g.id === null)) continue; if (how !== "estate") throw new Error("catan button missing: " + k + " " + why()); if (z && !z.off && ++lost <= 8 && side.indexOf(z.hit) < 0) throw new Error("no spare button for " + z.hit + " " + side + " " + why()); }
           if (lost) spare++; if (side.length && !lost) late.push(pid); if (g % 50 === 0) lookCatan(S, T, pid); });
         if (late.length) { S.adv(300); if (late.some(left)) { S.adv(300); if (late.some(left)) throw new Error("spare buttons left"); } } // 画面の右のボタンは少し遅れて消える
         if (T.land.concat(T.num).some((x) => x === null && T.lod)) throw new Error("catan land missing " + why());
@@ -1701,7 +1755,7 @@ if (want("catan")) {
 function catanChaos(steps) {
   const S = makeCtx(); S.adv(4000);
   const CT = S.ctx.CATAN, X = CT._test, T = X.tables[0], all = ["p0", "p1", "p2", "p3", "p4"], online = new Set(all), at = [T.cx, T.oy + 1, T.cz - 8], chat = (p, m) => S.ctx.onPlayerChat(p, m);
-  const ODD = "ok roll do:end n:3 n:99 n:-1 n:x card:9 g+:7 w+:-1 bank send yes no use take mono:9 steal:9 steal:0 disc auto dev:9 dev:0 page:1 page:-1 p+:9 start o:vp:99 o:bots:9 cancel back zz do:road do:x".split(" ").concat("");
+  const ODD = "ok roll do:end at:3 at:99 at:-1 at:x n:3 card:9 g+:7 w+:-1 bank send yes no use take mono:9 steal:9 steal:0 disc auto dev:9 dev:0 page:1 page:-1 p+:9 start o:vp:99 o:bots:9 cancel back zz do:road do:x".split(" ").concat("");
   all.forEach((p, i) => S.join(p, "N" + i, at)); S.adv(600);
   let key = "", since = 0;
   for (let i = 0; i < steps; i++) {
