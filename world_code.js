@@ -20,6 +20,7 @@
  *    [10] INPUT          ボタン・右クリック・チャットコマンド
  *    [10.5] BOARD GAMES  2人用ボードゲーム卓（オセロ / 将棋）
  *    [10.6] ESTATE       モノポリー（2〜6人の不動産ボードゲーム）
+ *    [10.7] CATAN        カタン（2〜4人の開拓ボードゲーム）
  *    [11] CALLBACKS      Bloxd のコールバック登録
  * ========================================================================= */
 
@@ -263,6 +264,14 @@ var CFG = {
 
   // スート記号。環境によって絵文字化して見える場合は { S: "S", H: "H", D: "D", C: "C" } に変更
   suitSymbols: { S: "\u2660", H: "\u2665", D: "\u2666", C: "\u2663" },
+
+  /* カタン卓。1 つの { } が 1 卓（ふつうは 1 卓。2 卓以上にすると、3D メッシュの上限を分け合うので盤の飾りが少なくなる）
+   *  base  : 盤面基準点 [x, y, z]。12x12 の海の左下隅（x, z が一番小さいブロック）で、y は床のブロックの高さ
+   *          null = ホールの西の壁につながる別館の床に自動で置く（1 番目の卓だけ）
+   *          盤の中心は base の x + 6, z + 6。ボタンを置く台は、中心から x -15〜+12, z -11〜+8 の範囲を使う
+   *  seats : 座席の立ち位置 [[x, y, z], ...]（最大 4）。null = 盤の奥と手前に自動で 2 席ずつ */
+  catanTables: [{ name: "カタン卓", base: null, seats: null }],
+  catanWinReward: 100, // カタンの優勝者がもらうコイン（カードと共通のコイン。参加費は無料）
 
   debug: false,
 };
@@ -625,9 +634,23 @@ function monoAnnex() {
   // 盤のブロックは床（top - 1）と同じ高さに置く
   return { x0: h.cx - hw, x1: h.cx + hw, z0: h.z1, z1: h.z1 + MONO_ROOM, top: h.top, height: roofFor(MONO.cameraHeight()), cx: h.cx, cz: h.z1 + hw, origin: [h.cx - Math.floor(w / 2), h.top - 1, h.z1 + hw - Math.floor(w / 2)] };
 }
+// カタンの別館: ホールの西の壁に接し、入口どうしがつながる
+var CATAN_ROOM = 34;
+function catanAnnex() {
+  for (var i = 0; i < TABLES.length; i++) if (!TABLES[i].ready) return null;
+  var h = hallBounds(), hw = CATAN_ROOM / 2, cx = h.x0 - hw;
+  // base: 盤面基準点。左の表の幅の分だけ、盤を部屋の中央より 1 ブロック右・奥に寄せる
+  return { x0: h.x0 - CATAN_ROOM, x1: h.x0, z0: h.cz - hw, z1: h.cz + hw, top: h.top, height: roofFor(CATAN.cameraHeight()), cx: cx, cz: h.cz, base: [cx - 5, h.top - 1, h.cz - 5] };
+}
+function catanAnnexPlan() {
+  var a = CATAN.usesAnnex() ? catanAnnex() : null;
+  if (!a) return [];
+  var on = function (x, z) { return CATAN.covers(a.base, x, z); };
+  return boxPlan(a, ["w", "e"], on, "shelves", on);
+}
 // 建物ごとの作業リストを作る関数の一覧（1 棟ずつ順番に作るので、1 tick に全部は計算しない）
 function hallPlans() {
-  return [hallPlan, boardAnnexPlan, monoAnnexPlan];
+  return [hallPlan, boardAnnexPlan, monoAnnexPlan, catanAnnexPlan];
 }
 function hallPlan() {
   var h = hallBounds();
@@ -921,6 +944,7 @@ function sit(pid, ti, si) {
   if (p.t === ti && (si == null || si === p.s)) return msg(pid, "すでに着席しています。「席を立つ」で離席できます。", CFG.colors.dim);
   if (typeof BG !== "undefined") BG.standUp(pid, "カード卓へ移動");
   if (typeof MONO !== "undefined") MONO.standUp(pid, "カード卓へ移動");
+  if (typeof CATAN !== "undefined") CATAN.standUp(pid, "カード卓へ移動");
   if (p.t >= 0 && !leaveSeat(pid, false, true)) return;
   if (si == null || !T.seats[si] || !seatFree(T.seats[si])) si = nearestFreeSeat(T, posOf(pid));
   if (si < 0) return msg(pid, T.name + " は満席です。", CFG.colors.warn);
@@ -3633,7 +3657,7 @@ function setAll(id, key, val) {
  *   VISBASE[id] = { own: 本人だけ見える, hf: この人には見せない, hs: [この人たちには見せない] }（手札など、もともと見える人が決まっているメッシュ） */
 var VISBASE = {};
 function seatHides(pid, t) {
-  if (BG.isSeated(pid) || MONO.isSeated(pid)) return true;
+  if (BG.isSeated(pid) || MONO.isSeated(pid) || CATAN.isSeated(pid)) return true;
   var p = PL[pid];
   return !!p && p.t >= 0 && p.t !== t;
 }
@@ -3651,7 +3675,7 @@ function hideFromOthers(id, t) {
 }
 // 着席状態が変わった人だけ付け直す（updateUi から呼ぶ）
 function refreshCardVis(p) {
-  var key = p.t + ":" + p.s + (p.t >= 0 && TABLES[p.t].match ? "m" : "") + "|" + (BG.isSeated(p.pid) ? "b" : "") + (MONO.isSeated(p.pid) ? "m" : "");
+  var key = p.t + ":" + p.s + (p.t >= 0 && TABLES[p.t].match ? "m" : "") + "|" + (BG.isSeated(p.pid) ? "b" : "") + (MONO.isSeated(p.pid) ? "m" : "") + (CATAN.isSeated(p.pid) ? "c" : "");
   if (key === p.visKey) return;
   p.visKey = key;
   for (var id in MESH) setFor(p.pid, id, "canSee", !seatHides(p.pid, MESH[id].t) && baseSee(id, p.pid));
@@ -4547,7 +4571,7 @@ function renderLobby(T, off) {
   var V = T.view.lobby || (T.view.lobby = []), R = CFG.render, busy = 0, hs = seatedHumans(T).length;
   TABLES.forEach(function (t2) { if (t2.match || seatedHumans(t2).length) busy++; });
   // 使えるメッシュを卓で分け、足りなければ名札だけの軽いボタンにする
-  var room = (R.lobbyMeshCap - TABLES.length * 6 - BG.meshCount() - MONO.meshCount() - AIM.count()) / Math.max(1, busy);
+  var room = (R.lobbyMeshCap - TABLES.length * 6 - BG.meshCount() - MONO.meshCount() - CATAN.reserve() - AIM.count()) / Math.max(1, busy);
   for (var si = 0; si < T.seats.length; si++) {
     var pid = off || !meshUi() ? null : T.seats[si].pid, v = V[si];
     if (v && v.pid !== pid) { killButtons(v); v = V[si] = null; }
@@ -4578,7 +4602,7 @@ function renderHands(T, M) {
     markers += t2.seats.length;
   });
   var fair = Math.floor((R.lobbyMeshCap - markers) / Math.max(1, active)) + T.seats.length;
-  var others = MESH_COUNT - (T.meshN || 0) + BG.meshCount() + MONO.meshCount() + AIM.count(); // ボードゲーム・モノポリーの分も差し引く
+  var others = MESH_COUNT - (T.meshN || 0) + BG.meshCount() + MONO.meshCount() + CATAN.reserve() + AIM.count(); // ボードゲーム・モノポリー・カタンの分も差し引く
   var budget = Math.min(R.maxMeshesPerTable, fair, R.lobbyMeshCap - others);
   var fixed = T.seats.length + 1 + centerCost(T, M);
   M.players.forEach(function (p, pi) {
@@ -4918,6 +4942,7 @@ function midText(T, p) {
 }
 // どの状態でも G でランキング、B でメニュー（投票中は投票ボタンが B を使う）
 function buttonsFor(p) {
+  if (CATAN.isSeated(p.pid)) return CATAN.spare(p.pid); // カタンは盤のまわりの 3D ボタンで操作する（出せなかった物だけ右に出す）
   if (BG.isSeated(p.pid)) return BG.buttons(p.pid).concat(CFG.rank.enabled ? [btn("rank", "trophy", "KeyG", "ランキング")] : []);
   var b = MONO.isSeated(p.pid) || (p.t < 0 && p.watch < 0 && MONO.near(p.pid)) ? MONO.buttons(p.pid) : buttonsFor0(p);
   if (p.t >= 0 && meshUi() && !CFG.cardKeys && !MONO.isSeated(p.pid)) return []; // カードの卓は 3D ボタンだけで操作する
@@ -4935,7 +4960,7 @@ function buttonsFor0(p) {
       if (meshUi() && !CFG.cardKeys) return [];
       if ((W.state === "idle" || W.state === "vote") && nearestFreeSeat(W, null) >= 0) return [btn("sit", "user", "KeyZ", W.name + " に座る")];
     }
-    return p.watch < 0 ? BG.buttons(p.pid) : [];
+    return p.watch < 0 ? BG.buttons(p.pid).concat(CATAN.buttons(p.pid)) : [];
   }
   var T = TABLES[p.t],
     M = T.match;
@@ -4992,7 +5017,7 @@ function updateUi(p) {
     if (p.t >= 0) markDirty(TABLES[p.t]);
   }
   refreshCardVis(p);
-  if (!BG.isSeated(p.pid) && !MONO.isSeated(p.pid)) updateCamera(p); // ボードゲーム卓・モノポリーではそちらのカメラを使う
+  if (!BG.isSeated(p.pid) && !MONO.isSeated(p.pid) && !CATAN.isSeated(p.pid)) updateCamera(p); // ボードゲーム卓・モノポリー・カタンではそちらのカメラを使う
   var T = p.t >= 0 ? TABLES[p.t] : p.watch >= 0 && !BG.isSeated(p.pid) ? TABLES[p.watch] : null;
   if (p.lbUntil && now() >= p.lbUntil) {
     // リーダーボードを閉じたら、元の表示（カード / ボードゲーム）に戻す
@@ -5001,6 +5026,7 @@ function updateUi(p) {
     if (p.t >= 0) markDirty(TABLES[p.t]);
     BG.dirtyHud(p.pid);
     MONO.dirtyHud(p.pid);
+    CATAN.dirtyHud(p.pid);
   }
   if (p.lbUntil) {
     var lk = "lb" + LB_VER;
@@ -5009,7 +5035,7 @@ function updateUi(p) {
       setOpt(p.pid, "RightInfoText", compactToks(lbHud(p)));
     }
   } else if (!T) {
-    if ((p.hudKey || p.midKey) && !BG.ownsHud(p.pid) && !MONO.ownsHud(p.pid)) clearHud(p); // ボードゲーム卓・モノポリーの表示中は消さない
+    if ((p.hudKey || p.midKey) && !BG.ownsHud(p.pid) && !MONO.ownsHud(p.pid) && !CATAN.ownsHud(p.pid)) clearHud(p); // ボードゲーム卓・モノポリーの表示中は消さない
   } else {
     var hk = T.i + ":" + T.ver + ":" + p.ver + ":" + p.t + ":" + (T.state === "vote" ? secsLeft(T.voteEnd) : "") + (T.match && T.match.phase === "doubt" ? secsLeft(T.match.d.end) : "");
     if (hk !== p.hudKey) {
@@ -5129,7 +5155,8 @@ function onButton(pid, id) {
   if (id === "vote") return cycleVote(pid);
   if (id.indexOf("bg_") === 0) return BG.button(pid, id);
   if (id.indexOf("mo_") === 0) return MONO.button(pid, id);
-  if (id === "menu") return MONO.isSeated(pid) || BG.isSeated(pid) ? undefined : openMenu(pid); // モノポリーは盤の上の 3D ボタンで操作する
+  if (id.indexOf("ct_") === 0) return CATAN.button(pid, id);
+  if (id === "menu") return MONO.isSeated(pid) || BG.isSeated(pid) || CATAN.isSeated(pid) ? undefined : openMenu(pid); // モノポリーは盤の上の 3D ボタンで操作する
   if (id === "rank") return openRanking(pid);
   if (id.indexOf("v_") === 0) {
     var VT = p.t >= 0 ? TABLES[p.t] : null;
@@ -5232,7 +5259,7 @@ var HELP = [
   "カードラウンジ - コマンド一覧（卓の上のボタンでも操作できます）:",
   "!sit [卓番号] 着席  !leave 離席  !vote 1-4 投票  !tables 卓一覧  !stats 戦績",
   "!play 1 3 5（手札の番号）  !pass  !draw  !doubt  !uno  !color r|b|y|g  !pick 番号",
-  "ボードゲーム卓（オセロ / 将棋）: !bg でヘルプ   モノポリー: !mono でヘルプ",
+  "ボードゲーム卓（オセロ / 将棋）: !bg でヘルプ   モノポリー: !mono でヘルプ   カタン: !catan でヘルプ",
   "カードの卓は、卓の上のカードとボタンをクリックするだけで遊べます（投票・ルール設定・離席も同じ）。",
 ];
 function handleCommand(pid, text) {
@@ -5409,7 +5436,7 @@ var AIM = (function () {
   }
   function tick() {
     api.getPlayerIds().forEach(function (pid) {
-      var mod = MONO.isSeated(pid) ? MONO : BG.isSeated(pid) ? BG : null, card = !mod && PL[pid] && PL[pid].t >= 0;
+      var mod = MONO.isSeated(pid) ? MONO : BG.isSeated(pid) ? BG : CATAN.isSeated(pid) ? CATAN : null, card = !mod && PL[pid] && PL[pid].t >= 0;
       reach(pid, !!(mod || card));
       var h = mod ? mod.hover(pid) : card ? hoverCard(pid) : null;
       ring(pid, h && h.r, h && h.y, h && h.w);
@@ -7581,6 +7608,7 @@ var CFG = {
   awayDist: 28,          // 盤の中心からこれ以上離れると離席あつかい
   awayGraceMs: 15000,
   viewDist: 30,          // この距離以内なら観戦の HUD を出す
+  restDist: 26,          // カタンの対局中は、この距離以内にだれもいなければ盤のメッシュを片付けておく
   joinDist: 16,          // 盤の中心からこの距離以内なら Z キーで参加できる
   resultShowMs: 15000,
   maxMeshes: 200,        // モノポリーが使うメッシュの上限（カード側はこの分を差し引く）
@@ -7778,7 +7806,7 @@ function resolveBlocks() {
 }
 
 // フック（カード側から渡される）
-var H = { onSit: null, otherSeated: null, layout: null, anchor: null, hudBusy: null, onHudRelease: null, rank: null };
+var H = { onSit: null, otherSeated: null, layout: null, anchor: null, hudBusy: null, onHudRelease: null, rank: null, crowded: null, room: null, makeRoom: null };
 
 // ---------------------------------------------------------------------
 // 4. メッシュ（上限管理・見える人の制御）
@@ -9328,10 +9356,30 @@ function checkAway(ms) {
 // 13. 入口（カード側から呼ぶ）
 // ---------------------------------------------------------------------
 var acc = 0;
+// ほかの卓がメッシュをたくさん使っていて、この盤の近くにだれもいない間は、盤のメッシュを片付けておく（近づくと作り直す）
+function restNow() {
+  return M.phase === "idle" && !!H.crowded && H.crowded() && !api.getPlayerIds().some(function (pid) { var p = ppos(pid); return p && dist2(p, M.center) <= CFG.restDist * CFG.restDist; });
+}
+function putAway() {
+  close();
+  TAGKEY = {};
+  M.built = false; M.asleep = true;
+  M.plates = []; M.bands = []; M.names = []; M.vals = []; M.statusL = []; M.dice = []; M.decks = {}; M.status = null; M.houseM = {}; M.btnM = []; M.inspect = {};
+  M.plateNow = {}; M.plateKey = []; M.cardC = null; M.cardM = null; M.cardKey = ""; M.cardAnim = null; M.diceHid = null; M.panelKey = null; M.btnOp = null;
+}
 function tick(ms) {
   if (!M) { if (!initTable()) return; }
   acc += ms;
-  if (!M.built) { if (acc >= 1000) { acc = 0; buildBoard(); } return; }
+  if (!M.built) {
+    if (acc < 1000) return;
+    acc = 0;
+    if (M.asleep && restNow()) return;
+    if (M.asleep && H.room && H.room() < 125 && !M.asked) { M.asked = true; if (H.makeRoom) H.makeRoom(); return; } // 盤を出す場所が足りなければ空けてもらう
+    M.asleep = false; M.asked = false;
+    buildBoard();
+    return;
+  }
+  if (acc >= 500 && restNow()) { putAway(); return; }
   afterStand();
   if (M.phase === "play") {
     runQueue();
@@ -9414,6 +9462,1626 @@ return {
 })();
 
 /* =========================================================================
+ * [10.7] CATAN  カタン（2〜4人。足りない分は Bot）
+ *   名前空間 CATAN に閉じ込めてあり、[11] CALLBACKS から CATAN.tick などを呼ぶ。
+ *   卓の場所は [1] CONFIG の CFG.catanTables、優勝のコインは CFG.catanWinReward。
+ *   盤は 12x12 ブロックの海の上に、六角形タイル 19 枚（3-4-5-4-3）。だれも座っていない間は盤のメッシュを出さない。
+ *   建てる場所と盗賊の行き先は「候補に出た番号を選んで決定」。操作はすべて盤のまわりの 3D ボタンで行う。
+ *   盤の上の位置は u（画面の右）と v（画面の手前）で表す。単位はブロック、(0, 0) が盤の中心。
+ * ========================================================================= */
+var CATAN = (function () {
+// ---------------------------------------------------------------------
+// 1. 設定
+// ---------------------------------------------------------------------
+var C = {
+  title: "カタン",
+  vpOpts: [6, 8, 10, 12, 15], turnOpts: [45, 60, 90], botOpts: [0, 1, 2, 3],
+  def: { vp: 10, turn: 60, bots: 3 }, // 最初の設定（bots は席の数に合わせて自動で減る）
+  discardMs: 25000,   // 7 が出たとき、捨てるカードを選ぶ時間
+  offerMs: 20000,     // 交換の提案に返事をする時間
+  diceMs: 900,        // サイコロを転がす演出
+  botDelayMs: 900,    // Bot が 1 つ行動するごとの間
+  botReplyMs: 2600,   // Bot が交換の返事をするまで（人が先に選べるように少し待つ）
+  resultMs: 20000,    // 結果を出しておく時間
+  maxTimeouts: 3,     // 時間切れがこの回数続いたら Bot に交代
+  maxOffers: 6,       // 1 ターンに提案できる回数
+  awayDist: 30, awayGraceMs: 15000, viewDist: 26, joinDist: 15,
+  maxMeshes: 320,     // カタンが使うメッシュの上限（全体の上限は 400）
+  reserve: [235, 195, 120], // 対局中、ほかの卓から空けておいてもらう数（細かさ 0 / 1 / 2 のとき）
+  others: [90, 200],  // ほかの卓が使うメッシュがこれを超えたら、盤を 1 段・2 段と簡単にする
+  minRoom: 95,        // 開始に必要な空き
+  lobbyCap: 396,
+  // 真上寄りの固定カメラ。どの席からも同じ向きで見える（文字がいつもまっすぐ）
+  camera: { enabled: true, height: 16.2, back: 3, look: 2.3, fov: 62, facing: "cursor", blendMs: 700 },
+  // 名札の文字（実機の画面から測った値。モノポリーと同じ）
+  text: { unit: 0.0105, pad: 0.3, max: 60, min: 14, lift: 0.82, back: 0.086 },
+  glow: 0.35,
+  // プレイヤーの色 [名前, 文字色, RGB, ブロック]
+  colors: [
+    ["赤", "#ff8a80", [214, 48, 44], ["Red Concrete", "Red Wool"]], ["青", "#8ab6ff", [44, 84, 214], ["Blue Concrete", "Blue Wool"]],
+    ["白", "#ffffff", [240, 240, 240], ["White Concrete", "White Wool"]], ["橙", "#ffb347", [240, 130, 30], ["Orange Concrete", "Orange Wool"]],
+  ],
+  blocks: {
+    sea: ["Light Blue Concrete", "Light Blue Wool", "Cyan Concrete"],
+    frame: ["Maple Wood Planks"],
+    mat: ["Brown Concrete", "Brown Wool"],
+    mark: ["Gray Concrete", "Gray Wool"],   // 盤の上の文字を出すための小さいメッシュ
+    mark2: ["Black Concrete", "Black Wool"], // 自分だけに見える文字用
+    pier: ["Pine Wood Planks", "Maple Wood Planks"],
+    robber: ["Black Wool", "Black Concrete"],
+    isle0: ["Green Concrete", "Green Wool"], isle1: ["Bricks"], isle2: ["Lime Concrete", "Lime Wool"], isle3: ["Yellow Concrete", "Yellow Wool"], isle4: ["Stone"], isle5: ["Sandstone", "Sand"],
+  },
+};
+// 資源 [短い名前, 英語, タイルの色, 文字色, 名札の地の色, 飾り [ブロック, 幅, 高さ, 奥行き]]
+var RES = [
+  ["木", "Wood", [30, 104, 48], "#9be8a4", "#12401f", ["Pine Leaves", 0.3, 0.5, 0.3]],
+  ["レンガ", "Brick", [146, 66, 42], "#ffb59b", "#5c2413", ["Bricks", 0.36, 0.2, 0.26]],
+  ["羊", "Wool", [150, 210, 76], "#d3f58f", "#33520f", ["White Wool", 0.34, 0.22, 0.22]],
+  ["麦", "Grain", [240, 190, 44], "#ffe27a", "#5a4300", ["Hay Bale", 0.3, 0.3, 0.3]],
+  ["鉄", "Ore", [92, 98, 110], "#cfd8e6", "#2b303a", ["Stone", 0.34, 0.42, 0.34]],
+];
+var DESERT = ["砂漠", "Desert", [226, 206, 156], "#ffe9b8", "#4f452b", ["Cactus", 0.18, 0.44, 0.18]];
+var COST = { road: [1, 1, 0, 0, 0], settle: [1, 1, 1, 1, 0], city: [0, 0, 0, 2, 3], dev: [0, 0, 1, 1, 1] };
+var LIMIT = { road: 15, settle: 5, city: 4 }, BANK = 19, KIND_JA = { road: "街道", settle: "開拓地", city: "都市" };
+// 発展カード [名前, 英語, 枚数, 説明の行]
+var DEV = [
+  ["騎士", "Knight", 14, ["盗賊を動かして、となりの", "相手から 1 枚うばう", "3 枚以上使うと最大騎士力 +2 点"]],
+  ["勝利点", "Victory Point", 5, ["持っているだけで +1 点", "（ほかの人には見えない）"]],
+  ["街道建設", "Road Building", 2, ["街道を 2 本", "無料で建てる"]],
+  ["発見", "Year of Plenty", 2, ["銀行から好きな資源を", "2 枚もらう"]],
+  ["独占", "Monopoly", 2, ["資源を 1 種類えらび", "全員から全部集める"]],
+];
+
+// ---------------------------------------------------------------------
+// 2. 盤の形（タイル 19・頂点 54・辺 72）
+// ---------------------------------------------------------------------
+var HW = 1.06, HR = 2 * HW / Math.sqrt(3); // 六角形の横幅の半分と、1 辺の長さ（ブロック）
+var GEO = (function () {
+  var tiles = [], verts = [], edges = [], vk = {}, ek = {};
+  [3, 4, 5, 4, 3].forEach(function (n, r) { for (var i = 0; i < n; i++) tiles.push({ u: (2 * i - (n - 1)) * HW, v: 1.5 * HR * (r - 2), vs: [], es: [], nb: [] }); });
+  function vert(u, v, t) {
+    var k = Math.round(u * 10) + "," + Math.round(v * 10);
+    if (vk[k] === undefined) { vk[k] = verts.length; verts.push({ u: u, v: v, ts: [], es: [], nb: [] }); }
+    verts[vk[k]].ts.push(t);
+    return vk[k];
+  }
+  tiles.forEach(function (t, ti) {
+    [[0, -1], [1, -0.5], [1, 0.5], [0, 1], [-1, 0.5], [-1, -0.5]].forEach(function (d) { t.vs.push(vert(t.u + d[0] * HW, t.v + d[1] * HR, ti)); });
+    for (var k = 0; k < 6; k++) {
+      var a = t.vs[k], b = t.vs[(k + 1) % 6], key = Math.min(a, b) + "_" + Math.max(a, b);
+      if (ek[key] === undefined) {
+        ek[key] = edges.length;
+        edges.push({ a: a, b: b, ts: [], u: (verts[a].u + verts[b].u) / 2, v: (verts[a].v + verts[b].v) / 2 });
+        verts[a].es.push(ek[key]); verts[b].es.push(ek[key]); verts[a].nb.push(b); verts[b].nb.push(a);
+      }
+      edges[ek[key]].ts.push(ti); t.es.push(ek[key]);
+    }
+  });
+  edges.forEach(function (e) { if (e.ts.length === 2) { tiles[e.ts[0]].nb.push(e.ts[1]); tiles[e.ts[1]].nb.push(e.ts[0]); } });
+  var coast = [];
+  edges.forEach(function (e, i) { if (e.ts.length === 1) coast.push(i); });
+  coast.sort(function (a, b) { return Math.atan2(edges[a].v, edges[a].u) - Math.atan2(edges[b].v, edges[b].u); });
+  return { tiles: tiles, verts: verts, edges: edges, coast: coast };
+})();
+function otherEnd(e, v) { var E = GEO.edges[e]; return E.a === v ? E.b : E.a; }
+function pips(n) { return n ? 6 - Math.abs(7 - n) : 0; }
+
+// 盤をでたらめに作る。6 と 8 がとなり合わないように並べ直す
+function makeBoard(T) {
+  var kinds = [], nums, tries = 0, i;
+  [4, 3, 4, 4, 3].forEach(function (n, r) { for (var k = 0; k < n; k++) kinds.push(r); });
+  kinds.push(-1); // 砂漠
+  shuffle(kinds);
+  do {
+    nums = shuffle([2, 3, 3, 4, 4, 5, 5, 6, 6, 8, 8, 9, 9, 10, 10, 11, 11, 12]);
+    T.tiles = kinds.map(function (r) { return { r: r, n: r < 0 ? 0 : nums.pop() }; });
+  } while (tries++ < 400 && !T.tiles.every(function (t, k) { return pips(t.n) < 5 || GEO.tiles[k].nb.every(function (j) { return pips(T.tiles[j].n) < 5; }); }));
+  for (i = 0; i < 19; i++) if (T.tiles[i].r < 0) T.robber = i;
+  // 港 9 つ: 海岸の 30 辺に 3〜4 辺おきに置く（3:1 が 4 つ、2:1 が資源ごとに 1 つ）
+  var types = shuffle([-1, -1, -1, -1, 0, 1, 2, 3, 4]), at = rnd(30);
+  T.ports = [0, 3, 7, 10, 13, 17, 20, 23, 27].map(function (d, k) { var e = GEO.coast[(at + d) % 30]; return { e: e, a: GEO.edges[e].a, b: GEO.edges[e].b, r: types[k] }; });
+  T.V = {}; T.E = {}; // 頂点 / 辺の持ち主 { o: プレイヤー番号, city }
+  T.boardNo = (T.boardNo || 0) + 1;
+}
+
+// ---------------------------------------------------------------------
+// 3. 共通ユーティリティ
+// ---------------------------------------------------------------------
+var TB = [], B = {};
+var H = { onSit: null, otherSeated: null, layout: null, anchor: null, hudBusy: null, onHudRelease: null, rank: null, others: null, changed: null };
+function now() { try { return api.now(); } catch (e) { return Date.now(); } }
+function msg(pid, text, color) { try { api.sendMessage(pid, text, { color: color || "#e0e0e0" }); } catch (e) {} }
+function pname(pid) { try { return api.getEntityName(pid) || "Player"; } catch (e) { return "Player"; } }
+function ppos(pid) { try { return api.getPosition(pid); } catch (e) { return null; } }
+function pids() { try { return api.getPlayerIds(); } catch (e) { return []; } }
+function rnd(n) { return Math.floor(Math.random() * n); }
+function shuffle(a) { for (var i = a.length - 1; i > 0; i--) { var j = rnd(i + 1), t = a[i]; a[i] = a[j]; a[j] = t; } return a; }
+function sum(a) { return a.reduce(function (x, y) { return x + y; }, 0); }
+function zero() { return [0, 0, 0, 0, 0]; }
+function S(str, color) { return { str: String(str), style: { color: color || "#ffffff" } }; }
+function hudS(str, color, bold, size) { var st = { color: color || "#e0e0e0" }; if (bold) st.fontWeight = "700"; if (size) st.fontSize = size; return { str: str, style: st }; }
+function dark(col, k) { return "rgb(" + col.map(function (c) { return Math.round(c * k); }).join(",") + ")"; }
+function pickBlock(list) {
+  for (var i = 0; i < list.length; i++) { try { if (api.blockNameToBlockId(list[i], true) != null) return list[i]; } catch (e) { return list[i]; } }
+  return list[list.length - 1];
+}
+function resolveBlocks() {
+  for (var k in C.blocks) B[k] = pickBlock(C.blocks[k]);
+  B.p = C.colors.map(function (c) { return pickBlock(c[3]); });
+}
+function cname(P) { return C.colors[P.c][0] + " " + P.name; }
+function ccol(P) { return C.colors[P.c][1]; }
+// 資源の並びを文字にする: [1,0,2,0,0] → 「木 1  羊 2」
+function resText(a) { var out = []; a.forEach(function (n, r) { if (n) out.push(RES[r][0] + " " + n); }); return out.join("  ") || "なし"; }
+function resEn(a) { var out = []; a.forEach(function (n, r) { if (n) out.push(RES[r][1] + " x" + n); }); return out.join(" + ") || "Nothing"; }
+function has(P, cost) { return cost.every(function (n, r) { return P.res[r] >= n; }); }
+
+// ---------------------------------------------------------------------
+// 4. ルール
+// ---------------------------------------------------------------------
+function cur(T) { return T.players[T.turn]; }
+function owns(T, v, pi) { return T.V[v] && T.V[v].o === pi; }
+function farOk(v, T) { return !T.V[v] && GEO.verts[v].nb.every(function (n) { return !T.V[n]; }); } // ほかの開拓地から 2 辺以上
+function countOf(T, pi, kind) {
+  var n = 0, k;
+  if (kind === "road") { for (k in T.E) if (T.E[k].o === pi) n++; } else for (k in T.V) if (T.V[k].o === pi && !!T.V[k].city === (kind === "city")) n++;
+  return n;
+}
+// 建てられる場所の一覧
+function spots(T, pi, kind, setup) {
+  var out = [], i;
+  if (countOf(T, pi, kind) >= LIMIT[kind]) return out;
+  if (kind === "road") {
+    for (i = 0; i < GEO.edges.length; i++) {
+      if (T.E[i]) continue;
+      var E = GEO.edges[i];
+      if (setup !== undefined) { if (E.a === setup || E.b === setup) out.push(i); continue; }
+      if ([E.a, E.b].some(function (v) { return owns(T, v, pi) || (!T.V[v] && GEO.verts[v].es.some(function (e) { return T.E[e] && T.E[e].o === pi; })); })) out.push(i);
+    }
+  } else for (i = 0; i < GEO.verts.length; i++) {
+    if (kind === "city") { if (owns(T, i, pi) && !T.V[i].city) out.push(i); }
+    else if (farOk(i, T) && (setup || GEO.verts[i].es.some(function (e) { return T.E[e] && T.E[e].o === pi; }))) out.push(i);
+  }
+  return out;
+}
+function give(T, pi, a, k) { a.forEach(function (n, r) { T.players[pi].res[r] += n * k; T.bank[r] -= n * k; }); } // 銀行とのやりとり（k: 1 でもらう / -1 で払う）
+function points(T, pi, open) {
+  var P = T.players[pi], n = countOf(T, pi, "settle") + 2 * countOf(T, pi, "city") + (T.lr === pi ? 2 : 0) + (T.la === pi ? 2 : 0);
+  return n + (open ? 0 : P.dev.filter(function (d) { return d.k === 1; }).length);
+}
+// 一番長い街道（相手の開拓地・都市で途切れる）
+function roadLen(T, pi) {
+  var used = {}, best = 0;
+  function walk(v, n) {
+    if (n > best) best = n;
+    if (n && T.V[v] && T.V[v].o !== pi) return;
+    GEO.verts[v].es.forEach(function (e) {
+      if (used[e] || !T.E[e] || T.E[e].o !== pi) return;
+      used[e] = true; walk(otherEnd(e, v), n + 1); used[e] = false;
+    });
+  }
+  for (var e in T.E) if (T.E[e].o === pi) { walk(GEO.edges[e].a, 0); walk(GEO.edges[e].b, 0); }
+  return best;
+}
+function awardRoad(T) {
+  var L = T.players.map(function (P, i) { return (P.len = roadLen(T, i)); }), top = Math.max.apply(null, L), old = T.lr, who = [];
+  L.forEach(function (n, i) { if (n === top) who.push(i); });
+  if (top < 5) T.lr = -1;
+  else if (old < 0 || L[old] < top) T.lr = who.length === 1 ? who[0] : -1; // 同じ長さで並んだら、持っていた人のまま（途切れて並んだら空き）
+  if (T.lr !== old) {
+    say(T, T.lr >= 0 ? "最長交易路（+2 点）: " + cname(T.players[T.lr]) + "  街道 " + top + " 本" : "最長交易路は持ち主なしになりました", "#ffd54f");
+    if (T.lr >= 0) soundAll(T, "exp_levelup", 0.5, 1);
+  }
+}
+function awardArmy(T, pi) {
+  var P = T.players[pi];
+  if (P.knights < 3 || T.la === pi || (T.la >= 0 && T.players[T.la].knights >= P.knights)) return;
+  T.la = pi;
+  say(T, "最大騎士力（+2 点）: " + cname(P) + "  騎士 " + P.knights + " 枚", "#ffd54f");
+  soundAll(T, "exp_levelup", 0.5, 0.9);
+}
+// 建てる。free: 費用なし（初期配置・街道建設カード）
+function build(T, pi, kind, id, free) {
+  var P = T.players[pi];
+  if (!free) give(T, pi, COST[kind], -1);
+  if (kind === "road") T.E[id] = { o: pi };
+  else if (kind === "city") T.V[id].city = true;
+  else T.V[id] = { o: pi, city: false };
+  if (kind !== "city") awardRoad(T); // 開拓地は相手の街道を途切れさせることがある
+  say(T, cname(P) + " が" + KIND_JA[kind] + "を建てました", ccol(P));
+  soundAll(T, "successfulBowHit", 0.4, kind === "road" ? 1.3 : kind === "city" ? 0.8 : 1);
+  T.dirty = true;
+}
+// 出た目の資源を配る。銀行の残りが足りない資源は、もらう人が 1 人だけのときに限り残りを渡す
+function produce(T, n) {
+  var gain = T.players.map(zero), out = [];
+  T.tiles.forEach(function (t, ti) {
+    if (t.n !== n || t.r < 0 || ti === T.robber) return;
+    GEO.tiles[ti].vs.forEach(function (v) { var o = T.V[v]; if (o) gain[o.o][t.r] += o.city ? 2 : 1; });
+  });
+  for (var r = 0; r < 5; r++) {
+    var need = sum(gain.map(function (g) { return g[r]; })), who = gain.filter(function (g) { return g[r] > 0; });
+    if (need <= T.bank[r]) continue;
+    if (who.length === 1) who[0][r] = T.bank[r]; else who.forEach(function (g) { g[r] = 0; });
+    out.push("銀行の" + RES[r][0] + "が足りません");
+  }
+  gain.forEach(function (g, i) {
+    if (!sum(g)) return;
+    give(T, i, g, 1);
+    out.unshift(cname(T.players[i]) + ": " + resText(g));
+    if (T.players[i].pid && !T.players[i].bot) sound(T.players[i].pid, "exp_collect", 0.5, 1.2);
+  });
+  T.flash = { n: n, until: now() + 2200 };
+  say(T, "サイコロ " + n + "  " + (out.join(" / ") || "だれも資源をもらえません"), "#a5d6a7");
+}
+function rate(T, pi, r) {
+  var best = 4;
+  T.ports.forEach(function (p) { if ((p.r === -1 || p.r === r) && (owns(T, p.a, pi) || owns(T, p.b, pi))) best = Math.min(best, p.r === r ? 2 : 3); });
+  return best;
+}
+// 銀行・港と交換できる組み合わせなら null、だめなら理由
+function bankBad(T, pi, g, w) {
+  var P = T.players[pi], n = 0, i;
+  if (!sum(g) || !sum(w)) return "渡す資源と欲しい資源を選んでください";
+  for (i = 0; i < 5; i++) {
+    if (g[i] && w[i]) return "同じ資源どうしは交換できません";
+    if (g[i] > P.res[i]) return RES[i][0] + "が足りません";
+    if (w[i] > T.bank[i]) return "銀行に" + RES[i][0] + "が足りません";
+    if (g[i] % rate(T, pi, i)) return RES[i][0] + "は " + rate(T, pi, i) + " 枚ごとに 1 枚と交換できます";
+    n += g[i] / rate(T, pi, i);
+  }
+  return n === sum(w) ? null : "この枚数なら " + n + " 枚もらえます（今は " + sum(w) + " 枚）";
+}
+function doBank(T, pi, g, w) {
+  if (bankBad(T, pi, g, w)) return false;
+  give(T, pi, g, -1); give(T, pi, w, 1);
+  say(T, "[CATAN TRADE] " + T.players[pi].name + " -> Bank: " + resEn(g) + " -> " + resEn(w) + "（銀行・港と交換: " + resText(g) + " → " + resText(w) + "）", "#ffe082");
+  T.dirty = true;
+  return true;
+}
+function offerBad(T, pi, g, w) {
+  var P = T.players[pi];
+  if (!sum(g) || !sum(w)) return "渡す資源と欲しい資源を選んでください";
+  if (g.some(function (n, i) { return n && w[i]; })) return "同じ資源どうしは交換できません";
+  if (!has(P, g)) return "渡す資源が足りません";
+  if (T.offers >= C.maxOffers) return "このターンはもう提案できません";
+  return null;
+}
+function propose(T, pi, g, w) {
+  if (T.offer || offerBad(T, pi, g, w)) return false;
+  T.offers++;
+  var st = {};
+  T.players.forEach(function (Q, i) { if (i !== pi) st[i] = "wait"; });
+  T.offer = { from: pi, give: g.slice(), get: w.slice(), st: st, until: now() + C.offerMs, botAt: now() + C.botReplyMs + rnd(900) };
+  say(T, "[CATAN TRADE] " + T.players[pi].name + ": Give " + resEn(g) + " -> Want " + resEn(w) + "（渡す: " + resText(g) + " → 欲しい: " + resText(w) + "）", "#ffe082");
+  T.players.forEach(function (Q, i) { if (i !== pi && !Q.bot) sound(Q.pid, "exp_collect", 0.6, 0.9); });
+  T.dirty = true;
+  return true;
+}
+function endOffer(T, text) { if (!T.offer) return; T.offer = null; if (text) say(T, "[CATAN TRADE] " + text, "#ffe082"); T.dirty = true; }
+function answer(T, pi, yes) {
+  var o = T.offer;
+  if (!o || o.st[pi] !== "wait") return;
+  var A = T.players[o.from], Q = T.players[pi];
+  if (yes && has(Q, o.get) && has(A, o.give)) {
+    for (var r = 0; r < 5; r++) { var d = o.give[r] - o.get[r]; A.res[r] -= d; Q.res[r] += d; }
+    endOffer(T, "ACCEPT: " + Q.name + "（" + A.name + " と " + Q.name + " の交換が成立）");
+    soundAll(T, "levelup", 0.35, 1.3);
+    T.botAt = now() + C.botDelayMs;
+    return;
+  }
+  o.st[pi] = "no";
+  if (Object.keys(o.st).every(function (k) { return o.st[k] === "no"; })) endOffer(T, "DECLINE: 全員が断りました");
+  T.dirty = true;
+}
+
+// ---------------------------------------------------------------------
+// 5. 座席・参加
+// ---------------------------------------------------------------------
+function tableOf(pid) { for (var i = 0; i < TB.length; i++) if (seatIn(TB[i], pid) >= 0) return TB[i]; return null; }
+function seatIn(T, pid) { for (var s = 0; s < 4; s++) if (T.seats[s] && T.seats[s].pid === pid) return s; return -1; }
+function playerIn(T, pid) { for (var i = 0; i < T.players.length; i++) if (T.players[i].pid === pid && !T.players[i].bot) return i; return -1; }
+function humans(T) { return T.seats.filter(function (s) { return !!s; }).length; }
+function dist(T, p) { var dx = p[0] - T.cx, dz = p[2] - T.cz; return Math.sqrt(dx * dx + dz * dz); }
+function nearTable(pid, d) {
+  var p = ppos(pid), best = null, bd = d;
+  if (p) TB.forEach(function (T) { var q = dist(T, p); if (q <= bd && Math.abs(p[1] - T.oy) < 12) { bd = q; best = T; } });
+  return best;
+}
+function viewers(T) { return pids().filter(function (pid) { var p = ppos(pid); return seatIn(T, pid) >= 0 || (p && dist(T, p) <= C.viewDist && !tableOf(pid)); }); }
+function say(T, text, color) {
+  T.log.push([text, color || "#e0e0e0"]);
+  if (T.log.length > 6) T.log.shift();
+  viewers(T).forEach(function (pid) { msg(pid, "[" + C.title + "] " + text, color); });
+}
+function soundAll(T, name, vol, r) { T.seats.forEach(function (s) { if (s) sound(s.pid, name, vol, r); }); }
+function botsOf(T) { var h = humans(T); return Math.max(Math.max(0, 2 - h), Math.min(4 - h, T.rules.bots)); } // 合計が 2〜4 人になる数
+
+function sit(pid, T, want) {
+  if (!T || !T.ready) { msg(pid, "カタン卓の準備中です"); return; }
+  if (tableOf(pid)) { msg(pid, "すでに参加しています"); return; }
+  var free = want >= 0 && !T.seats[want] ? want : -1, i;
+  for (i = 0; i < T.seatPos.length && free < 0; i++) if (!T.seats[i]) free = i;
+  if (T.phase === "over") { msg(pid, "結果の表示中です。少し待ってください"); return; }
+  var bi = -1;
+  if (T.phase === "play") {
+    // 対局中は、Bot の代わりに入れる
+    T.players.forEach(function (P, k) { if (P.bot && bi < 0) bi = k; });
+    if (bi < 0) { msg(pid, "対局中です。近くで観戦できます"); return; }
+    free = T.players[bi].c; // 席と色は同じ番号
+    if (T.seats[free] || free >= T.seatPos.length) { msg(pid, "対局中です。近くで観戦できます"); return; }
+  }
+  if (free < 0) { msg(pid, "満席です"); return; }
+  if (H.onSit) try { H.onSit(pid); } catch (e) {}
+  var name = pname(pid);
+  T.seats[free] = { pid: pid, name: name };
+  if (!T.host) T.host = pid;
+  if (bi >= 0) {
+    var P = T.players[bi];
+    P.bot = false; P.pid = pid; P.name = name; P.timeouts = 0;
+    if (T.turn === bi) { T.deadline = Math.max(T.deadline, now() + 30000); T.rush = false; }
+    if (T.disc && T.disc[bi]) T.discEnd = now() + C.discardMs;
+    say(T, name + " が Bot から " + C.colors[P.c][0] + " を引き継ぎました", "#80cbc4");
+  } else {
+    if (T.phase === "idle") { T.phase = "lobby"; makeBoard(T); changed(); }
+    say(T, name + " が参加しました（" + humans(T) + " 人）", "#80cbc4");
+    msg(pid, T.host === pid ? "あなたがホストです。左の表でルールを決めて「ゲーム開始」を押してください" : "ホストがゲームを始めるのを待っています", "#ffee58");
+  }
+  var sp = T.seatPos[free];
+  try { api.setPosition(pid, sp[0], sp[1], sp[2]); } catch (e) {}
+  sound(pid, "uiClick", 0.5, 1);
+  setCamera(T, pid);
+  refreshVis();
+  T.dirty = true;
+}
+function stand(pid, reason) {
+  var T = tableOf(pid);
+  if (!T) return;
+  var s = seatIn(T, pid), name = T.seats[s].name, pi = playerIn(T, pid);
+  T.seats[s] = null;
+  dropUi(pid);
+  LEFT.push(pid);
+  if (T.phase === "play") {
+    if (pi >= 0) {
+      var P = T.players[pi];
+      P.bot = true; P.pid = null; P.name = name + "(Bot)";
+      T.botAt = now() + C.botDelayMs;
+      if (T.offer) T.offer.botAt = now() + C.botDelayMs;
+      say(T, name + " が席を立ちました（" + reason + "）。Bot が引き継ぎます", "#ffcc80");
+    }
+    if (!humans(T)) { say(T, "参加者がいなくなったので、ゲームを終わります"); reset(T); }
+  } else {
+    say(T, name + " が席を立ちました（" + reason + "）");
+    if (!humans(T)) reset(T);
+  }
+  fixHost(T);
+  T.dirty = true;
+}
+function fixHost(T) {
+  if (T.host && seatIn(T, T.host) >= 0) return;
+  T.host = null;
+  T.seats.forEach(function (s) { if (s && !T.host) { T.host = s.pid; msg(s.pid, "あなたが新しいホストです", "#ffee58"); } });
+}
+function changed() { if (H.changed) try { H.changed(); } catch (e) {} }
+
+// ---------------------------------------------------------------------
+// 6. 試合の進行
+// ---------------------------------------------------------------------
+// sub: setS / setR（初期配置の開拓地 / 街道） roll（サイコロ前） wait（演出中） discard robber steal main free（街道建設カード）
+function startGame(T, pid) {
+  if (T.phase !== "lobby") { msg(pid, "今は開始できません"); return; }
+  if (pid !== T.host) { msg(pid, "開始できるのはホストだけです", "#ffcc80"); return; }
+  if (H.others && C.lobbyCap - H.others() < C.minRoom) { say(T, "ほかの卓が混んでいて、盤を出す場所が足りません。ほかの試合が終わってから、もう一度開始してください", "#ffcc80"); return; }
+  var list = [], n = botsOf(T), s;
+  for (s = 0; s < 4; s++) if (T.seats[s]) list.push({ pid: T.seats[s].pid, name: T.seats[s].name, c: s, bot: false });
+  for (s = 0; s < 4 && n > 0; s++) if (!T.seats[s]) { n--; list.push({ pid: null, name: "Bot" + (s + 1), c: s, bot: true }); }
+  shuffle(list);
+  T.players = list.map(function (x) { return { pid: x.pid, name: x.name, c: x.c, bot: x.bot, res: zero(), dev: [], knights: 0, len: 0, timeouts: 0 }; });
+  makeBoard(T);
+  T.bank = [BANK, BANK, BANK, BANK, BANK];
+  T.deck = [];
+  DEV.forEach(function (d, k) { for (var i = 0; i < d[2]; i++) T.deck.push(k); });
+  shuffle(T.deck);
+  T.lr = -1; T.la = -1; T.q = []; T.log = []; T.offer = null; T.disc = null; T.dice = null; T.flash = null; T.turnNo = 0; T.free = 0; T.offers = 0; T.rush = false; T.devUsed = false;
+  T.order = T.players.map(function (P, i) { return i; });
+  T.order = T.order.concat(T.order.slice().reverse()); // 1→2→3→4→4→3→2→1
+  T.step = 0;
+  T.phase = "play";
+  changed();
+  say(T, "ゲーム開始  順番: " + T.players.map(cname).join(" → "), "#a5d6a7");
+  say(T, "目標 " + T.rules.vp + " 点 / 1 ターン " + T.rules.turn + " 秒 / 優勝 " + reward() + " コイン（参加費なし）", "#b0bec5");
+  setupTurn(T);
+}
+function reward() { var n = Number(CFG.catanWinReward); return isFinite(n) && n > 0 ? Math.floor(n) : 0; }
+function setSub(T, sub) { T.sub = sub; T.botAt = now() + C.botDelayMs; T.dirty = true; }
+function setupTurn(T) {
+  T.turn = T.order[T.step];
+  T.deadline = now() + T.rules.turn * 1000; T.rush = false;
+  setSub(T, "setS");
+  callTurn(T, "開拓地を置く番です");
+}
+function callTurn(T, text) {
+  var P = cur(T);
+  if (P.bot) return;
+  try { api.queueMiddleTextLower(P.pid, text, 1800); } catch (e) {}
+  sound(P.pid, "levelup", 0.4, 1.1);
+}
+function placeSetup(T, id) {
+  var pi = T.turn;
+  if (T.sub === "setS") {
+    build(T, pi, "settle", id, true);
+    T.setV = id;
+    if (T.step >= T.players.length) { // 2 つ目の開拓地のまわりのタイルから 1 枚ずつもらう
+      var g = zero();
+      GEO.verts[id].ts.forEach(function (t) { if (T.tiles[t].r >= 0) g[T.tiles[t].r]++; });
+      give(T, pi, g, 1);
+      say(T, cname(cur(T)) + " の最初の資源: " + resText(g), ccol(cur(T)));
+    }
+    setSub(T, "setR");
+    return;
+  }
+  build(T, pi, "road", id, true);
+  if (++T.step < T.order.length) return setupTurn(T);
+  T.turn = 0;
+  beginTurn(T);
+}
+function beginTurn(T) {
+  T.turnNo++;
+  T.devUsed = false; T.rush = false; T.offers = 0; T.free = 0; T.offer = null; T.asked = false;
+  T.deadline = now() + T.rules.turn * 1000;
+  setSub(T, "roll");
+  if (checkWin(T)) return; // ほかの人の番の間に最長交易路が移って目標に届いていた場合
+  callTurn(T, "あなたの番です");
+}
+function endTurn(T) {
+  if (T.sub !== "main") return;
+  T.turn = (T.turn + 1) % T.players.length;
+  beginTurn(T);
+}
+function later(T, ms, fn) { T.q.push({ at: now() + ms, fn: fn }); }
+function doRoll(T) {
+  if (T.sub !== "roll") return;
+  var a = 1 + rnd(6), b = 1 + rnd(6);
+  setSub(T, "wait");
+  T.dice = [a, b]; T.rolling = now() + C.diceMs;
+  soundAll(T, "lowDrum1", 0.35, 1.6);
+  later(T, C.diceMs, function () { rolled(T, a + b); });
+}
+function rolled(T, n) {
+  T.seats.forEach(function (s) { if (s) try { api.queueMiddleTextUpper(s.pid, n === 7 ? "7  盗賊" : String(n), 1500); } catch (e) {} });
+  if (n !== 7) { produce(T, n); setSub(T, "main"); return; }
+  say(T, "サイコロ 7  盗賊が動きます", "#ff8a80");
+  soundAll(T, "horrorAccent1", 0.35, 1.2);
+  T.disc = {};
+  T.players.forEach(function (P, i) { var k = sum(P.res); if (k > 7) T.disc[i] = Math.floor(k / 2); });
+  if (!Object.keys(T.disc).length) { T.disc = null; toRobber(T, "main"); return; }
+  say(T, "8 枚以上持っている人は半分捨てます: " + Object.keys(T.disc).map(function (i) { return T.players[i].name + " " + T.disc[i] + " 枚"; }).join(" / "), "#ffcc80");
+  T.discAt = now(); T.discEnd = now() + C.discardMs;
+  setSub(T, "discard");
+}
+function discard(T, pi, a) {
+  if (T.sub !== "discard" || !T.disc[pi] || sum(a) !== T.disc[pi] || !has(T.players[pi], a)) return false;
+  give(T, pi, a, -1);
+  delete T.disc[pi];
+  say(T, cname(T.players[pi]) + " が " + sum(a) + " 枚捨てました", "#b0bec5");
+  if (!Object.keys(T.disc).length) { T.disc = null; T.deadline += now() - T.discAt; toRobber(T, "main"); }
+  T.dirty = true;
+  return true;
+}
+function toRobber(T, after) { T.after = after; setSub(T, "robber"); callTurn(T, "盗賊を動かす場所を選んでください"); }
+function robTargets(T, ti) {
+  var out = [];
+  GEO.tiles[ti].vs.forEach(function (v) { var o = T.V[v]; if (o && o.o !== T.turn && out.indexOf(o.o) < 0 && sum(T.players[o.o].res)) out.push(o.o); });
+  return out;
+}
+function moveRobber(T, ti) {
+  if (T.sub !== "robber" || ti === T.robber) return;
+  T.robber = ti;
+  say(T, cname(cur(T)) + " が盗賊を" + (T.tiles[ti].r < 0 ? "砂漠" : RES[T.tiles[ti].r][0] + " " + T.tiles[ti].n) + " のタイルへ動かしました", ccol(cur(T)));
+  T.robTo = robTargets(T, ti);
+  if (T.robTo.length > 1) { setSub(T, "steal"); return; }
+  steal(T, T.robTo.length ? T.robTo[0] : -1);
+}
+function steal(T, qi) {
+  var P = cur(T), Q = T.players[qi];
+  if (Q && sum(Q.res)) {
+    var bag = [];
+    Q.res.forEach(function (n, r) { for (var k = 0; k < n; k++) bag.push(r); });
+    var r = bag[rnd(bag.length)];
+    Q.res[r]--; P.res[r]++;
+    say(T, cname(P) + " が " + cname(Q) + " から資源を 1 枚うばいました", "#ff8a80");
+    if (!P.bot) msg(P.pid, "うばった資源: " + RES[r][0], "#ffd54f");
+    if (!Q.bot) { msg(Q.pid, "うばわれた資源: " + RES[r][0], "#ff8a80"); sound(Q.pid, "horrorAccent1", 0.4, 1.4); }
+  }
+  setSub(T, T.after);
+  checkWin(T);
+}
+function buyDev(T) {
+  var pi = T.turn, P = cur(T);
+  if (T.sub !== "main" || !T.deck.length || !has(P, COST.dev)) return;
+  give(T, pi, COST.dev, -1);
+  var k = T.deck.pop();
+  P.dev.push({ k: k, t: T.turnNo });
+  say(T, cname(P) + " が発展カードを買いました（残り " + T.deck.length + " 枚）", ccol(P));
+  if (!P.bot) { msg(P.pid, "引いたカード: " + DEV[k][0] + "（" + DEV[k][3].join("") + "）", "#ffd54f"); sound(P.pid, "rpgBookFlip1", 0.6, 1); }
+  T.dirty = true;
+  checkWin(T);
+}
+// 今そのカードを使えない理由。使えるなら null
+function devBad(T, pi, k) {
+  var P = T.players[pi], mine = P.dev.filter(function (d) { return d.k === k; });
+  if (k === 1) return "持っているだけで 1 点になります";
+  if (!mine.length) return "このカードは持っていません";
+  if (T.turn !== pi) return "自分の番に使えます";
+  if (T.sub !== "main" && !(T.sub === "roll" && k === 0)) return T.sub === "roll" ? "サイコロを振ったあとに使えます" : "今は使えません";
+  if (T.offer) return "交換の返事を待っています";
+  if (T.devUsed) return "発展カードは 1 ターンに 1 枚までです";
+  if (!mine.some(function (d) { return d.t < T.turnNo; })) return "買ったターンには使えません";
+  if (k === 2 && !spots(T, pi, "road").length) return "街道を建てられる場所がありません";
+  if (k === 3 && !sum(T.bank)) return "銀行に資源がありません";
+  return null;
+}
+// 発展カードを使う。a: 発見でもらう資源 / r: 独占する資源
+function useDev(T, k, a, r) {
+  var pi = T.turn, P = cur(T), i;
+  if (devBad(T, pi, k)) return false;
+  if (k === 3 && (!a || sum(a) !== Math.min(2, sum(T.bank)) || a.some(function (n, x) { return n > T.bank[x]; }))) return false;
+  if (k === 4 && !(r >= 0 && r < 5)) return false;
+  for (i = 0; i < P.dev.length; i++) if (P.dev[i].k === k && P.dev[i].t < T.turnNo) { P.dev.splice(i, 1); break; }
+  T.devUsed = true;
+  say(T, cname(P) + " が発展カード「" + DEV[k][0] + "」を使いました", ccol(P));
+  soundAll(T, "rpgBookFlip2", 0.5, 1);
+  if (k === 0) { P.knights++; awardArmy(T, pi); if (!checkWin(T)) toRobber(T, T.sub); }
+  else if (k === 2) { T.free = 2; setSub(T, "free"); }
+  else if (k === 3) { give(T, pi, a, 1); say(T, cname(P) + " が銀行からもらった資源: " + resText(a), ccol(P)); }
+  else {
+    var n = 0;
+    T.players.forEach(function (Q, qi) { if (qi !== pi) { n += Q.res[r]; P.res[r] += Q.res[r]; Q.res[r] = 0; } });
+    say(T, cname(P) + " が全員の" + RES[r][0] + "を独占しました（" + n + " 枚）", "#ff8a80");
+  }
+  T.dirty = true;
+  return true;
+}
+function freeRoad(T, id) {
+  build(T, T.turn, "road", id, true);
+  T.free--;
+  if (checkWin(T)) return;
+  if (T.free <= 0 || !spots(T, T.turn, "road").length) { T.free = 0; setSub(T, "main"); } else setSub(T, "free");
+}
+// 選んだ場所に建てる / 盗賊を動かす。kind: road settle city robber
+function place(T, pid, kind, id) {
+  var pi = T.turn;
+  if (T.sub === "setS" || T.sub === "setR") return placeSetup(T, id);
+  if (T.sub === "free") return freeRoad(T, id);
+  if (kind === "robber") return moveRobber(T, id);
+  if (T.sub !== "main" || !has(cur(T), COST[kind]) || spots(T, pi, kind).indexOf(id) < 0) return;
+  build(T, pi, kind, id);
+  checkWin(T);
+}
+function checkWin(T) {
+  if (T.phase !== "play" || points(T, T.turn) < T.rules.vp || T.sub === "setS" || T.sub === "setR") return false;
+  finish(T, T.turn);
+  return true;
+}
+function finish(T, wi) {
+  T.phase = "over"; T.sub = "over"; T.endAt = now() + C.resultMs; T.q = []; T.offer = null; T.disc = null; T.winner = wi;
+  var W = T.players[wi], order = T.players.map(function (P, i) { return i; }).sort(function (a, b) { return a === wi ? -1 : b === wi ? 1 : points(T, b) - points(T, a); });
+  T.rank = order;
+  say(T, "優勝: " + cname(W) + "  " + points(T, wi) + " 点", "#ffd54f");
+  say(T, order.map(function (i, k) { return k + 1 + "位 " + T.players[i].name + " " + points(T, i) + "点"; }).join("  "), "#ffd54f");
+  order.forEach(function (i, k) {
+    var P = T.players[i];
+    if (P.bot || !P.pid) return;
+    dbAdd(P.pid, "catan_play", 1);
+    if (!k) {
+      dbAdd(P.pid, "catan_win", 1);
+      if (reward()) msg(P.pid, "優勝コイン +" + reward() + "（所持 " + dbAdd(P.pid, "coins", reward()) + "）", "#ffd54f");
+    }
+    try { api.queueMiddleTextUpper(P.pid, k ? k + 1 + "位" : "優勝", 3000); } catch (e) {}
+    sound(P.pid, k ? "exp_levelup" : "crowdCheer", 0.6, 1);
+    if (H.rank) try { H.rank(P.pid, k, order.length); } catch (e2) {}
+  });
+  T.dirty = true;
+}
+function reset(T) {
+  T.players = []; T.q = []; T.offer = null; T.disc = null; T.dice = null; T.flash = null; T.log = []; T.V = {}; T.E = {};
+  T.phase = humans(T) ? "lobby" : "idle"; T.sub = "";
+  if (T.phase === "idle") { T.host = null; T.rules = defRules(); clearTable(T); } else makeBoard(T);
+  T.dirty = true;
+  changed();
+}
+function defRules() { return { vp: C.def.vp, turn: C.def.turn, bots: C.def.bots }; }
+
+// ---------------------------------------------------------------------
+// 7. Bot（時間切れの代打ちにも使う）
+// ---------------------------------------------------------------------
+var WORTH = [1, 1.05, 0.85, 1.15, 1.15];
+function income(T, pi) {
+  var g = zero();
+  T.tiles.forEach(function (t, ti) { if (t.r >= 0 && ti !== T.robber) GEO.tiles[ti].vs.forEach(function (v) { var o = T.V[v]; if (o && o.o === pi) g[t.r] += pips(t.n) * (o.city ? 2 : 1); }); });
+  return g;
+}
+function best(list, f) { var b = null, bs = -1e9; list.forEach(function (x) { var s = f(x) + Math.random() * 0.2; if (s > bs) { bs = s; b = x; } }); return b; }
+// 頂点の良さ: 出やすい目・まだ出ない資源・港
+function vertWorth(T, v, pi) {
+  var inc = income(T, pi), s = 0, seenR = {};
+  GEO.verts[v].ts.forEach(function (ti) {
+    var t = T.tiles[ti];
+    if (t.r < 0) return;
+    s += pips(t.n) * WORTH[t.r] + (inc[t.r] || seenR[t.r] ? 0 : 1.6);
+    seenR[t.r] = true;
+  });
+  T.ports.forEach(function (p) { if (p.a === v || p.b === v) s += p.r < 0 ? 1.2 : 0.5 + (inc[p.r] || 0) * 0.35; });
+  return s;
+}
+// 街道を伸ばす先の良さ
+function roadWorth(T, e, pi, from) {
+  var E = GEO.edges[e], b = 0;
+  [E.a, E.b].forEach(function (n) {
+    if (n === from || (T.V[n] && T.V[n].o !== pi) || (from === undefined && GEO.verts[n].es.some(function (x) { return T.E[x] && T.E[x].o === pi; }))) return;
+    if (farOk(n, T)) b = Math.max(b, vertWorth(T, n, pi));
+    GEO.verts[n].nb.forEach(function (m) { if (farOk(m, T) && m !== from && !T.E[edgeOf(n, m)]) b = Math.max(b, vertWorth(T, m, pi) * 0.7); });
+  });
+  return b;
+}
+function edgeOf(a, b) { return GEO.verts[a].es.filter(function (e) { return otherEnd(e, a) === b; })[0]; }
+function botRobber(T) {
+  var pi = T.turn, all = GEO.tiles.map(function (t, i) { return i; }).filter(function (i) { return i !== T.robber; });
+  return best(all, function (ti) {
+    var s = 0;
+    GEO.tiles[ti].vs.forEach(function (v) {
+      var o = T.V[v];
+      if (o) s += (o.o === pi ? -4 : 1 + 0.25 * points(T, o.o, true) + (sum(T.players[o.o].res) ? 0.5 : 0)) * (pips(T.tiles[ti].n) + 0.5) * (o.city ? 2 : 1);
+    });
+    return s;
+  });
+}
+function botVictim(T) { return best(T.robTo, function (i) { return points(T, i, true) * 2 + sum(T.players[i].res) * 0.5; }); }
+// 今ほしい物の順番（建てられる場所があるものだけ）
+function goals(T, pi) {
+  var g = [], set = spots(T, pi, "settle").length;
+  if (spots(T, pi, "city").length) g.push("city");
+  if (set) g.unshift("settle");
+  else if (countOf(T, pi, "settle") < LIMIT.settle && spots(T, pi, "road").length) g.push("road");
+  if (T.deck.length) g.push("dev");
+  if (!g.length || (set && sum(T.players[pi].res) > 7)) g.push("road");
+  return g;
+}
+function lack(P, cost) { return cost.map(function (n, r) { return Math.max(0, n - P.res[r]); }); }
+// その人にとっての 1 枚の価値: 次の目標に要る・手持ちが少ない・自分では出ないほど高い
+function worth(T, pi, r, held) {
+  var inc = income(T, pi)[r], w = held <= 0 ? 1.5 : held === 1 ? 1 : held === 2 ? 0.7 : 0.4;
+  goals(T, pi).slice(0, 2).forEach(function (g, k) { if (held < COST[g][r]) w += k ? 0.35 : 0.8; });
+  return w * (inc ? 1 : 1.2);
+}
+function autoDiscard(T, pi, n) {
+  var res = T.players[pi].res.slice(), out = zero();
+  while (n-- > 0) {
+    var r = best([0, 1, 2, 3, 4].filter(function (x) { return res[x] > 0; }), function (x) { return res[x] * 0.6 - worth(T, pi, x, res[x] - 1); });
+    res[r]--; out[r]++;
+  }
+  return out;
+}
+function botAnswer(T, pi) {
+  var o = T.offer, P = T.players[pi], gain = 0, loss = 0, r;
+  if (!has(P, o.get) || points(T, o.from, true) >= T.rules.vp - 2) return false; // もうすぐ勝つ人とは交換しない
+  for (r = 0; r < 5; r++) {
+    if (o.give[r]) gain += o.give[r] * worth(T, pi, r, P.res[r]);
+    if (o.get[r]) loss += o.get[r] * worth(T, pi, r, P.res[r] - o.get[r]);
+  }
+  return gain > loss * 1.05;
+}
+// 自分の番の Bot: 1 回呼ばれるごとに 1 つだけ行動する
+function botMain(T) {
+  var pi = T.turn, P = cur(T), i, g, L, r;
+  // 発展カード
+  if (!devBad(T, pi, 0) && (income(T, pi).join() !== incomeFree(T, pi).join() || P.knights >= 2 || Math.random() < 0.3)) return useDev(T, 0);
+  if (!devBad(T, pi, 2) && Math.random() < 0.7) return useDev(T, 2);
+  if (!devBad(T, pi, 4) && T.players.reduce(function (a, Q, k) { return a + (k === pi ? 0 : sum(Q.res)); }, 0) > 7) {
+    var others = zero();
+    T.players.forEach(function (Q, k) { if (k !== pi) income(T, k).forEach(function (n, x) { others[x] += n; }); }); // 手札は見えないので、よく出る資源から考える
+    return useDev(T, 4, null, best([0, 1, 2, 3, 4], function (x) { return others[x] + worth(T, pi, x, P.res[x]) * 3; }));
+  }
+  L = goals(T, pi);
+  if (!devBad(T, pi, 3)) for (i = 0; i < L.length; i++) {
+    g = lack(P, COST[L[i]]);
+    if (sum(g) > 0 && sum(g) <= 2 && L[i] !== "dev") {
+      while (sum(g) < Math.min(2, sum(T.bank))) { r = best([0, 1, 2, 3, 4].filter(function (x) { return T.bank[x] > g[x]; }), function (x) { return worth(T, pi, x, P.res[x] + g[x]); }); g[r]++; }
+      if (useDev(T, 3, g)) return;
+    }
+  }
+  // 建てる
+  var pay = function (k) { return has(P, COST[k]); };
+  if (pay("city") && (L = spots(T, pi, "city")).length) return botBuild(T, "city", best(L, function (v) { return vertWorth(T, v, pi); }));
+  if (pay("settle") && (L = spots(T, pi, "settle")).length) return botBuild(T, "settle", best(L, function (v) { return vertWorth(T, v, pi); }));
+  L = goals(T, pi);
+  if (pay("road") && (L.indexOf("road") >= 0 || (P.res[0] > 2 && P.res[1] > 2))) {
+    var R = spots(T, pi, "road"), e = R.length ? best(R, function (x) { return roadWorth(T, x, pi); }) : null;
+    if (e !== null && (roadWorth(T, e, pi) > 3 || Math.random() < 0.25)) return botBuild(T, "road", e);
+  }
+  if (pay("dev") && T.deck.length && (L[0] === "dev" || sum(P.res) > 5 || Math.random() < 0.5)) { buyDev(T); return; }
+  // 足りない物を銀行・港、ほかの人と交換してそろえる
+  for (i = 0; i < L.length; i++) {
+    var miss = lack(P, COST[L[i]]), m = sum(miss), spare = P.res.map(function (n, x) { return Math.max(0, n - COST[L[i]][x]); });
+    if (!m || m > 2) continue;
+    r = miss.indexOf(Math.max.apply(null, miss));
+    var from = [0, 1, 2, 3, 4].filter(function (x) { return x !== r && spare[x] >= rate(T, pi, x); });
+    if (from.length && T.bank[r]) {
+      var x0 = best(from, function (x) { return spare[x] - rate(T, pi, x); }), a = zero(), b = zero();
+      a[x0] = rate(T, pi, x0); b[r] = 1;
+      return doBank(T, pi, a, b);
+    }
+    var any = [0, 1, 2, 3, 4].filter(function (x) { return x !== r && spare[x] > 0; });
+    if (!T.asked && any.length && m === 1 && T.players.some(function (Q, k) { return k !== pi && sum(Q.res) > 0; }) && Math.random() < 0.6) {
+      T.asked = true; // 提案は 1 ターンに 1 回だけ
+      var y = best(any, function (x) { return spare[x]; }), ga = zero(), wa = zero();
+      ga[y] = spare[y] > 2 ? 2 : 1; wa[r] = 1;
+      if (propose(T, pi, ga, wa)) return;
+    }
+  }
+  endTurn(T);
+}
+function incomeFree(T, pi) { var k = T.robber, g; T.robber = -1; g = income(T, pi); T.robber = k; return g; } // 盗賊がいないときの収入
+function botBuild(T, kind, id) { build(T, T.turn, kind, id); checkWin(T); }
+// 今の場面を 1 つ進める（Bot の番と、時間切れの人の代わり）
+function auto(T, isBot) {
+  var pi = T.turn, L;
+  switch (T.sub) {
+    case "setS": return placeSetup(T, best(spots(T, pi, "settle", true), function (v) { return vertWorth(T, v, pi); }));
+    case "setR": return placeSetup(T, best(spots(T, pi, "road", T.setV), function (e) { return roadWorth(T, e, pi, T.setV); }));
+    case "roll":
+      if (isBot && !devBad(T, pi, 0) && income(T, pi).join() !== incomeFree(T, pi).join()) return useDev(T, 0); // 自分のタイルに盗賊がいる
+      return doRoll(T);
+    case "robber": return moveRobber(T, botRobber(T));
+    case "steal": return steal(T, botVictim(T));
+    case "free":
+      L = spots(T, pi, "road");
+      if (!L.length) { T.free = 0; return setSub(T, "main"); }
+      return freeRoad(T, best(L, function (e) { return roadWorth(T, e, pi); }));
+    case "main": return isBot ? botMain(T) : endTurn(T);
+  }
+}
+function toBot(T, pi) {
+  var P = T.players[pi], pid = P.pid;
+  say(T, P.name + " は時間切れが続いたので Bot に交代します", "#ffcc80");
+  stand(pid, "時間切れ");
+}
+function timers(T) {
+  var t = now(), P = cur(T), i;
+  while (T.q.length && T.q[0].at <= t && T.phase === "play") T.q.shift().fn();
+  if (T.phase !== "play" || T.q.length) return;
+  if (T.sub === "discard") {
+    for (i in T.disc) {
+      var Q = T.players[i];
+      if (Q.bot ? t >= T.botAt : t >= T.discEnd) {
+        if (!Q.bot) msg(Q.pid, "時間切れのため、自動で捨てました", "#ffcc80");
+        discard(T, Number(i), autoDiscard(T, Number(i), T.disc[i]));
+        return;
+      }
+    }
+    return;
+  }
+  if (T.offer) {
+    var o = T.offer;
+    if (t >= o.until || (!P.bot && t >= T.deadline)) return endOffer(T, "返事の時間が終わりました");
+    if (t < o.botAt) return;
+    for (i in o.st) if (o.st[i] === "wait" && T.players[i].bot) { o.botAt = t + 500; answer(T, Number(i), botAnswer(T, Number(i))); return; }
+    return;
+  }
+  if (P.bot) {
+    if (t < T.botAt) return;
+    T.botAt = t + C.botDelayMs;
+    auto(T, true);
+    T.dirty = true;
+    return;
+  }
+  if (!T.rush && t >= T.deadline) {
+    T.rush = true;
+    if (++P.timeouts >= C.maxTimeouts) return toBot(T, T.turn);
+    msg(P.pid, "時間切れのため、自動でターンを終わります（続くと Bot に交代します）", "#ffcc80");
+  }
+  if (T.rush) auto(T, false);
+}
+
+// ---------------------------------------------------------------------
+// 8. メッシュ（上限の管理・見える人の制御）
+// ---------------------------------------------------------------------
+var COUNT = 0, MESHES = {}, PRIV = {}, TAGKEY = {}, HIT = {}, VISKEY = {}, FULL = false;
+// あと何体作れるか（ほかのゲームの分を引いた残り）
+function room() { var o = 0; try { o = H.others ? H.others() : 0; } catch (e) {} return Math.min(C.maxMeshes, C.lobbyCap - o) - COUNT; }
+function meshY(y, h) { return H.anchor === "bottom" ? y : y + h / 2; }
+function boxOpts(z, col) { return { width: z[0], height: z[1], depth: z[2], diffuseColor: col, emissiveColor: col.map(function (c) { return Math.round(c * C.glow); }) }; }
+// z: [幅, 高さ, 奥行き]、look: RGB か ブロック名、p: [x, 底の y, z]、pid: この人だけに見せる
+function mk(z, look, p, pid) {
+  if (room() <= 0) { FULL = true; return null; }
+  var id = null;
+  try {
+    id = typeof look === "string" ? api.attemptCreateMeshEntity("BloxdBlock", { blockName: look, size: z }, "") : api.attemptCreateMeshEntity("Box", boxOpts(z, look), "");
+  } catch (e) { id = null; }
+  if (id === null || id === undefined) { FULL = true; return null; }
+  COUNT++;
+  MESHES[id] = true;
+  if (pid) PRIV[id] = pid;
+  mov(id, p, z[1]);
+  try { api.setTargetedPlayerSettingForEveryone(id, "canAttack", false, true); } catch (e2) {}
+  pids().forEach(function (q) { if (!sees(q, id)) setSee(q, id, false); });
+  return id;
+}
+function mov(id, p, h) { if (id !== null) try { api.setPosition(id, p[0], meshY(p[1], h), p[2]); } catch (e) {} }
+function del(id) {
+  if (id === null || id === undefined || !MESHES[id]) return;
+  try { api.deleteMeshEntity(id); } catch (e) {}
+  delete MESHES[id]; delete PRIV[id]; delete TAGKEY[id]; delete HIT[id];
+  COUNT = Math.max(0, COUNT - 1);
+}
+function setHit(id, k) {
+  if (id === null) return;
+  var isNew = !HIT[id];
+  HIT[id] = k;
+  if (isNew) try { api.setTargetedPlayerSettingForEveryone(id, "interactable", true, true); api.setTargetedPlayerSettingForEveryone(id, "interactionPrompt", "選ぶ", true); } catch (e) {}
+}
+// 1 行の名札。幅 w に収まるいちばん大きい文字にする
+function emLen(s) { var n = 0; for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); n += c === 32 ? 0.3 : c < 256 ? 0.62 : 1; } return n; }
+function tag(id, parts, bg, w, max) {
+  if (id === null) return;
+  var X = C.text, n = 0, o = null;
+  if (parts) {
+    parts.forEach(function (p) { n += emLen(p.str); });
+    var px = Math.round(Math.max(X.min, Math.min(max || X.max, (w - X.pad) / (Math.max(0.6, n) * X.unit))));
+    o = { content: parts.map(function (p) { return { str: p.str, style: { color: p.style.color, fontWeight: "700", fontSize: px + "px" } }; }), backgroundColor: bg };
+  }
+  var k = JSON.stringify(o);
+  if (TAGKEY[id] === k) return;
+  TAGKEY[id] = k;
+  try { api.setTargetedPlayerSettingForEveryone(id, "nameTagInfo", o, true); } catch (e) {}
+}
+function canSee(pid) { return !!tableOf(pid) || !(H.otherSeated && H.otherSeated(pid)); }
+function sees(pid, id) { return canSee(pid) && (!PRIV[id] || PRIV[id] === pid); }
+function setSee(pid, id, v) { try { api.setOtherEntitySetting(pid, id, "canSee", v); } catch (e) {} }
+function refreshVis() {
+  pids().forEach(function (pid) {
+    var key = canSee(pid) ? "1" : "0";
+    if (VISKEY[pid] === key) return;
+    VISKEY[pid] = key;
+    for (var id in MESHES) setSee(pid, id, sees(pid, id));
+  });
+}
+// 盤の上の位置（u: 右, v: 手前, h: 盤の面からの高さ）→ ワールド座標
+function at(T, u, v, h) { return [T.cx + u, T.oy + 1 + (h || 0), T.cz - v]; }
+// 名札はメッシュより少し上・奥に出るので、(u, v) に重なって見えるようにずらした位置
+function lab(T, u, v, h) {
+  var K = C.camera, k = C.text.lift / (K.height - 1);
+  return at(T, u - u * k, v + (K.back - v) * k + C.text.back, h);
+}
+function mkText(T, u, v, h, pid) { return mk([0.04, 0.02, 0.04], pid ? B.mark2 : B.mark, lab(T, u, v, h), pid); }
+
+// ---------------------------------------------------------------------
+// 9. 盤と駒を描く
+// ---------------------------------------------------------------------
+var BC = {};
+function setB(x, y, z, name) {
+  var k = x + "," + y + "," + z;
+  if (BC[k] === name) return;
+  try { api.setBlock(x, y, z, name); BC[k] = name; } catch (e) {}
+}
+// 盤のまわりのボタンを置く範囲（u, v の最小・最大）
+var MAT = { u0: -15, u1: 12, v0: -8, v1: 11 };
+function onMat(T, x, z) { return x >= T.cx + MAT.u0 && x < T.cx + MAT.u1 && z >= T.cz - MAT.v1 && z < T.cz - MAT.v0; }
+function seatAt(T, x, z) { for (var s = 0; s < T.seatPos.length; s++) if (Math.floor(T.seatPos[s][0]) === x && Math.floor(T.seatPos[s][2]) === z) return s; return -1; }
+function initTables() {
+  resolveBlocks();
+  (CFG.catanTables || []).forEach(function (d, i) {
+    var b = d.base || (i ? null : H.layout ? H.layout() : null);
+    if (!b) return;
+    var T = {
+      i: TB.length, name: d.name || C.title, bx: b[0], oy: b[1], bz: b[2], cx: b[0] + 6, cz: b[2] + 6, ready: false,
+      seats: [null, null, null, null], host: null, phase: "idle", sub: "", rules: defRules(), players: [], q: [], log: [], V: {}, E: {}, tiles: [], ports: [],
+      land: [], landKey: null, num: [], names: [], pm: {}, pub: {}, turn: 0, lod: 0, dirty: true,
+    };
+    // 座席: 奥に 2 つ、手前に 2 つ（ボタンに体が重ならないよう、少し離す）
+    T.seatPos = (d.seats || [[-4, -9.5], [4, -9.5], [-4, 12.5], [4, 12.5]].map(function (s) { return [T.cx + s[0] + 0.5, T.oy + 1, T.cz - s[1]]; })).slice(0, 4);
+    TB.push(T);
+  });
+}
+function buildTable(T) {
+  try { if (api.getBlock(T.bx, T.oy, T.bz) === "Unloaded") return; } catch (e) { return; }
+  for (var x = T.cx + MAT.u0; x < T.cx + MAT.u1; x++) for (var z = T.cz - MAT.v1; z < T.cz - MAT.v0; z++) {
+    var dx = Math.max(T.bx - x, x - T.bx - 11), dz = Math.max(T.bz - z, z - T.bz - 11), d = Math.max(dx, dz);
+    for (var y = T.oy + 1; y <= T.oy + 3; y++) setB(x, y, z, "Air");
+    setB(x, T.oy, z, d <= 0 ? B.sea : d === 1 ? B.frame : B.mat);
+  }
+  T.seatPos.forEach(function (s, i) { setB(Math.floor(s[0]), Math.floor(s[1]) - 1, Math.floor(s[2]), B.p[i]); }); // 席の色 = プレイヤーの色
+  T.ready = true;
+}
+// だれもいない間の飾りと、混んでいるときのタイル: メッシュの代わりに、本物のブロックで島を描く（ふだんは海に戻す）
+function island(T, on, live) {
+  var look = "0213432104512340210";
+  [3, 4, 5, 4, 3].forEach(function (n, r) {
+    for (var i = 0; i < n; i++) {
+      var q0 = [0, 3, 7, 12, 16][r] + i, k = !live ? Number(look.charAt(q0)) : T.tiles[q0].r < 0 ? 5 : T.tiles[q0].r, x = T.cx - n + 2 * i, z = T.cz + 3 - 2 * r;
+      for (var q = 0; q < 4; q++) setB(x + (q & 1), T.oy, z + (q >> 1), on ? B["isle" + k] : B.sea);
+    }
+  });
+}
+// 六角形 1 枚: 幅のちがう箱を重ねて、ななめの辺を段で表す（メッシュは回せないため）
+var STEPS = [[[2.02, 1.22], [1.35, 1.88], [0.68, 2.25]], [[2.02, 1.27], [1.1, 2.06]], []];
+function drawLand(T) {
+  var key = T.phase === "idle" ? "" : T.boardNo + ":" + T.lod;
+  if (T.landKey === key) return;
+  T.landKey = key;
+  T.land.concat(T.num, T.names).forEach(del);
+  T.land = []; T.num = []; T.names = [];
+  island(T, !key || T.lod > 1, !!key);
+  if (!key) return;
+  T.tiles.forEach(function (t, i) {
+    var G = GEO.tiles[i], col = t.r < 0 ? DESERT[2] : RES[t.r][2];
+    STEPS[T.lod].forEach(function (s, k) { T.land.push(mk([s[0], 0.08 + 0.004 * k, s[1]], col, at(T, G.u, G.v))); });
+    T.num[i] = t.n || T.lod ? mkText(T, G.u, G.v + (T.lod ? 0 : 0.2), 0.1) : null;
+    T.names[i] = T.lod ? null : mkText(T, G.u, G.v - (t.n ? 0.66 : 0.1), 0.1);
+    // 資源の小さな飾り（木・れんが・羊・干し草・岩・サボテン）
+    var D = t.r < 0 ? DESERT[5] : RES[t.r][5];
+    if (!T.lod) T.land.push(mk(D.slice(1), pickBlock([D[0]]), at(T, G.u - 0.66, G.v + 0.34, 0.08)));
+  });
+  T.ports.forEach(function (p) {
+    var E = GEO.edges[p.e], G = GEO.tiles[E.ts[0]], nu = E.u - G.u, nv = E.v - G.v, two = p.r >= 0, u = E.u + nu * (Math.abs(nu) > 0.9 ? 0.72 : 0.75), v = E.v + nv * 0.95, R = two ? RES[p.r] : null, id;
+    if (two && T.lod > 1) { id = mkText(T, u, v, 0.05); T.land.push(id); tag(id, [S(R[0] + " ", R[3]), S("2:1")], R[4], 2.1, 32); }
+    else if (two) {
+      id = mkText(T, u, v - 0.3, 0.05); T.land.push(id); tag(id, [S(R[0], R[3])], R[4], 1.4, 32);
+      id = mkText(T, u, v + 0.3, 0.05); T.land.push(id); tag(id, [S("2:1")], R[4], 1.4, 34);
+    } else { id = mkText(T, u, v, 0.05); T.land.push(id); tag(id, [S("3:1")], "#14324a", 1.4, 38); }
+    // 港につながる 2 つの頂点へ桟橋を出す
+    if (!T.lod) [p.a, p.b].forEach(function (a) { var q = GEO.verts[a]; T.land.push(mk([0.22, 0.07, 0.22], B.pier, at(T, q.u + (u - q.u) * 0.26, q.v + (v - q.v) * 0.26))); });
+  });
+}
+// 数字と資源の名前。6 と 8 は赤、出た目のタイルは光らせ、盗賊のいるタイルは「盗賊」と出す
+function drawNumbers(T) {
+  if (T.phase === "idle") return;
+  var fl = T.flash && T.flash.until > now() ? T.flash.n : 0;
+  T.tiles.forEach(function (t, i) {
+    var rob = T.phase !== "lobby" && T.robber === i, R = t.r < 0 ? DESERT : RES[t.r], hot = pips(t.n) === 5, on = fl && t.n === fl && !rob;
+    var nm = rob ? S("盗賊", "#ff9d94") : S(R[0], R[3]);
+    if (T.names[i]) tag(T.names[i], [nm], rob ? "#000000" : R[4], 1.32, 40);
+    if (T.num[i]) tag(T.num[i], t.n ? (T.lod ? [nm, S(" ")] : []).concat([S(t.n, on ? "#ffff66" : hot ? "#ff6f61" : "#ffffff")]) : [nm], on ? "#8a4b00" : "#15191d", T.lod ? 1.9 : 1.3, T.lod ? 36 : hot ? 58 : 40 + 3 * pips(t.n));
+  });
+}
+// 街道・開拓地・都市・盗賊。今あるべき物と比べて、違う所だけ作り直す
+function drawPieces(T) {
+  var want = {}, k;
+  function piece(key, sig, parts) { want[key] = { sig: sig, parts: parts }; }
+  if (T.phase === "play" || T.phase === "over") {
+    for (k in T.E) roadParts(T, Number(k), piece);
+    for (k in T.V) houseParts(T, Number(k), piece);
+    var G = GEO.tiles[T.robber], c = B.robber, u = G.u + 0.62, v = G.v + 0.36;
+    piece("rob", T.robber, T.lod ? [[[0.42, 0.7, 0.42], c, at(T, u, v)]] : [[[0.46, 0.14, 0.46], c, at(T, u, v)], [[0.26, 0.5, 0.26], c, at(T, u, v, 0.14)], [[0.34, 0.26, 0.34], c, at(T, u, v, 0.6)]]);
+  }
+  for (k in T.pm) if (!want[k] || want[k].sig !== T.pm[k].sig) { T.pm[k].ids.forEach(del); delete T.pm[k]; }
+  for (k in want) if (!T.pm[k]) {
+    var ids = want[k].parts.map(function (p) { return mk(p[0], p[1], p[2]); });
+    if (ids.some(function (x) { return x === null; })) { ids.forEach(del); continue; } // 足りないときは次の描画でやり直す
+    T.pm[k] = { sig: want[k].sig, ids: ids };
+  }
+}
+function roadParts(T, e, piece) {
+  var E = GEO.edges[e], a = GEO.verts[E.a], b = GEO.verts[E.b], o = T.E[e].o, c = B.p[T.players[o].c], parts = [];
+  if (Math.abs(a.u - b.u) < 0.1) parts.push([[0.2, 0.2, 0.84], c, at(T, E.u, E.v, 0.08)]);
+  else (T.lod ? [[0.5, 0.62, 0.34]] : [[0.22, 0.32, 0.2], [0.5, 0.32, 0.2], [0.78, 0.32, 0.2]]).forEach(function (q) {
+    parts.push([[q[1], 0.2, q[2]], c, at(T, a.u + (b.u - a.u) * q[0], a.v + (b.v - a.v) * q[0], 0.08)]);
+  });
+  piece("e" + e, o + ":" + T.lod, parts);
+}
+function houseParts(T, v, piece) {
+  var q = GEO.verts[v], o = T.V[v], c = B.p[T.players[o.o].c], P = function (du, dv, h) { return at(T, q.u + du, q.v + dv, 0.08 + h); };
+  var parts = o.city
+    ? T.lod > 1 ? [[[0.6, 0.7, 0.44], c, P(0, 0, 0)]] : [[[0.66, 0.34, 0.44], c, P(0, 0, 0)], [[0.3, 0.62, 0.36], c, P(0.18, 0, 0.3)]].concat(T.lod ? [] : [[[0.18, 0.1, 0.24], B.robber, P(0.18, 0, 0.92)], [[0.2, 0.08, 0.3], B.robber, P(-0.17, 0, 0.34)]])
+    : [[[0.42, 0.32, 0.42], c, P(0, 0, 0)]].concat(T.lod ? [] : [[[0.24, 0.2, 0.42], c, P(0, 0, 0.32)]]);
+  piece("v" + v, o.o + (o.city ? "c" : "s") + T.lod, parts);
+}
+
+// 全員に見える文字: いちばん上の案内板とサイコロ
+var ROLLV = { u: 8.15, v: 4.6 };
+function drawPublic(T) {
+  var L = {}, t = now();
+  function text(k, u, v, w, parts, bg, max, h) { L[k] = { u: u, v: v, w: w, parts: parts, bg: bg, max: max, h: h || 0.1 }; }
+  if (T.phase === "idle") {
+    // 立っている人が横から読むので、縦に並べて浮かせる
+    text("a", 0, 0, 9, [S(T.name, "#ffd54f")], "#14324a", 90, 2.4);
+    text("b", 0, 0, 12, [S("盤をクリックして座る", "#ffffff"), S("（2〜4 人・1 人でも Bot と遊べる）", "#b9d6ea")], "#14324a", 50, 1.2);
+  } else {
+    text("a", 0, -6.5, 17, guide(T), "#10202c", 58);
+    if (T.dice && T.phase !== "lobby") {
+      var roll = T.rolling > t, d = roll ? [1 + rnd(6), 1 + rnd(6)] : T.dice;
+      text("s", ROLLV.u, ROLLV.v - 2.15, 4, [S(roll ? "・・・" : d[0] + d[1], !roll && d[0] + d[1] === 7 ? "#ff8a80" : "#ffe57a")], "#15191d", 190);
+      text("d0", ROLLV.u - 0.85, ROLLV.v, 1.8, [S(d[0])], "#a11d26", 120);
+      text("d1", ROLLV.u + 0.85, ROLLV.v, 1.8, [S(d[1])], "#a11d26", 120);
+    }
+  }
+  var k, m;
+  for (k in T.pub) if (!L[k]) { del(T.pub[k].id); (T.pub[k].box || []).forEach(del); delete T.pub[k]; }
+  for (k in L) {
+    m = T.pub[k];
+    if (!m || m.at !== [L[k].u, L[k].v, L[k].h].join()) {
+      if (m) del(m.id);
+      m = T.pub[k] = { at: [L[k].u, L[k].v, L[k].h].join(), id: mkText(T, L[k].u, L[k].v, L[k].h) };
+      if (m.id === null) { delete T.pub[k]; continue; }
+    }
+    tag(m.id, L[k].parts, L[k].bg, L[k].w, L[k].max);
+  }
+}
+function secs(ms) { return Math.max(0, Math.ceil((ms - now()) / 1000)); }
+// 今することの短い説明
+function guide(T) {
+  if (T.phase === "lobby") return [S(T.name, "#ffd54f"), S("  参加 " + humans(T) + " 人 + Bot " + botsOf(T) + " 人  "), S("ホストが「ゲーム開始」を押すと始まります", "#a5d6a7")];
+  if (T.phase === "over") return [S("優勝  ", "#ffd54f"), S(cname(T.players[T.winner]), ccol(T.players[T.winner])), S("  " + points(T, T.winner) + " 点", "#ffd54f")];
+  var P = cur(T), a = [S(cname(P), ccol(P)), S(" の番  ")];
+  if (T.sub === "discard") return [S("7 が出た  ", "#ff8a80"), S(Object.keys(T.disc).map(function (i) { return T.players[i].name; }).join("・") + " が捨てるカードを選んでいます", "#ffffff"), S("  残り " + secs(T.discEnd), "#ffd54f")];
+  a.push(S(T.offer ? "交換の返事を待っています" : { setS: "開拓地を置く", setR: "街道を置く", roll: "サイコロを振る", wait: "サイコロ", robber: "盗賊を動かす", steal: "うばう相手を選ぶ", main: "建設・交換", free: "無料の街道を置く（あと " + T.free + " 本）" }[T.sub] || "", "#a5d6a7"));
+  if (!P.bot) a.push(S("  残り " + secs(T.offer ? Math.min(T.offer.until, T.deadline) : T.deadline), "#ffd54f"));
+  return a;
+}
+// 卓のメッシュを全部消す（だれもいなくなったとき）
+function clearTable(T) {
+  T.land.concat(T.num, T.names).forEach(del);
+  T.land = []; T.num = []; T.names = []; T.landKey = null;
+  for (var k in T.pm) T.pm[k].ids.forEach(del);
+  for (k in T.pub) del(T.pub[k].id);
+  T.pm = {}; T.pub = {}; T.lod = 0;
+}
+// 盤の細かさ。0: 全部 / 1: 飾りなし / 2: タイルは本物のブロック、ボタンは文字だけ。ほかの卓が混んでいるほど簡単にして、メッシュを譲る
+function setLod(T, n) { if (T.phase !== "idle" && T.lod !== n) { T.lod = n; T.dirty = true; changed(); } }
+function shrink() {
+  FULL = false;
+  TB.forEach(function (T) { setLod(T, Math.min(2, T.lod + 1)); });
+}
+function level() { var o = H.others ? H.others() : 0; return o > C.others[1] ? 2 : o > C.others[0] ? 1 : 0; }
+// 0.5 秒ごと: 混み具合が続いたら細かさを変える（減らすのは早く、戻すのはゆっくり）
+function crowd(T, ms) {
+  var n = level();
+  if (T.phase === "idle" || n === T.lod) { T.lodMs = 0; return; }
+  T.lodMs = (T.lodMs || 0) + ms;
+  if (T.lodMs < (n > T.lod ? 1000 : 12000)) return;
+  T.lodMs = 0;
+  setLod(T, n);
+}
+
+// ---------------------------------------------------------------------
+// 10. 手元の操作 UI（本人にだけ見える 3D ボタン）
+// ---------------------------------------------------------------------
+var UI = {}; // pid -> { items, zones, key, mode, page, sel, give, get, pick, dev }
+var COL = { go: [46, 150, 74], act: [44, 96, 176], warn: [186, 58, 50], plain: [84, 96, 108], off: [58, 62, 68], panel: [22, 34, 46] };
+var CHIP = { go: "#1d6b34", act: "#1f4f94", warn: "#8c2720", plain: "#3b4650", off: "#2a2f34", sel: "#c2410c", num: "#5b1a86" };
+var PV = { u: -10.2, w: 6.8, v0: -6, d: 12 }; // 左の表（場所・大きさ）
+var ROW = { act: 6.95, hand: 8.45 };              // 手前の段: 行動ボタン / 手札
+var PER = 30; // 候補の番号を 1 ページに出す数
+
+function uiOf(pid) { return UI[pid] || (UI[pid] = { items: {}, zones: [], key: "", mode: "" }); }
+function setMode(U, m) { U.mode = m; U.page = 0; U.sel = -1; U.give = zero(); U.get = zero(); U.pick = zero(); }
+// 今、番号で選ぶ場面なら { kind, list }。list は画面の上から順（左から右）に並べる
+function choices(T, pid, U) {
+  if (T.phase !== "play" || T.offer) return null;
+  var pi = playerIn(T, pid), kind = null, list, G;
+  if (pi !== T.turn || pi < 0) return null;
+  if (T.sub === "setS") { kind = "settle"; list = spots(T, pi, "settle", true); }
+  else if (T.sub === "setR") { kind = "road"; list = spots(T, pi, "road", T.setV); }
+  else if (T.sub === "free") { kind = "road"; list = spots(T, pi, "road"); }
+  else if (T.sub === "robber") { kind = "robber"; list = GEO.tiles.map(function (t, i) { return i; }).filter(function (i) { return i !== T.robber; }); }
+  else if (T.sub === "main" && COST[U.mode] && U.mode !== "dev") { kind = U.mode; list = spots(T, pi, kind); }
+  if (!kind) return null;
+  G = kind === "robber" ? GEO.tiles : kind === "road" ? GEO.edges : GEO.verts;
+  list.sort(function (a, b) { return Math.abs(G[a].v - G[b].v) > 0.05 ? G[a].v - G[b].v : G[a].u - G[b].u; });
+  return { kind: kind, list: list, G: G, forced: T.sub !== "main" };
+}
+// 押せない理由（建設ボタン用）
+function buildBad(T, pi, kind) {
+  var P = T.players[pi], miss = lack(P, COST[kind]);
+  if (kind !== "dev" && countOf(T, pi, kind) >= LIMIT[kind]) return KIND_JA[kind] + "はもう全部使いました（" + LIMIT[kind] + " 個まで）";
+  if (kind === "dev" && !T.deck.length) return "発展カードは売り切れです";
+  if (sum(miss)) return "資源が足りません: " + resText(miss);
+  if (kind !== "dev" && !spots(T, pi, kind).length) return kind === "city" ? "都市にできる開拓地がありません" : kind === "settle" ? "建てられる場所がありません（自分の街道の先で、ほかの開拓地から 2 辺以上はなれた所だけ）" : "街道をのばせる場所がありません";
+  return null;
+}
+// その人に出す物の一覧。{ k, u, v, w, d, box, lines: [{ p: 文字, v: ずれ, max }], bg, hit, off }
+function layout(T, pid, U) {
+  var L = [], pi = playerIn(T, pid), P = pi >= 0 ? T.players[pi] : null, host = T.host === pid, i, r;
+  function add(k, u, v, w, d, o) { o.k = k; o.u = u; o.v = v; o.w = w; o.d = d; L.push(o); return o; }
+  // 箱つきの大きいボタン（1〜2 行）
+  function big(k, u, v, w, d, c, a, b, off) {
+    var tc = off ? "#aeb8c0" : "#ffffff", ln = [{ p: [S(a, tc)], v: b ? -0.35 : 0, max: b ? 44 : 54 }];
+    if (b) ln.push({ p: typeof b === "string" ? [S(b, off ? "#aeb8c0" : "#ffe57a")] : b, v: 0.36, max: 33 });
+    return add(k, u, v, w, d, { box: COL[off ? "off" : c], lines: ln, bg: off ? CHIP.off : CHIP[c], hit: k, off: off || "" });
+  }
+  // 文字だけの小さいボタン・説明
+  function chip(k, u, v, w, d, c, text, max, off) { return add(k, u, v, w, d, { lines: [{ p: [S(text, off ? "#aeb8c0" : "#ffffff")], v: 0, max: max || 44 }], bg: CHIP[off ? "off" : c], hit: k, off: off || "" }); }
+  function note(k, u, v, w, parts, max, bg) { return add("t:" + k, u, v, w, 1, { lines: [{ p: typeof parts === "string" ? [S(parts)] : parts, v: 0, max: max || 40 }], bg: bg || "#16222e" }); }
+  function panel(title, col) { add("panel", PV.u, PV.v0 + PV.d / 2, PV.w, PV.d, { box: COL.panel, lines: [], low: true }); note("title", PV.u, PV.v0 + 0.62, PV.w - 0.2, [S(title, col || "#ffd54f")], 46); }
+  // 資源ごとの行。cols: [{ key, a: 枚数の並び, max: 上限の並び }]（－ 枚数 ＋）
+  function resRows(v0, cols, label) {
+    for (var x = 0; x < 5; x++) {
+      var v = v0 + x * 1.22, u0 = PV.u - PV.w / 2;
+      note("r" + x, u0 + 0.92, v, 1.8, label(x), 38, RES[x][4]);
+      cols.forEach(function (c, ci) {
+        var u = u0 + 1.88 + ci * 2.45 + (cols.length < 2 ? 1.1 : 0), n = c.a[x];
+        chip(c.key + "-:" + x, u + 0.35, v, 0.8, 1.12, "plain", "－", 40, n ? "" : "0 枚です");
+        note(c.key + x, u + 1.18, v, 0.9, [S(n, n ? "#ffe57a" : "#c3ccd3")], 50);
+        chip(c.key + "+:" + x, u + 2.02, v, 0.8, 1.12, "act", "＋", 40, n < c.max[x] ? "" : "これ以上は増やせません");
+      });
+    }
+  }
+  // ---- 左下: 遊び方・席を立つ ----
+  chip("help", -12.75, ROW.hand, 1.6, 1.1, "plain", "遊び方", 34);
+  chip("leave", -11, ROW.hand, 1.85, 1.1, U.leaveAt > now() ? "warn" : "plain", U.leaveAt > now() ? "本当に？" : "席を立つ", 34);
+
+  // ---- 開始前: ルール ----
+  if (T.phase === "lobby") {
+    var only = host ? "" : "ルールを変えられるのはホストだけです", h = humans(T), n = botsOf(T);
+    panel("ルール設定");
+    [["vp", "目標勝利点", C.vpOpts, "点", T.rules.vp], ["turn", "1 ターンの制限時間", C.turnOpts, "秒", T.rules.turn], ["bots", "Bot の人数", C.botOpts, "人", n]].forEach(function (o, k) {
+      note("o" + k, PV.u, -4.1 + k * 2.75, 6.5, o[1], 38);
+      var w = 6.6 / o[2].length;
+      o[2].forEach(function (x, j) {
+        var on = x === o[4], bad = o[0] === "bots" && (h + x < 2 || h + x > 4) ? "合計が 2〜4 人になるように選んでください" : only && !on ? only : "";
+        chip("o:" + o[0] + ":" + x, PV.u + (j - (o[2].length - 1) / 2) * w, -2.85 + k * 2.75, w - 0.12, 1.15, on ? "sel" : "act", x + (o[2].length > 4 ? "" : o[3]), 44, on ? "" : bad);
+      });
+    });
+    note("sum", PV.u, 4.15, 6.5, [S("合計 " + (h + n) + " 人", "#ffffff"), S("  参加費なし", "#a5d6a7")], 38);
+    note("win", PV.u, 5.15, 6.5, [S("優勝すると " + reward() + " コイン", "#ffd54f")], 38);
+    big("start", 0, ROW.act + 0.2, 7, 1.7, "go", "ゲーム開始", null, host ? "" : "ホストが押すと始まります");
+    return L;
+  }
+  if (T.phase === "over") {
+    panel("結果");
+    T.rank.forEach(function (x, k) { note("k" + k, PV.u, -4 + k * 1.3, 6.5, [S(k + 1 + "位  ", "#ffd54f"), S(T.players[x].name, ccol(T.players[x])), S("  " + points(T, x) + " 点")], 42); });
+    note("next", PV.u, 3, 6.5, "このあと、もう一度遊べます", 34);
+    return L;
+  }
+  if (!P) return L;
+
+  // ---- 手札（資源 5 種類 + 持っている発展カード） ----
+  var devs = [0, 2, 3, 4, 1].map(function (k) { return [k, P.dev.filter(function (d) { return d.k === k; }).length]; }).filter(function (d) { return d[1]; });
+  var mine = pi === T.turn && !T.offer, main = mine && T.sub === "main", u = -(5 * 1.86 + devs.length * 2.3) / 2;
+  if (devs.length > 3) u = -9.95; // 左下のボタンに重ならないようにする
+  for (r = 0; r < 5; r++, u += 1.86) add("card:" + r, u + 0.93, ROW.hand, 1.78, 1.2, { box: RES[r][2], lines: [{ p: [S(RES[r][0] + " ", RES[r][3]), S(P.res[r], P.res[r] ? "#ffffff" : "#b4bec5")], v: 0, max: 50 }], bg: RES[r][4], hit: "card:" + r, off: main ? "" : "自分の番に押すと、交換の画面が開きます" });
+  devs.forEach(function (d) {
+    var ok = !devBad(T, pi, d[0]);
+    add("dev:" + d[0], u + 1.15, ROW.hand, 2.2, 1.2, { box: ok ? [150, 84, 190] : [92, 72, 110], lines: [{ p: [S(DEV[d[0]][0], ok ? "#ffffff" : "#d8cce6"), S(" " + d[1], "#ffe57a")], v: 0, max: 40 }], bg: "#3d1d57", hit: "dev:" + d[0], off: "" });
+    u += 2.3;
+  });
+
+  // ---- 交換の提案が来ている ----
+  var o = T.offer;
+  if (o && o.from !== pi) {
+    var A = T.players[o.from], st = o.st[pi];
+    panel("交換の提案", "#ffe57a");
+    note("from", PV.u, -4.1, 6.5, [S(cname(A), ccol(A)), S(" から")], 42);
+    note("g0", PV.u, -2.7, 6.5, [S("もらえる", "#a5d6a7")], 38); note("g1", PV.u, -1.75, 6.5, resText(o.give), 48);
+    note("w0", PV.u, -0.4, 6.5, [S("渡す", "#ffb59b")], 38); note("w1", PV.u, 0.55, 6.5, resText(o.get), 48);
+    if (st === "wait") {
+      note("sec", PV.u, 1.9, 6.5, [S("残り " + secs(o.until) + " 秒", "#ffd54f")], 36);
+      big("yes", PV.u - 1.66, 3.9, 3.2, 1.6, "go", "ACCEPT", "承諾する", has(P, o.get) ? "" : "渡す資源が足りません");
+      big("no", PV.u + 1.66, 3.9, 3.2, 1.6, "warn", "DECLINE", "断る");
+    } else note("sec", PV.u, 2.4, 6.5, "断りました", 40);
+    return L;
+  }
+  if (o) {
+    panel("返事を待っています", "#ffe57a");
+    note("g", PV.u, -4, 6.5, [S("渡す: ", "#ffb59b"), S(resText(o.give))], 40); note("w", PV.u, -2.9, 6.5, [S("欲しい: ", "#a5d6a7"), S(resText(o.get))], 40);
+    i = 0;
+    T.players.forEach(function (Q, qi) { if (qi !== pi) note("q" + qi, PV.u, -1.2 + i++ * 1.15, 6.5, [S(cname(Q), ccol(Q)), S(o.st[qi] === "no" ? "  断りました" : "  考えています")], 38); });
+    note("sec", PV.u, 2.7, 6.5, [S("残り " + secs(o.until) + " 秒", "#ffd54f")], 36);
+    big("cancel", PV.u, 4.4, 4, 1.4, "plain", "取り消す");
+    return L;
+  }
+  // ---- 7: 捨てるカードを選ぶ ----
+  if (T.sub === "discard") {
+    if (!T.disc[pi]) return L;
+    var left = T.disc[pi] - sum(U.pick);
+    panel("カードを " + T.disc[pi] + " 枚捨てる", "#ff9d94");
+    note("left", PV.u, -4.25, 6.5, [S(left ? "あと " + left + " 枚えらぶ" : "「捨てる」を押してください", left ? "#ffffff" : "#a5d6a7"), S("  残り " + secs(T.discEnd), "#ffd54f")], 38);
+    resRows(-2.95, [{ key: "p", a: U.pick, max: P.res.map(function (x, k) { return left ? x : U.pick[k]; }) }], function (x) { return [S(RES[x][0] + " ", RES[x][3]), S(P.res[x] - U.pick[x])]; });
+    big("auto", PV.u - 1.66, 4.3, 3.2, 1.4, "plain", "おまかせ"); big("disc", PV.u + 1.66, 4.3, 3.2, 1.4, "warn", "捨てる", null, left ? "あと " + left + " 枚えらんでください" : "");
+    return L;
+  }
+  if (!mine) return L;
+  if (T.sub === "roll" && U.mode !== "card") { big("roll", 0, ROW.act, 7, 1.5, "go", "サイコロを振る"); return L; }
+  // ---- 盗賊: うばう相手 ----
+  if (T.sub === "steal") {
+    panel("だれから 1 枚うばう？", "#ff9d94");
+    T.robTo.forEach(function (q, k) { var Q = T.players[q]; big("steal:" + q, PV.u, -3.4 + k * 1.9, 6.6, 1.6, "act", cname(Q), "資源 " + sum(Q.res) + " 枚 / " + points(T, q, true) + " 点"); });
+    return L;
+  }
+  // ---- 番号で場所を選ぶ ----
+  var ch = choices(T, pid, U);
+  if (ch) {
+    var pages = Math.max(1, Math.ceil(ch.list.length / PER)), chosen = ch.list[U.sel] !== undefined;
+    panel({ robber: "盗賊を動かすタイル", city: "都市にする開拓地", settle: "開拓地を建てる場所", road: T.sub === "free" ? "無料の街道の場所" : "街道を建てる場所" }[ch.kind], "#ffe57a");
+    note("how", PV.u, -4.3, 6.5, chosen ? [S("盤の ", "#ffffff"), S(U.sel + 1, "#ffb347"), S(" 番でよければ「決定」", "#ffffff")] : "盤の番号と同じ番号を押す", 36);
+    for (i = U.page * PER; i < Math.min(ch.list.length, (U.page + 1) * PER); i++) {
+      var q = i - U.page * PER;
+      chip("n:" + i, PV.u + (q % 6 - 2.5) * 1.1, -3.1 + Math.floor(q / 6) * 1.15, 1.04, 1.08, U.sel === i ? "sel" : "num", String(i + 1), 46);
+    }
+    if (pages > 1) { chip("page:-1", PV.u - 2.3, 2.85, 1.9, 1.1, "act", "前へ", 40, U.page ? "" : "最初のページです"); note("pg", PV.u, 2.85, 2.6, U.page + 1 + " / " + pages, 40); chip("page:1", PV.u + 2.3, 2.85, 1.9, 1.1, "act", "次へ", 40, U.page < pages - 1 ? "" : "最後のページです"); }
+    big("ok", PV.u + (ch.forced ? 0 : 1.66), 4.6, ch.forced ? 5 : 3.2, 1.5, "go", "決定", null, chosen ? "" : "先に番号を選んでください");
+    if (!ch.forced) big("back", PV.u - 1.66, 4.6, 3.2, 1.5, "plain", "戻る");
+    // 盤の上の番号（候補の場所だけ。決定するか戻るとすぐ消える）
+    ch.list.forEach(function (id, k) {
+      var g = ch.G[id], dv = ch.kind === "robber" ? 0.8 : ch.kind === "city" ? -0.3 : 0;
+      add("m:" + k, g.u, g.v + dv, 0.8, 0.7, { lines: [{ p: [S(k + 1, U.sel === k ? "#ffff66" : "#ffffff")], v: 0, max: U.sel === k ? 48 : 36 }], bg: U.sel === k ? CHIP.sel : CHIP.num, hit: "n:" + k, off: "", h: 0.35 });
+    });
+    return L;
+  }
+  // ---- 発展カードの説明と「使う」 ----
+  if (U.mode === "card") {
+    var bad = devBad(T, pi, U.dev);
+    panel("発展カード", "#d7b3ff");
+    note("nm", PV.u, -3.9, 6.5, [S(DEV[U.dev][0], "#ffffff")], 58, "#3d1d57");
+    DEV[U.dev][3].forEach(function (s, k) { note("d" + k, PV.u, -2.3 + k * 1, 6.5, s, 40); });
+    if (bad) note("bad", PV.u, 1.3, 6.5, [S(bad, "#ffb59b")], 34);
+    big("back", PV.u - 1.66, 4.6, 3.2, 1.5, "plain", "戻る");
+    big("use", PV.u + 1.66, 4.6, 3.2, 1.5, "go", U.dev === 3 || U.dev === 4 ? "資源を選ぶ" : "使う", null, bad || "");
+    return L;
+  }
+  if (U.mode === "plenty") {
+    var want = Math.min(2, sum(T.bank)), rest = want - sum(U.pick);
+    panel("発見: 資源を " + want + " 枚もらう", "#d7b3ff");
+    note("left", PV.u, -4.25, 6.5, rest ? "あと " + rest + " 枚えらぶ" : "「もらう」を押してください", 38);
+    resRows(-2.95, [{ key: "p", a: U.pick, max: T.bank.map(function (x, k) { return rest ? x : U.pick[k]; }) }], function (x) { return [S(RES[x][0], RES[x][3])]; });
+    big("back", PV.u - 1.66, 4.6, 3.2, 1.5, "plain", "戻る"); big("take", PV.u + 1.66, 4.6, 3.2, 1.5, "go", "もらう", null, rest ? "あと " + rest + " 枚えらんでください" : "");
+    return L;
+  }
+  if (U.mode === "mono") {
+    panel("独占: 集める資源", "#d7b3ff");
+    RES.forEach(function (R, x) { add("mono:" + x, PV.u, -3.9 + x * 1.5, 6.4, 1.35, { box: R[2], lines: [{ p: [S(R[0], R[3]), S(" を全員から集める")], v: 0, max: 44 }], bg: R[4], hit: "mono:" + x, off: "" }); });
+    big("back", PV.u, 4.6, 3.2, 1.5, "plain", "戻る");
+    return L;
+  }
+  // ---- 交換 ----
+  if (U.mode === "trade") {
+    var u0 = PV.u - PV.w / 2, bb = bankBad(T, pi, U.give, U.get), pb = offerBad(T, pi, U.give, U.get), any = sum(U.give) + sum(U.get);
+    panel("TRADE  トレード", "#ffe57a");
+    note("hg", u0 + 3.05, -4.25, 2.4, [S("渡す", "#ffb59b")], 42); note("hw", u0 + 5.5, -4.25, 2.4, [S("欲しい", "#a5d6a7")], 42);
+    note("hr", u0 + 0.93, -4.25, 1.75, [S("銀行", "#cfd8e6")], 34);
+    resRows(-3.1, [{ key: "g", a: U.give, max: P.res.map(function (x, k) { return U.get[k] ? 0 : x; }) }, { key: "w", a: U.get, max: [0, 1, 2, 3, 4].map(function (k) { return U.give[k] ? 0 : BANK; }) }],
+      function (x) { return [S(RES[x][0], RES[x][3]), S((x === 1 ? "" : " ") + rate(T, pi, x) + ":1")]; });
+    note("why", PV.u, 2.95, 6.6, any ? [S(bb ? bb : "銀行・港とすぐに交換できます", bb ? "#ffcf9e" : "#a5d6a7")] : "＋ と － で枚数を決める", 32);
+    big("bank", PV.u - 1.66, 4.05, 3.2, 1.25, "act", "銀行・港と交換", null, bb || ""); big("send", PV.u + 1.66, 4.05, 3.2, 1.25, "go", "全員に提案", null, pb || "");
+    big("back", PV.u - 1.66, 5.4, 3.2, 1.05, "plain", "戻る"); big("clear", PV.u + 1.66, 5.4, 3.2, 1.05, "plain", "0 に戻す");
+    return L;
+  }
+  // ---- 行動ボタン ----
+  if (main) {
+    var cost = function (k) { return COST[k].reduce(function (a, n, x) { if (n) { if (a.length) a.push(S(" ")); a.push(S(RES[x][0] + (n > 1 ? n : ""), RES[x][3])); } return a; }, []); };
+    [["road", "街道"], ["settle", "開拓地"], ["city", "都市"], ["dev", "発展カード"]].forEach(function (b, k) { big("do:" + b[0], (k - 2.5) * 3.4, ROW.act, 3.28, 1.5, "act", b[1], cost(b[0]), buildBad(T, pi, b[0])); });
+    big("do:trade", 1.5 * 3.4, ROW.act, 3.28, 1.5, "go", "TRADE", "トレード", sum(P.res) ? "" : "資源を持っていません");
+    big("do:end", 2.5 * 3.4, ROW.act, 3.28, 1.5, "warn", "ターン終了", "次の人へ");
+  }
+  return L;
+}
+// 混んでいるとき用: 箱をなくして文字だけにし、手札は 1 行にまとめ、番号は盤の上だけに出す
+function lighten(L, T, pid) {
+  var pi = playerIn(T, pid), hand = [], mid = L.filter(function (x) { return x.k === "card:2"; })[0];
+  L = L.filter(function (x) { return !/^(card|n|page|t:pg)(:|$)/.test(x.k) && !(x.off && /^([pgw][-+]|o):/.test(x.k)); });
+  L.forEach(function (x) {
+    if (x.k === "how" || x.k === "t:how") x.lines[0].p = [S("盤の上の番号をクリックして「決定」")];
+    if (!x.box || x.k === "panel") return;
+    x.box = null; x.lines = [{ p: x.lines[0].p, v: 0, max: x.lines[0].max }];
+  });
+  if (mid) {
+    RES.forEach(function (R, r) { hand.push(S(R[0] + " ", R[3]), S(T.players[pi].res[r] + "  ", "#ffffff")); });
+    L.push({ k: "t:hand", u: mid.u, v: ROW.hand, w: 9, d: 1.1, lines: [{ p: hand, v: 0, max: 44 }], bg: "#16222e" });
+  }
+  return L;
+}
+// 今の場面に合う一覧を作り、押せる場所を更新する
+function relay(T, pid, U) {
+  // 手番や場面が変わったら、開いていた画面を閉じる
+  var key = [T.phase, T.turnNo, T.turn, T.sub, T.free, T.step, !!T.offer].join("|");
+  if (U.key !== key) { U.key = key; setMode(U, ""); }
+  var L = layout(T, pid, U);
+  if (T.lod > 1) L = lighten(L, T, pid);
+  U.zones = L.filter(function (x) { return x.hit; });
+  return L;
+}
+function drawUi(pid) {
+  var T = tableOf(pid), U = uiOf(pid), L, want = {}, k;
+  if (!T) return dropUi(pid);
+  L = relay(T, pid, U);
+  L.forEach(function (x) { want[x.k] = true; });
+  U.miss = [];
+  for (k in U.items) if (!want[k]) { killItem(U.items[k]); delete U.items[k]; }
+  L.forEach(function (x) {
+    var it = U.items[x.k], sig = JSON.stringify([x.u, x.v, x.w, x.d, x.box, x.lines, x.bg]), geo = [x.u, x.v, x.w, x.d, !!x.box, x.lines.length].join();
+    if (it && it.sig === sig) return;
+    if (it && it.geo !== geo) { killItem(it); it = null; }
+    if (!it) it = U.items[x.k] = { geo: geo, box: null, txt: [], col: "" };
+    var y = x.low ? 0.02 : 0.05, bad = false;
+    if (x.box) {
+      if (it.box === null) { it.box = mk([x.w, 0.06, x.d], x.box, at(T, x.u, x.v, y), pid); it.col = x.box.join(); if (it.box === null) bad = true; else if (x.hit) setHit(it.box, x.hit); }
+      else if (it.col !== x.box.join()) { it.col = x.box.join(); try { api.updateMeshEntity(it.box, "Box", boxOpts([x.w, 0.06, x.d], x.box)); } catch (e) {} }
+    }
+    x.lines.forEach(function (l, j) {
+      if (it.txt[j] === undefined || it.txt[j] === null) { it.txt[j] = mkText(T, x.u, x.v + l.v, x.h || 0.12, pid); if (it.txt[j] === null) { bad = true; return; } if (x.hit) setHit(it.txt[j], x.hit); }
+      tag(it.txt[j], l.p, x.bg, x.w, l.max);
+    });
+    it.sig = bad ? "" : sig; // 作れなかった物は次の描画でやり直す
+    if (bad && x.hit && !x.off) U.miss.push({ id: x.hit, t: (x.k.charAt(0) === "m" ? "番号 " : "") + x.lines[0].p.map(function (q) { return q.str; }).join("") });
+  });
+}
+function killItem(it) { del(it.box); it.txt.forEach(del); }
+function dropUi(pid) { var U = UI[pid]; if (!U) return; for (var k in U.items) killItem(U.items[k]); delete UI[pid]; }
+
+// ボタンを押したときの処理
+function press(pid, id) {
+  var T = tableOf(pid), U = UI[pid];
+  if (!T || !U) return;
+  relay(T, pid, U); // 描き直す前に手番が変わっていても、古いボタンは効かない
+  var z = U.zones.filter(function (x) { return x.hit === id; })[0], a = id.split(":"), n = Number(a[1]), pi = playerIn(T, pid), P = pi >= 0 ? T.players[pi] : null, ch, r;
+  if (!z) return; // もう出ていないボタン
+  if (z.off) { msg(pid, z.off, "#ffcc80"); return; }
+  if (P) P.timeouts = 0;
+  sound(pid, "uiClick", 0.4, 1.2);
+  function step(arr, d) { arr[n] = Math.max(0, arr[n] + d); }
+  switch (a[0]) {
+    case "help": HELP.forEach(function (h, i) { msg(pid, h, i ? "#e0e0e0" : "#ffd54f"); }); break;
+    case "leave":
+      if (T.phase !== "play" || U.leaveAt > now()) { stand(pid, "席を立つ"); after(); return; }
+      U.leaveAt = now() + 5000; msg(pid, "5 秒以内にもう一度押すと席を立ちます（Bot が引き継ぎます）", "#ffcc80"); break;
+    case "o":
+      if (T.host !== pid || T.rules[a[1]] === Number(a[2])) break;
+      T.rules[a[1]] = Number(a[2]);
+      say(T, "ルール変更: " + { vp: "目標勝利点 " + a[2] + " 点", turn: "制限時間 " + a[2] + " 秒", bots: "Bot " + a[2] + " 人" }[a[1]], "#b0bec5"); break;
+    case "start": startGame(T, pid); break;
+    case "roll": doRoll(T); break;
+    case "do":
+      if (a[1] === "end") endTurn(T); else if (a[1] === "dev") buyDev(T); else setMode(U, a[1]);
+      ch = choices(T, pid, U);
+      if (ch && ch.list.length === 1) U.sel = 0;
+      break;
+    case "back": setMode(U, U.mode === "plenty" || U.mode === "mono" ? "card" : ""); break;
+    case "page": U.page += n; break;
+    case "n":
+      if (U.sel !== n) { U.sel = n; U.page = Math.floor(n / PER); break; } // 同じ番号をもう一度押しても決定になる
+    case "ok":
+      ch = choices(T, pid, U);
+      if (!ch || ch.list[U.sel] === undefined) break;
+      r = ch.list[U.sel];
+      setMode(U, "");
+      place(T, pid, ch.kind, r); break;
+    case "steal": if (T.sub === "steal" && T.robTo.indexOf(n) >= 0) steal(T, n); break;
+    case "card": setMode(U, "trade"); if (P.res[n]) U.give[n] = 1; break;
+    case "dev": setMode(U, "card"); U.dev = n; break;
+    case "use": if (U.dev === 3 || U.dev === 4) setMode(U, U.dev === 3 ? "plenty" : "mono"); else useDev(T, U.dev); break;
+    case "take": if (useDev(T, 3, U.pick)) setMode(U, ""); break;
+    case "mono": if (useDev(T, 4, null, n)) setMode(U, ""); break;
+    case "p-": step(U.pick, -1); break;
+    case "p+": step(U.pick, 1); break;
+    case "g-": step(U.give, -1); break;
+    case "g+": step(U.give, 1); break;
+    case "w-": step(U.get, -1); break;
+    case "w+": step(U.get, 1); break;
+    case "auto": U.pick = autoDiscard(T, pi, T.disc[pi]); break;
+    case "disc": discard(T, pi, U.pick); break;
+    case "clear": setMode(U, "trade"); break;
+    case "bank": if (doBank(T, pi, U.give, U.get)) { setMode(U, "trade"); sound(pid, "exp_collect", 0.5, 1); } break;
+    case "send": propose(T, pi, U.give, U.get); break;
+    case "cancel": endOffer(T, T.players[pi].name + " が提案を取り消しました"); break;
+    case "yes": answer(T, pi, true); break;
+    case "no": answer(T, pi, false); break;
+  }
+  T.dirty = true;
+  if (tableOf(pid)) drawUi(pid);
+}
+function zoneRect(T, z) { return [T.cx + z.u - z.w / 2, T.cx + z.u + z.w / 2, T.cz - z.v - z.d / 2, T.cz - z.v + z.d / 2]; }
+// カーソルの下のボタン（盤の上の番号は、いちばん近い物）
+function zoneAt(T, pid, b) {
+  var U = UI[pid], P = AIM.point(pid, T.oy + 1.1, b), best = null, bd = 1e9;
+  if (!U || !P) return null;
+  U.zones.forEach(function (z) {
+    if (!AIM.inside(P, zoneRect(T, z), 0.02)) return;
+    var d = Math.abs(P[0] - T.cx - z.u) + Math.abs(P[1] - T.cz + z.v);
+    if (d < bd) { bd = d; best = z; }
+  });
+  return best;
+}
+function hover(pid) {
+  var T = tableOf(pid), z = T && zoneAt(T, pid);
+  return z ? { r: zoneRect(T, z), y: T.oy + 1.13, w: 0.07 } : null;
+}
+var LASTHIT = {};
+function interact(pid, x, y, z, eid) {
+  var T = tableOf(pid), hasPos = x !== null && x !== undefined, mesh = eid !== null && eid !== undefined && MESHES[eid], t = now(), last = LASTHIT[pid], Q = null;
+  if (!T) {
+    // 座っていない人が盤・席・案内板をクリックしたら座る
+    TB.forEach(function (q) { if (hasPos && y >= q.oy - 1 && y <= q.oy + 3 && ((x >= q.bx - 1 && x <= q.bx + 12 && z >= q.bz - 1 && z <= q.bz + 12) || seatAt(q, x, z) >= 0)) Q = q; });
+    if (!Q && mesh) Q = nearTable(pid, 40);
+    if (!Q) return false;
+    LASTHIT[pid] = t;
+    if (!last || t - last >= 220) sit(pid, Q, hasPos ? seatAt(Q, x, z) : -1);
+    return true;
+  }
+  LASTHIT[pid] = t; // 押しっぱなしの連続や、左右両方のコールバックが来る場合をまとめる
+  if (last && t - last < 220) return true;
+  var hit = zoneAt(T, pid, hasPos ? [x, y, z] : null);
+  if (hit) press(pid, hit.hit);
+  else if (mesh && HIT[eid] && (!PRIV[eid] || PRIV[eid] === pid) && !AIM.point(pid, T.oy + 1.1, null)) press(pid, HIT[eid]); // カーソルの位置が取れない環境
+  return true;
+}
+
+// ---------------------------------------------------------------------
+// 11. 右の表示・カメラ・入口
+// ---------------------------------------------------------------------
+var HUDKEY = {}, CAMAT = {}, LEFT = [], acc = 0, drawAt = 0;
+function hud(T, pid) {
+  var out = [hudS(T.name + "  目標 " + T.rules.vp + " 点\n", "#ffd54f", true, "17px")], dim = "#c3ccd3", me = playerIn(T, pid);
+  if (T.phase === "idle" || T.phase === "lobby") {
+    out.push(hudS(T.phase === "idle" ? "参加者を募集中\n" : "参加 " + humans(T) + " 人\n", "#80e0d4", true, "15px"));
+    T.seats.forEach(function (s, i) { if (s) out.push(hudS("■ ", C.colors[i][1], true, "15px"), hudS(s.name + (s.pid === T.host ? "（ホスト）" : "") + "\n", "#ffffff", true, "15px")); });
+    out.push(hudS("盤か席をクリックで参加\n優勝 " + reward() + " コイン / 参加費なし", dim, false, "13px"));
+    return out;
+  }
+  T.players.forEach(function (P, i) {
+    var on = T.phase === "play" && i === T.turn, vp = points(T, i, i !== me && T.phase === "play");
+    out.push(hudS(on ? "＞ " : "■ ", ccol(P), true, "16px"), hudS(P.name, on ? "#ffe03a" : "#ffffff", true, "16px"), hudS("  " + vp + " 点\n", "#ffd54f", true, "16px"));
+    out.push(hudS("資源 " + sum(P.res) + "  発展 " + P.dev.length + "  騎士 " + P.knights + "  道 " + P.len + "\n", sum(P.res) > 7 ? "#ffb59b" : "#e3e8ec", false, "14px"));
+    if (T.lr === i || T.la === i) out.push(hudS((T.lr === i ? "最長交易路  " : "") + (T.la === i ? "最大騎士力" : "") + "\n", "#a5d6a7", true, "13px"));
+  });
+  var bank = T.bank.map(function (n, r) { return RES[r][0] + n; });
+  out.push(hudS("銀行の残り\n", dim, true, "13px"), hudS(bank.slice(0, 3).join("  ") + "\n" + bank.slice(3).join("  ") + "  発展" + T.deck.length + "\n", dim, false, "13px"));
+  if (T.lr < 0) out.push(hudS("最長交易路: 街道 5 本から\n", dim, false, "12px"));
+  if (T.la < 0) out.push(hudS("最大騎士力: 騎士 3 枚から\n", dim, false, "12px"));
+  return out;
+}
+function updateHud() {
+  pids().forEach(function (pid) {
+    var T = tableOf(pid) || (H.otherSeated && H.otherSeated(pid) ? null : nearTable(pid, C.viewDist));
+    if (H.hudBusy && H.hudBusy(pid)) return;
+    if (!T || !T.ready) {
+      if (HUDKEY[pid]) { delete HUDKEY[pid]; try { api.setClientOption(pid, "RightInfoText", ""); } catch (e) {} if (H.onHudRelease) try { H.onHudRelease(pid); } catch (e2) {} }
+      return;
+    }
+    var c = hud(T, pid), k = JSON.stringify(c);
+    if (HUDKEY[pid] === k) return;
+    HUDKEY[pid] = k;
+    try { api.setClientOption(pid, "RightInfoText", c); } catch (e3) {}
+  });
+}
+function setCamera(T, pid) {
+  var K = C.camera;
+  if (!K.enabled) return;
+  CAMAT[pid] = now();
+  var cam = { mode: "fixed", position: [T.cx, T.oy + 1 + K.height, T.cz - K.back], lookAt: [T.cx, T.oy + 1, T.cz - K.look], fov: K.fov, blendInMs: K.blendMs };
+  if (K.facing) cam.playerFacing = K.facing;
+  try { api.setClientOption(pid, "gameCamera", cam); } catch (e) {
+    delete cam.playerFacing; // 使えないとき: マウスで見回して、画面の中央で狙う
+    cam.playerLook = { maxYaw: 40, maxPitch: 35 };
+    try { api.setClientOption(pid, "gameCamera", cam); } catch (e2) {}
+  }
+}
+// 席を立った人のカメラと表示を元に戻す
+function after() {
+  while (LEFT.length) {
+    var pid = LEFT.pop();
+    if (tableOf(pid)) continue;
+    delete CAMAT[pid];
+    if (!(H.otherSeated && H.otherSeated(pid))) try { api.setClientOption(pid, "gameCamera", { mode: "default", blendInMs: C.camera.blendMs }); } catch (e) {}
+    refreshVis();
+  }
+}
+function checkAway(T, ms) {
+  T.seats.forEach(function (s) {
+    if (!s) return;
+    var p = ppos(s.pid);
+    s.away = p && dist(T, p) > C.awayDist ? (s.away || 0) + ms : 0;
+    if (s.away >= C.awayGraceMs) stand(s.pid, "卓から離れた");
+  });
+}
+var STARTED = false;
+function tick(ms) {
+  var t = now();
+  acc += ms;
+  if (!STARTED) {
+    if (acc < 500) return;
+    acc = 0;
+    if ((CFG.catanTables || []).some(function (d, i) { return !d.base && !i; }) && !(H.layout && H.layout())) return; // ホールの場所が決まるまで待つ
+    STARTED = true;
+    initTables();
+  }
+  after();
+  TB.forEach(function (T) {
+    if (!T.ready) { if (t - (T.tryAt || 0) >= 1000) { T.tryAt = t; buildTable(T); } return; }
+    try {
+      if (T.phase === "play") timers(T);
+      else if (T.phase === "over" && t >= T.endAt) reset(T);
+    } catch (e) {
+      // 続けられないときは試合をリセットして、卓が止まったままにならないようにする
+      try { api.log("catan error: " + e + " " + (e && e.stack)); } catch (e2) {}
+      if ((T.errs = (T.errs || 0) + 1) > 10) { T.errs = 0; say(T, "エラーが続いたため、ゲームをリセットしました", "#ff8a80"); reset(T); }
+    }
+  });
+  if (t - drawAt >= 150) {
+    drawAt = t;
+    if (FULL) shrink();
+    TB.forEach(function (T) {
+      if (!T.ready) return;
+      if (T.dirty) { T.dirty = false; drawLand(T); drawPieces(T); if (FULL) T.dirty = true; }
+      drawNumbers(T);
+      drawPublic(T);
+      T.seats.forEach(function (s) { if (s) drawUi(s.pid); });
+    });
+  }
+  if (acc >= 500) {
+    TB.forEach(function (T) { if (T.ready) { checkAway(T, acc); crowd(T, acc); } });
+    acc = 0;
+    updateHud();
+    refreshVis();
+    for (var pid in CAMAT) if (t - CAMAT[pid] > 3000) { var T = tableOf(pid); if (T) setCamera(T, pid); }
+  }
+}
+var HELP = [
+  "--- カタンの遊び方 ---",
+  "目標の点に先に届いた人の勝ち。開拓地 1 点 / 都市 2 点 / 最長交易路 2 点 / 最大騎士力 2 点 / 勝利点カード 1 点",
+  "番になったらサイコロを振る。出た数字のタイルのまわりに開拓地（1 枚）・都市（2 枚）がある人が資源をもらえる",
+  "7 が出たら、資源を 8 枚以上持つ人は半分捨て、番の人が盗賊を動かして 1 枚うばう。盗賊のいるタイルは資源が出ない",
+  "建設: 下の「街道」「開拓地」「都市」を押す → 盤に候補の番号が出る → 左の表で同じ番号を押す → 「決定」",
+  "費用: 街道 = 木・レンガ / 開拓地 = 木・レンガ・羊・麦 / 都市 = 麦 2・鉄 3 / 発展カード = 羊・麦・鉄",
+  "交換: 「TRADE」を押し、渡す資源と欲しい資源を ＋ − で決める。「銀行・港と交換」はその場で、「全員に提案」はだれかが ACCEPT を押すと成立",
+  "コマンド: !catan（この説明） !ctsit !ctstand !ctstart !ctstats !ctreset",
+];
+function command(pid, text) {
+  var c = String(text || "").replace(/^[!\/]/, "").trim().split(/\s+/)[0].toLowerCase(), T = tableOf(pid) || nearTable(pid, 40);
+  switch (c) {
+    case "catan": HELP.forEach(function (h, i) { msg(pid, h, i ? "#e0e0e0" : "#ffd54f"); }); return true;
+    case "ctsit": if (T) sit(pid, T, -1); else msg(pid, "カタン卓の近くで使ってください"); return true;
+    case "ctstand": if (tableOf(pid)) { stand(pid, "退席コマンド"); after(); } else msg(pid, "参加していません"); return true;
+    case "ctstart": if (tableOf(pid)) startGame(T, pid); else msg(pid, "先に席に座ってください"); return true;
+    case "ctstats": msg(pid, "カタン 戦績: 優勝 " + dbGet(pid, "catan_win") + " / 試合 " + dbGet(pid, "catan_play") + "  コイン " + dbGet(pid, "coins"), "#ffd54f"); return true;
+    case "ctreset":
+      if (!T) msg(pid, "カタン卓の近くで使ってください");
+      else if (T.phase === "play" && seatIn(T, pid) < 0) msg(pid, "対局中は参加者しかリセットできません");
+      else if (T.phase !== "idle") { say(T, pname(pid) + " がゲームをリセットしました"); reset(T); }
+      return true;
+  }
+  return false;
+}
+function active() { return TB.some(function (T) { return T.phase !== "idle"; }); }
+
+return {
+  tick: function (ms) { try { tick(ms); } catch (e) { try { api.log("catan error: " + e + " " + (e && e.stack)); } catch (e2) {} } },
+  interact: interact,
+  hover: hover,
+  command: command,
+  buttons: function (pid) { return !tableOf(pid) && nearTable(pid, C.joinDist) ? [btn("ct_join", "user", "KeyZ", "カタンに参加する")] : []; },
+  button: function (pid, id) { if (id === "ct_join") sit(pid, nearTable(pid, C.joinDist), -1); else if (id.indexOf("ct_") === 0) press(pid, id.slice(3)); },
+  // ほかの卓が混んでいてメッシュを出せなかったボタンは、画面の右の普通のボタンで押せるようにする
+  spare: function (pid) { return ((UI[pid] || {}).miss || []).slice(0, 8).map(function (q, i) { return btn("ct_" + q.id, "hand", "Digit" + (i + 1), q.t); }); },
+  isSeated: function (pid) { return !!tableOf(pid); },
+  near: function (pid) { return !!nearTable(pid, C.joinDist); },
+  ownsHud: function (pid) { return !!HUDKEY[pid]; },
+  dirtyHud: function (pid) { if (HUDKEY[pid]) HUDKEY[pid] = "dirty"; },
+  meshCount: function () { return COUNT; },
+  // ほかのゲームに空けておいてもらう数（対局中は、これから増える分も含める）
+  reserve: function () { 
+    if (!active()) return COUNT;
+    var n = 2;
+    TB.forEach(function (T) { if (T.phase !== "idle") n = Math.min(n, T.lod); });
+    return Math.max(COUNT, C.reserve[n]);
+  },
+  active: active,
+  shrink: shrink,
+  standUp: function (pid, reason) { stand(pid, reason || "ほかの卓へ移動"); },
+  leave: function (pid) { stand(pid, "ログアウト"); LEFT = LEFT.filter(function (q) { return q !== pid; }); dropUi(pid); delete HUDKEY[pid]; delete VISKEY[pid]; delete CAMAT[pid]; delete LASTHIT[pid]; },
+  protects: function (x, y, z) { return TB.some(function (T) { return y >= T.oy - 1 && y <= T.oy + 3 && (onMat(T, x, z) || seatAt(T, x, z) >= 0); }); },
+  owns: function (id) { return !!MESHES[id]; },
+  usesAnnex: function () { var d = (CFG.catanTables || [])[0]; return !!d && !d.base; },
+  // 別館の中で、床を張らない場所（盤・ボタンの台・席）。base は盤面基準点
+  covers: function (base, x, z) { var T = { cx: base[0] + 6, cz: base[2] + 6 }; return onMat(T, x, z) || [-3.5, 4.5].some(function (u) { return Math.floor(T.cx + u) === x && (Math.floor(T.cz + 9.5) === z || Math.floor(T.cz - 12.5) === z); }); },
+  rects: function () { return (CFG.catanTables || []).filter(function (d) { return d.base; }).map(function (d) { return { x0: d.base[0] - 10, x1: d.base[0] + 20, z0: d.base[2] - 8, z1: d.base[2] + 17 }; }); },
+  cameraHeight: function () { return C.camera.enabled ? C.camera.height + 1 : 0; },
+  close: function () { for (var id in MESHES) { try { api.deleteMeshEntity(id); } catch (e) {} } MESHES = {}; PRIV = {}; HIT = {}; TAGKEY = {}; COUNT = 0; },
+  setHooks: function (h) { for (var k in h) H[k] = h[k]; },
+  _test: { tables: TB, geo: GEO, ui: UI, spots: spots, points: points, roadLen: roadLen, rate: rate, press: press, res: RES, cfg: C },
+};
+})();
+
+/* =========================================================================
  * [11] CALLBACKS
  * ========================================================================= */
 function boot() {
@@ -9431,6 +11099,7 @@ BG.setHooks({
     var p = PL[pid];
     if (p && p.t >= 0) leaveSeat(pid, false); // ボード卓に座るときはカード卓から立つ
     MONO.standUp(pid, "ボードゲーム卓へ移動");
+    CATAN.standUp(pid, "ボードゲーム卓へ移動");
   },
   onHudRelease: function (pid) {
     if (PL[pid]) PL[pid].hudKey = ""; // カード側の表示を出し直させる
@@ -9443,7 +11112,7 @@ BG.setHooks({
     rankAward(pid, "board", idx, 2, null);
   },
   cardSeated: function (pid) {
-    return (!!PL[pid] && PL[pid].t >= 0) || MONO.isSeated(pid); // ボード卓から見た「ほかのゲームに座っている」
+    return (!!PL[pid] && PL[pid].t >= 0) || MONO.isSeated(pid) || CATAN.isSeated(pid); // ボード卓から見た「ほかのゲームに座っている」
   },
   meshAnchor: CFG.render.meshAnchor,
 });
@@ -9453,10 +11122,14 @@ MONO.setHooks({
     var p = PL[pid];
     if (p && p.t >= 0) leaveSeat(pid, false); // モノポリーに座るときはカード卓・ボード卓から立つ
     BG.standUp(pid, "モノポリーへ移動");
+    CATAN.standUp(pid, "モノポリーへ移動");
   },
   otherSeated: function (pid) {
-    return (!!PL[pid] && PL[pid].t >= 0) || BG.isSeated(pid);
+    return (!!PL[pid] && PL[pid].t >= 0) || BG.isSeated(pid) || CATAN.isSeated(pid);
   },
+  crowded: function () { return CATAN.active(); }, // カタンの対局中は、だれもいないモノポリーの盤のメッシュを片付けて譲る
+  room: function () { return CFG.render.lobbyMeshCap - MESH_COUNT - BG.meshCount() - CATAN.reserve() - AIM.count(); },
+  makeRoom: function () { CATAN.shrink(); },
   layout: function () {
     var a = monoAnnex();
     return a ? a.origin : null;
@@ -9473,6 +11146,34 @@ MONO.setHooks({
   },
 });
 
+CATAN.setHooks({
+  onSit: function (pid) {
+    var p = PL[pid];
+    if (p && p.t >= 0) leaveSeat(pid, false); // カタンに座るときはほかの卓から立つ
+    BG.standUp(pid, "カタンへ移動");
+    MONO.standUp(pid, "カタンへ移動");
+  },
+  otherSeated: function (pid) {
+    return (!!PL[pid] && PL[pid].t >= 0) || BG.isSeated(pid) || MONO.isSeated(pid);
+  },
+  layout: function () {
+    var a = catanAnnex();
+    return a ? a.base : null;
+  },
+  anchor: CFG.render.meshAnchor,
+  hudBusy: function (pid) {
+    return !!(PL[pid] && PL[pid].lbUntil);
+  },
+  onHudRelease: function (pid) {
+    if (PL[pid]) PL[pid].hudKey = "";
+  },
+  rank: function (pid, idx, n) {
+    rankAward(pid, "board", idx, n, null);
+  },
+  others: function () { return MESH_COUNT + BG.meshCount() + MONO.meshCount() + AIM.count(); },
+  changed: function () { TABLES.forEach(markDirty); }, // カードの卓は、残りのメッシュの数に合わせて描き直す
+});
+
 // World Code を保存し直したとき、前のコードが作ったメッシュが残って二重に見えるのを防ぐ。
 // ホールと別館の範囲にある、今のコードが作っていないメッシュを最初に 1 回だけ消す
 var SWEPT = false;
@@ -9480,7 +11181,7 @@ function sweepOldMeshes() {
   for (var i = 0; i < TABLES.length; i++) if (!TABLES[i].ready) return;
   SWEPT = true;
   if (typeof api.getEntitiesInRect !== "function") return;
-  var h = hallBounds(), boxes = [h, BG.tableCount() ? annexLayout() : null, MONO.usesAnnex() ? monoAnnex() : null], own = MONO.boardRect();
+  var h = hallBounds(), boxes = [h, BG.tableCount() ? annexLayout() : null, MONO.usesAnnex() ? monoAnnex() : null, CATAN.usesAnnex() ? catanAnnex() : null].concat(CATAN.rects()), own = MONO.boardRect();
   if (own) boxes.push(own);
   var players = {}, n = 0;
   api.getPlayerIds().forEach(function (p) { players[p] = true; });
@@ -9488,7 +11189,7 @@ function sweepOldMeshes() {
     if (!b) return;
     var ids = api.getEntitiesInRect([b.x0, h.top - 4, b.z0], [b.x1 + 1, h.top + 12, b.z1 + 1]) || [];
     ids.forEach(function (id) {
-      if (players[id] || MESH[id] || BG.owns(id) || MONO.owns(id) || AIM.owns(id)) return;
+      if (players[id] || MESH[id] || BG.owns(id) || MONO.owns(id) || CATAN.owns(id) || AIM.owns(id)) return;
       try { if (api.deleteMeshEntity(id)) n++; } catch (e) {} // メッシュ以外（動物など）は消えない
     });
   });
@@ -9502,6 +11203,9 @@ tick = function (ms) {
   });
   safe("estate", function () {
     MONO.tick(ms);
+  });
+  safe("catan", function () {
+    CATAN.tick(ms);
   });
   safe("aim", AIM.tick);
   safe("hall", tickHall);
@@ -9565,6 +11269,9 @@ onPlayerLeave = function (pid) {
   safe("estateLeave", function () {
     MONO.leave(pid);
   });
+  safe("catanLeave", function () {
+    CATAN.leave(pid);
+  });
   safe("boardLeave", function () {
     BG.leave(pid);
   });
@@ -9593,8 +11300,10 @@ onPlayerBoughtShopItem = function (pid, categoryKey, itemKey, item, userInput) {
 onPlayerAltAction = function (pid, x, y, z, block, targetEId) {
   safe("alt", function () {
     if (MONO.isSeated(pid)) return MONO.interact(pid, x, y, z, targetEId);
+    if (CATAN.isSeated(pid)) return CATAN.interact(pid, x, y, z, targetEId);
     if (BG.interact(pid, x, y, z, targetEId)) return; // ボードゲーム卓への操作
     if (MONO.interact(pid, x, y, z, targetEId)) return; // モノポリーの盤への操作
+    if (CATAN.interact(pid, x, y, z, targetEId)) return; // カタンの盤への操作
     if (PL[pid] && PL[pid].t >= 0) return clickCard(pid, x, y, z, block, targetEId);
     onAlt(pid, x, y, z, block, targetEId);
   });
@@ -9604,6 +11313,7 @@ onPlayerAltAction = function (pid, x, y, z, block, targetEId) {
 onPlayerClick = function (pid, wasAltClick, x, y, z, block, targetEId) {
   safe("click", function () {
     if (MONO.isSeated(pid)) MONO.interact(pid, x, y, z, targetEId);
+    else if (CATAN.isSeated(pid) || (targetEId != null && CATAN.owns(targetEId))) CATAN.interact(pid, x, y, z, targetEId); // カタン: 盤のまわりのボタン
     else if (BG.isSeated(pid) || (targetEId != null && BG.owns(targetEId))) BG.interact(pid, x, y, z, targetEId); // オセロ / 将棋: 盤の上のボタン・マス・駒
     else if (meshUi() && (!PL[pid] || PL[pid].t < 0) && (targetEId == null ? !wasAltClick : MESH[targetEId] && MESH[targetEId].type === "seat")) onAlt(pid, x, y, z, block, targetEId); // 席の目印か卓を左クリックで着席
     else if (PL[pid] && PL[pid].t >= 0) clickCard(pid, x, y, z, block, targetEId != null && MESH[targetEId] && MESH[targetEId].type === "seat" ? null : targetEId); // カード卓: 手札・山札を左クリック
@@ -9613,7 +11323,7 @@ onPlayerClick = function (pid, wasAltClick, x, y, z, block, targetEId) {
 onPlayerChat = function (pid, message) {
   if (typeof message === "string" && message.charAt(0) === "!") {
     var handled = safe("chat", function () {
-      return BG.command(pid, message) || MONO.command(pid, message) || handleCommand(pid, message);
+      return BG.command(pid, message) || MONO.command(pid, message) || CATAN.command(pid, message) || handleCommand(pid, message);
     });
     if (handled) return false;
   }
@@ -9621,14 +11331,14 @@ onPlayerChat = function (pid, message) {
 
 playerCommand = function (pid, command) {
   var handled = safe("cmd", function () {
-    return BG.command(pid, command) || MONO.command(pid, command) || handleCommand(pid, command);
+    return BG.command(pid, command) || MONO.command(pid, command) || CATAN.command(pid, command) || handleCommand(pid, command);
   });
   if (handled) return true;
 };
 
 onPlayerAttemptChangeBlock = function (pid, x, y, z) {
   if (safe("boardProtect", function () {
-    return AIM.seated(pid) || BG.protects(x, y, z) || MONO.protects(x, y, z); // 座っている間は、クリックでブロックを壊さない
+    return AIM.seated(pid) || BG.protects(x, y, z) || MONO.protects(x, y, z) || CATAN.protects(x, y, z); // 座っている間は、クリックでブロックを壊さない
   })) return "preventChange";
 };
 
@@ -9642,6 +11352,7 @@ onClose = function () {
   safe("aimClose", AIM.close);
   safe("boardClose", BG.close);
   safe("estateClose", MONO.close);
+  safe("catanClose", CATAN.close);
   for (var key in MESH) {
     try {
       api.deleteMeshEntity(MESH[key].id);
