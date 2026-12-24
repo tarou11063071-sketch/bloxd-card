@@ -960,7 +960,7 @@ function monoMind() {
   const MO = S.ctx.MONO, M = MO._test();
   S.join("p0", "Human0", [M.ox + 6.5, M.oy + 1, M.oz - 2.5]); S.adv(1600); S.ctx.onPlayerChat("p0", "!mosit"); S.adv(500); M.rules.players = 4; S.ctx.onPlayerChat("p0", "!mostart"); S.adv(500);
   if (new Set(M.players.map((P) => P.mind)).size !== M.players.length) throw new Error("bots share a personality");
-  const me = M.players.findIndex((P) => P.pid === "p0"), B = M.players.map((P, i) => i).filter((i) => i !== me), [a, b, c] = B, own = (o) => { for (const i in M.own) M.own[i] = { o: o[i] === undefined ? -1 : o[i], h: 0, m: false }; };
+  const me = M.players.findIndex((P) => P.pid === "p0"), B = M.players.map((P, i) => i).filter((i) => i !== me), [a, b, c] = B, own = (o) => { M.bankH = 32; M.bankHotel = 12; for (const i in M.own) M.own[i] = { o: o[i] === undefined ? -1 : o[i], h: 0, m: false }; };
   const turn = (i, sub) => { M.q = []; M.trade = null; M.card = null; M.rolling = 0; M.offer = null; M.turn = i; M.sub = sub; M.tn++; M.botAt = 0; M.deadline = S.ctx.Date.now() + 60000; M.players.forEach((P) => { P.think = null; P.no = {}; P.up = {}; P.askAt = 0; }); };
   let built = 0, asked = 0, human = 0, back = 0, fair = 0;
   for (let k = 0; k < 6; k++) {

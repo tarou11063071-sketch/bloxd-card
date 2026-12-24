@@ -8162,7 +8162,7 @@ function canSell(pi, i) {
   return true;
 }
 function canMortgage(pi, i) { var o = M.own[i]; return o.o === pi && !o.m && !(TILES[i].t === "prop" && groupBusy(TILES[i].g)); }
-function unmortCost(i) { return Math.ceil((TILES[i].price / 2) * 1.1); }
+function unmortCost(i) { return Math.ceil(TILES[i].price * 0.55); }
 function canUnmortgage(pi, i) { var o = M.own[i]; return o.o === pi && o.m && M.players[pi].cash >= unmortCost(i); }
 function doBuild(pi, i) {
   var o = M.own[i], c = GROUPS[TILES[i].g][3], P = M.players[pi];
@@ -8452,6 +8452,33 @@ function botManage(P) {
     .sort((a, z) => z[1] - a[1]).forEach((x) => { if (P.cash - unmortCost(x[0]) > keep + (x[1] >= 100 ? 0 : 200 * m.keep)) doUnmortgage(pi, x[0]); });
   render();
 }
+// 残すお金を変えた何通りかの建て方を早送りでくらべ、一番勝てる建て方を選ぶ。true: まだ考えている
+function botPlan(P) {
+  var pi = M.players.indexOf(P), goal = M.rules.goal;
+  if (goal && P.cash + cashable(pi) >= goal) { autoRaise(P, goal); return false; }
+  simInfo();
+  var L, seen = {}, r = simThink("plan" + M.tn + ":" + M.made, () => {
+    P.plans = [];
+    var Z0 = simNow(), out = [];
+    [[1e9, 0, false], [30, 5, true], [120, 5, true], [250, 5, true], [400, 5, true], [600, 5, false], [120, 5, false], [120, 3, true], [250, 4, false]].forEach((x) => {
+      var Z = simCopy(Z0), ops = [];
+      simBuild(Z, pi, x[0], x[1], x[2], ops);
+      var k = JSON.stringify(ops);
+      if (seen[k]) return;
+      seen[k] = true; P.plans.push(ops); out.push(Z);
+    });
+    return out;
+  });
+  if (P.plans.length > 1 && !r) return true;
+  M.sim = null;
+  if (P.plans.length > 1 && !r.ok) { botManage(P); return false; }
+  // 勝つ割合がほとんど同じなら、待たずに建てる。強気な性格ほどたくさん建て、堅実な性格ほどお金を残す
+  var b = 0, m = mindOf(P), s = P.plans.map((q, k) => (r ? r.w[k][pi] : 0) + (q.some((o) => o[0] === 2) ? 0.012 : 0) + (0.8 - m.keep) * 0.002 * q.length);
+  s.forEach((v, k) => { if (v > s[b]) b = k; });
+  P.plans[b].forEach((o) => { (o[0] === 0 ? doMortgage : o[0] === 1 ? doUnmortgage : doBuild)(pi, o[1]); });
+  render();
+  return false;
+}
 // 家と土地を全部手放したときに作れる現金
 function cashable(pi) { return BUYABLE.reduce((a, i) => { var o = M.own[i]; return o.o !== pi ? a : a + (o.m ? 0 : TILES[i].price / 2) + (o.h ? (o.h * GROUPS[TILES[i].g][3]) / 2 : 0); }, 0); }
 function wantBuy(P, i) {
@@ -8474,6 +8501,191 @@ function wantOut(P) {
   return risk * mindOf(P).keep < 30 + free * 9;
 }
 
+// ---- 早送り: 今の盤をまねた小さい盤で、この先を何百回も遊んでみて、勝つ割合をくらべる ----
+// Z: own / h / m = マスごとの持ち主・家・抵当、cash / pos / jail / out = 人ごと、bh / bt = 銀行に残る家とホテル
+var SIM = null, SEED = 1;
+function dieOf() { SEED = (SEED * 48271) % 2147483647; return SEED; }
+function simInfo() {
+  if (SIM) return SIM;
+  var f = landFreq();
+  SIM = {k: TILES.map((T) => ({prop: 1, station: 2, util: 3, tax: 4, chance: 5, chest: 6, gojail: 7})[T.t] || 0), st: BUYABLE.filter((i) => TILES[i].t === "station"), ut: BUYABLE.filter((i) => TILES[i].t === "util")};
+  // roi[g][家の数]: 次の 1 軒の値打ち（3 軒目までは、3 軒目までの平均）
+  SIM.roi = GT.map((L, g) => [0, 1, 2, 3, 4].map((h) => { var a = h < 3 ? 0 : h, b = h < 3 ? 3 : h + 1; return L.reduce((s, i) => s + f[i] * (TILES[i].rent[b] - TILES[i].rent[a]), 0) / (GROUPS[g][3] * L.length * (b - a)); }));
+  return SIM;
+}
+function simNow() {
+  var Z = {own: [], h: [], m: [], cash: [], pos: [], jail: [], out: [], bh: M.bankH, bt: M.bankHotel}, i;
+  for (i = 0; i < NT; i++) { var o = M.own[i]; Z.own.push(o ? o.o : -2); Z.h.push(o ? o.h : 0); Z.m.push(!!(o && o.m)); }
+  M.players.forEach((P) => { Z.cash.push(P.cash); Z.pos.push(P.pos); Z.jail.push(P.jail); Z.out.push(P.out); });
+  return Z;
+}
+function simCopy(Z) { return {own: Z.own.slice(), h: Z.h.slice(), m: Z.m.slice(), cash: Z.cash.slice(), pos: Z.pos.slice(), jail: Z.jail.slice(), out: Z.out.slice(), bh: Z.bh, bt: Z.bt, stay: Z.stay, first: Z.first}; }
+function simFull(Z, g, p) { var L = GT[g]; return Z.own[L[0]] === p && Z.own[L[1]] === p && (L.length < 3 || Z.own[L[2]] === p); }
+function simCount(Z, L, p) { var n = 0; for (var k = 0; k < L.length; k++) if (Z.own[L[k]] === p) n++; return n; }
+function simRent(Z, i, d, x) {
+  var o = Z.own[i], T = TILES[i];
+  if (SIM.k[i] === 1) return Z.h[i] ? T.rent[Z.h[i]] : T.rent[0] * (simFull(Z, T.g, o) ? 2 : 1);
+  if (SIM.k[i] === 2) return 25 * (1 << (simCount(Z, SIM.st, o) - 1)) * (x ? 2 : 1);
+  return d * (x || simCount(Z, SIM.ut, o) === 2 ? 10 : 4);
+}
+// 足りないお金を作る: 使っていない土地の抵当 → 安い色の家 → 残りの抵当
+function simRaise(Z, p, need) {
+  var k, i, g;
+  for (k = 0; k < BUYABLE.length && Z.cash[p] < need; k++) { i = BUYABLE[k]; if (Z.own[i] === p && !Z.m[i] && (SIM.k[i] !== 1 || !simFull(Z, TILES[i].g, p))) { Z.m[i] = true; Z.cash[p] += TILES[i].price / 2; } }
+  for (g = 0; g < 8 && Z.cash[p] < need; g++) if (simFull(Z, g, p)) {
+    for (;;) {
+      i = -1; GT[g].forEach((q) => { if (Z.h[q] && (i < 0 || Z.h[q] > Z.h[i])) i = q; });
+      if (i < 0 || Z.cash[p] >= need) break;
+      if (Z.h[i] === 5) { Z.bt++; Z.bh -= 4; } else Z.bh++;
+      Z.h[i]--; Z.cash[p] += GROUPS[g][3] / 2;
+    }
+    GT[g].forEach((q) => { if (Z.cash[p] < need && !Z.m[q]) { Z.m[q] = true; Z.cash[p] += TILES[q].price / 2; } });
+  }
+}
+function simPay(Z, p, n, to) {
+  if (Z.cash[p] < n) simRaise(Z, p, n);
+  if (Z.cash[p] >= n) { Z.cash[p] -= n; if (to >= 0) Z.cash[to] += n; return; }
+  if (to >= 0) Z.cash[to] += Z.cash[p];
+  Z.cash[p] = 0; Z.out[p] = true;
+  for (var k = 0; k < BUYABLE.length; k++) { var i = BUYABLE[k]; if (Z.own[i] === p) { Z.own[i] = to >= 0 ? to : -1; if (to < 0) Z.m[i] = false; } }
+}
+// p が keep だけ残して家を建てる。top: 何軒目まで / lend: 使っていない土地を抵当に入れるか / ops: したことの記録
+function simBuild(Z, p, keep, top, lend, ops) {
+  var g, k, i, L, any = false, G = [];
+  for (g = 0; g < 8; g++) if (Z.own[GT[g][0]] === p && simFull(Z, g, p)) G.push(g);
+  if (!G.length && Z.cash[p] <= keep + 233) return;
+  function loan(want) { for (var k = 0; k < BUYABLE.length && Z.cash[p] < want; k++) { var i = BUYABLE[k]; if (Z.own[i] === p && !Z.m[i] && (SIM.k[i] !== 1 || !simFull(Z, TILES[i].g, p))) { Z.m[i] = true; Z.cash[p] += TILES[i].price / 2; if (ops) ops.push([0, i]); } } }
+  function free(i) { var c = unmortCost(i); if (Z.cash[p] - c < keep) return false; Z.cash[p] -= c; Z.m[i] = false; if (ops) ops.push([1, i]); return true; }
+  for (k = 0; k < G.length; k++) for (L = GT[G[k]], g = 0; g < L.length; g++) if (Z.m[L[g]]) { if (lend) loan(keep + unmortCost(L[g])); free(L[g]); }
+  for (var guard = 0; G.length && guard < 60; guard++) {
+    var best = -1, bv = 0, bg = 0;
+    for (k = 0; k < G.length; k++) {
+      L = GT[G[k]]; i = L[L.length - 1];
+      if (Z.m[L[0]] || Z.m[L[1]] || Z.m[i]) continue;
+      for (g = L.length - 2; g >= 0; g--) if (Z.h[L[g]] < Z.h[i]) i = L[g];
+      if (Z.h[i] >= top || (Z.h[i] === 4 ? Z.bt <= 0 : Z.bh <= 0)) continue;
+      var v = SIM.roi[G[k]][Z.h[i]];
+      if (v > bv) { bv = v; best = i; bg = G[k]; }
+    }
+    if (best < 0) break;
+    var c = GROUPS[bg][3];
+    if (lend && Z.h[best] < 3 && Z.cash[p] - c < keep) loan(c + keep);
+    if (Z.cash[p] - c < keep) { any = Z.h[best] < 3; break; }
+    Z.cash[p] -= c;
+    if (Z.h[best] === 4) { Z.bt--; Z.bh += 4; } else Z.bh--;
+    Z.h[best]++;
+    if (ops) ops.push([2, best]);
+  }
+  if (!any && Z.cash[p] > keep + 233) for (k = BUYABLE.length - 1; k >= 0; k--) { i = BUYABLE[k]; if (Z.own[i] === p && Z.m[i] && Z.cash[p] - unmortCost(i) >= keep + 200) free(i); }
+}
+function simLand(Z, p, d, x) {
+  var i = Z.pos[p], k = SIM.k[i], T = TILES[i], r, q;
+  if (!k) return;
+  if (k < 4) {
+    q = Z.own[i];
+    if (q === -1) { if (Z.cash[p] >= T.price + 20) { Z.cash[p] -= T.price; Z.own[i] = p; } } else if (q !== p && !Z.m[i]) simPay(Z, p, simRent(Z, i, d, x), q);
+    return;
+  }
+  if (k === 4) return simPay(Z, p, T.tax, -1);
+  if (k === 7) { Z.pos[p] = JAIL; Z.jail[p] = 1; return; }
+  r = dieOf() % 13;
+  function go(t, x) { if (t <= Z.pos[p]) Z.cash[p] += M.rules.goBonus; Z.pos[p] = t; simLand(Z, p, d, x); }
+  if (k === 5) {
+    if (r === 0) return go(0);
+    if (r === 1) return go(NT - 1);
+    if (r === 2) return go(2 * (SIDE + 1) + 1);
+    if (r === 3) return go(nextOf(i, "station"), true);
+    if (r === 4) return go(nextOf(i, "util"), true);
+    if (r === 5) { Z.pos[p] = i - 3; return simLand(Z, p, d); }
+    if (r === 6) { Z.pos[p] = JAIL; Z.jail[p] = 1; return; }
+    if (r === 11) return simPay(Z, p, simFix(Z, p, 25, 100), -1);
+    r = [0, 50, 150, -15, 0, -50 * (M.players.length - 1)][r - 7];
+  } else {
+    if (r === 0) return go(0);
+    if (r === 5) { Z.pos[p] = JAIL; Z.jail[p] = 1; return; }
+    if (r === 11) return simPay(Z, p, simFix(Z, p, 40, 115), -1);
+    r = [0, 200, -50, 50, 0, 0, 30, 20, 100, -100, -50, 0, 100][r];
+  }
+  if (r < 0) simPay(Z, p, -r, -1); else Z.cash[p] += r;
+}
+// p がどこかの色をあと 1 枚でそろえられるなら、持ち主から相場で買う（早送りの中の交渉）
+function simDeal(Z, p) {
+  for (var g = 7, L, k, i, q, c; g >= 0; g--) {
+    L = GT[g]; i = -1; q = 0;
+    for (k = 0; k < L.length; k++) if (Z.own[L[k]] === p) q++; else i = L[k];
+    if (q !== L.length - 1 || Z.own[i] < 0) continue;
+    c = TILES[i].price + groupPrice(i) * 0.4; q = Z.own[i];
+    if (Z.cash[p] < c + 150) continue;
+    Z.cash[p] -= c; Z.cash[q] += c; Z.own[i] = p;
+    return;
+  }
+}
+function simFix(Z, p, a, b) { var n = 0; for (var k = 0; k < BUYABLE.length; k++) { var i = BUYABLE[k]; if (Z.own[i] === p) n += Z.h[i] === 5 ? b : Z.h[i] * a; } return n; }
+function simTurn(Z, p, keep) {
+  var a, b, n = 0;
+  do {
+    a = 1 + dieOf() % 6; b = 1 + dieOf() % 6;
+    if (Z.jail[p]) {
+      if (a !== b && !Z.stay && Z.bh > 24 && Z.cash[p] > 300 || Z.jail[p] > 3) { simPay(Z, p, CFG.jailFine, -1); if (Z.out[p]) return; Z.jail[p] = 0; } else if (a !== b) { Z.jail[p]++; break; } else { Z.jail[p] = 0; n = 3; }
+    } else if (a === b && n === 2) { Z.pos[p] = JAIL; Z.jail[p] = 1; break; }
+    Z.pos[p] += a + b;
+    if (Z.pos[p] >= NT) { Z.pos[p] -= NT; Z.cash[p] += M.rules.goBonus; }
+    simLand(Z, p, a + b);
+    if (Z.out[p]) return;
+    n++;
+  } while (a === b && n < 3 && !Z.jail[p]);
+  if (!M.rules.goal || simLiquid(Z, p, M.rules.goal * 0.8) < M.rules.goal * 0.8) simBuild(Z, p, keep, 5, true, null);
+}
+// 全部売ったときの現金（want に届いたら、そこで数えるのをやめる）
+function simLiquid(Z, p, want) {
+  var v = Z.cash[p];
+  for (var k = 0; k < BUYABLE.length && v < want; k++) { var i = BUYABLE[k]; if (Z.own[i] === p) { if (!Z.m[i]) v += TILES[i].price / 2; if (Z.h[i]) v += (Z.h[i] * GROUPS[TILES[i].g][3]) / 2; } }
+  return v;
+}
+function simWealth(Z, p, inc) {
+  var v = Z.cash[p], f = landFreq();
+  for (var k = 0; k < BUYABLE.length; k++) { var i = BUYABLE[k]; if (Z.own[i] === p) { v += Z.m[i] ? TILES[i].price / 2 : TILES[i].price; if (Z.h[i]) v += Z.h[i] * GROUPS[TILES[i].g][3]; if (inc && !Z.m[i]) v += inc * f[i] * simRent(Z, i, 7); } }
+  return v;
+}
+// p の次の人から始めて最後まで遊び、pi ごとの勝ちの割合を out に足す
+function simPlay(Z, p, out, seed) {
+  var n = Z.cash.length, left = simRounds() * n, goal = M.rules.goal, a, k, alive;
+  SEED = (seed * 7919 + 17) % 2147483646 + 1;
+  if (Z.first) p = (p + n - 1) % n;
+  while (left-- > 0) {
+    if (goal && !Z.out[p] && simLiquid(Z, p, goal) >= goal) { out[p]++; return; }
+    p = (p + 1) % n;
+    if (Z.out[p]) continue;
+    if (n > 2 && dieOf() % 100 < SIMC.swap) simDeal(Z, p);
+    simTurn(Z, p, goal ? 150 : 120); Z.stay = false;
+    if (Z.out[p]) { for (alive = -1, a = 0, k = 0; k < n; k++) if (!Z.out[k]) { a++; alive = k; } if (a < 2) { out[alive]++; return; } }
+  }
+  var w = [], s = 0, lim = M.rules.timeLimit;
+  for (k = 0; k < n; k++) { a = Z.out[k] ? 0 : Math.pow(goal ? simLiquid(Z, k, goal) : simWealth(Z, k, lim ? 0 : 20 * n), lim || goal ? 4 : 2); w.push(a); s += a; }
+  for (k = 0; k < n; k++) out[k] += w[k] / s;
+}
+function simRounds() { return M.rules.timeLimit ? Math.max(1, Math.min(SIMC.rounds, Math.round((M.startAt + M.rules.timeLimit * 60000 - now()) / (9000 * live().length)))) : M.rules.goal ? SIMC.goalRounds : SIMC.rounds; }
+// rounds: 何周先まで / n: 何回遊ぶか / ms: 1 回に使う時間（ミリ秒） / max: 考える時間の上限 / least: これより少ない回数しか遊べなかったら（サーバーが重いとき）、式だけで決める
+// deals: 調べる交渉の数 / gain: 持ちかけるのに要る得 / yes: 承諾に要る得（人からの話は askHuman） / swap: 早送りの中で交渉が起きる割合（%）
+var SIMC = {rounds: 12, goalRounds: 30, n: 200, ms: 5, max: 1800, least: 40, deals: 12, gain: 0.01, yes: 0, human: 0.01, swap: 10};
+// 交渉のあとの盤。c: 持ちかけた側が渡す現金
+function simSwap(Z, t, c) {
+  Z = simCopy(Z);
+  t.give.forEach((i) => { Z.own[i] = t.to; }); t.get.forEach((i) => { Z.own[i] = t.from; });
+  Z.cash[t.from] -= c; Z.cash[t.to] += c;
+  return Z;
+}
+// いくつかの盤 L を同じサイコロの目で遊びくらべる。まだ考えている間は null、終わったら [盤ごとの、人ごとの勝つ割合]
+function simThink(key, make) {
+  var K = M.sim, t0 = Date.now();
+  simInfo();
+  if (!K || K.key !== key) { K = M.sim = {key, at: t0, n: 0, j: 0, L: make()}; K.w = K.L.map(() => M.players.map(() => 0)); }
+  function one() { simPlay(simCopy(K.L[K.j]), M.turn, K.w[K.j], K.n + 1); if (++K.j === K.L.length) { K.j = 0; K.n++; } }
+  while (K.n < SIMC.n && Date.now() - t0 < SIMC.ms) one();
+  if (K.n < SIMC.n && Date.now() - K.at < SIMC.max) return null;
+  while (K.j) one(); // 途中で時間切れなら、全部の盤の回数をそろえて終わる
+  return {ok: K.n >= SIMC.least, w: K.w.map((a) => a.map((x) => x / K.n))};
+}
 // 交渉を持ちかける
 function same(i) { var T = TILES[i]; return T.t === "prop" ? GT[T.g] : BUYABLE.filter((k) => TILES[k].t === T.t); }
 function heldIn(i, pi) { return same(i).filter((k) => M.own[k].o === pi).length; }
@@ -8520,7 +8732,13 @@ function planDeals(D, P, qi) {
         c = Math.round(Math.max(lo, Math.min(hi, c)) / 10) * 10;
         var r2 = tradeGain(t, c, W, sum), s = r2[0] - needFor(pi, qi, t, c, W, r2[1]);
         // 自分の色がそろう話を一番に、次に人との話を持っていく
-        if (s > 0.001) { t.cash = c; D.deals.push({s: s * (completes(t.get, pi) ? 2.5 : completes(t.give, qi) ? 0.6 : 1) * (Q.bot ? 1 : 1.5), t}); }
+        if (s > 0.001) {
+          s *= (completes(t.get, pi) ? 2.5 : completes(t.give, qi) ? 0.6 : 1) * (Q.bot ? 1 : 1.5);
+          t.cash = c; D.deals.push({s, t});
+          // 気前よくゆずった形も、早送りでくらべる
+          c = Math.floor((c + hi) / 20) * 10;
+          if (c > t.cash) D.deals.push({s: s * 0.98, t: {from: pi, to: qi, give: t.give, get: t.get, cash: c}});
+        }
       });
     });
   });
@@ -8532,12 +8750,22 @@ function botDeal(P) {
   if (!D || D.tn !== M.tn) D = P.think = {tn: M.tn, left: live().length > 2 ? Math.floor(m.deal + (nearGroup(pi) ? 1 : 0) + Math.random()) : 0, jobs: null};
   if (D.left <= 0) return false;
   if (!D.jobs || D.made !== M.made) {
-    D.jobs = []; D.deals = []; D.made = M.made; D.W = allWorth(); D.sum = sumPower(D.W); D.keep = reserve(P);
+    D.jobs = []; D.deals = []; D.seen = false; D.made = M.made; D.W = allWorth(); D.sum = sumPower(D.W); D.keep = reserve(P);
     // 人には、続けて何度も来ないように、半周あける
     M.players.forEach((Q, i) => { if (i !== pi && !Q.out && (Q.bot || (Q.askAt || 0) <= M.tn)) planDeals(D, P, i); });
   }
   while (D.jobs.length && Date.now() - t0 < 6) D.jobs.shift()();
   if (D.jobs.length) return true;
+  // 良さそうな話を早送りで確かめ、自分の勝つ割合が本当に上がる話だけを残す
+  if (!D.seen && D.deals.length) {
+    D.deals.sort((a, b) => b.s - a.s);
+    if (D.cut !== D.made) { D.cut = D.made; D.deals = D.deals.slice(0, SIMC.deals); }
+    var R = simThink("deal" + M.tn + ":" + M.made, () => { var Z = simNow(); return [Z].concat(D.deals.map((d) => simSwap(Z, d.t, d.t.cash))); });
+    if (!R) return true;
+    if (R.ok) D.deals.forEach((d, k) => { d.up = R.w[k + 1][pi] - R.w[0][pi]; d.s = d.up * (R.w[k + 1][d.t.to] >= R.w[0][d.t.to] ? 1 : 0.4); });
+    if (R.ok) D.deals = D.deals.filter((d) => d.up > SIMC.gain);
+    D.seen = true; // 相手が損をしそうな話は、断られやすいので後回し
+  }
   D.left--;
   D.deals.sort((a, b) => b.s - a.s);
   var d = D.deals.shift(), t = d && d.t, Q = t && M.players[t.to];
@@ -8561,6 +8789,18 @@ function openTrade(from, to, give, get, c, how) {
 function botAnswerTrade() {
   var t = M.trade; if (!t) return;
   var A = M.players[t.from], P = M.players[t.to], W = allWorth(), sum = sumPower(W), c = t.giveCash - t.getCash, r = tradeGain(t, c, W, sum), need = needFor(t.to, t.from, t, c, W, r[0]), low = band(t)[0], top = Math.max(low, askMax(t));
+  // 相手も Bot なら、相手が受けられる額をこえて求めない（こえると、両方が得をする話までこわれる）
+  if (A.bot) top = Math.max(low, Math.min(top, Math.floor(-band({from: t.to, to: t.from, give: t.get, get: t.give})[0] / 10) * 10));
+  // 受けたとき・断ったとき・条件を変えたときを早送りでくらべる
+  var L = [c, low, (low + top) / 2, top].map((x, k) => k ? Math.ceil(x / 10) * 10 : x).filter((x, k) => !k || (x > c && x <= A.cash)), R = simThink("ans" + M.tn + ":" + t.from + t.to + dealKey(t) + c, () => { var Z = simNow(); return [Z].concat(L.map((x) => simSwap(Z, t, x))); });
+  if (!R) return;
+  if (R.ok) {
+    var up = L.map((x, k) => R.w[k + 1][t.to] - R.w[0][t.to]), ok = (k) => up[k] >= (A.bot ? SIMC.yes : SIMC.human) && L[k] >= low && -L[k] <= purseOf(t.to, t.give);
+    if ((!t.get.length && !t.getCash) || ok(0)) { say(voice(P, "ok"), MINT); return answerTrade(true); }
+    // いちばん安く納得できる条件にして返す（相手がひどく損をする条件は返さない）
+    if (!t.back && (t.give.length || t.get.length)) for (var k = 1; k < L.length; k++) if (ok(k) && R.w[k + 1][t.from] - R.w[0][t.from] > (A.bot ? 0 : -0.05)) { endTradeWait(); return openTrade(t.to, t.from, t.get, t.give, -L[k], "back"); }
+    return refuse(c < low);
+  }
   // 相場より悪い話には乗らない。相場よりずっと良い話なら、相手の色がそろっても乗る
   if ((!t.get.length && !t.getCash) || (c >= low && t.getCash <= purseOf(t.to, t.give) && (r[1] >= need || (c >= top && t.get.length)))) { say(voice(P, "ok"), MINT); return answerTrade(true); }
   if (!t.back && (t.give.length || t.get.length)) {
@@ -8571,23 +8811,36 @@ function botAnswerTrade() {
     // 相手がひどく損をする条件は、返さずに断る
     if (c2 !== null && c2 > c && c2 <= A.cash && P.cash + c2 >= 0 && tradeGain(t, c2, W, sum)[0] > (A.bot ? 0 : -0.03)) { endTradeWait(); return openTrade(t.to, t.from, t.get, t.give, -c2, "back"); }
   }
-  var full = completes(t.get, t.from);
-  say(voice(P, "no") + (full ? `（${A.name} の色がそろうため）` : c < low || r[1] < 0 ? "（相場に合わないため）" : "（得が少ないため）"), ASH);
-  answerTrade(false);
+  refuse(c < low || r[1] < 0);
+  function refuse(cheap) {
+    say(voice(P, "no") + (completes(t.get, t.from) ? `（${A.name} の色がそろうため）` : cheap ? "（相場に合わないため）" : "（得が少ないため）"), ASH);
+    answerTrade(false);
+  }
 }
 function autoAct(P, isBot) {
   switch (M.sub) {
     case "jail":
-      if (isBot && !wantOut(P)) return actJail("roll");
-      if (P.jailCards) return actJail("card");
-      if (isBot && P.cash > CFG.jailFine + 100) return actJail("pay");
-      return actJail("roll");
+      var can = P.jailCards || P.cash > CFG.jailFine + 20;
+      if (isBot && can) {
+        var q = simThink("jail" + M.tn, () => { var Z = simNow(), Y = simCopy(Z); Y.jail[M.turn] = 0; if (!P.jailCards) Y.cash[M.turn] -= CFG.jailFine; Z.stay = Z.first = Y.first = true; return [Z, Y]; });
+        if (!q) return;
+        can = q.ok ? q.w[1][M.turn] >= q.w[0][M.turn] : wantOut(P);
+      }
+      return actJail(!can || (!isBot && !P.jailCards) ? "roll" : P.jailCards ? "card" : "pay");
     case "roll": return actRoll(); // 家を建てるのは動き終わってから（先に使うと、止まった所の通行料が払えなくなる）
-    case "buy": return actBuy(isBot && wantBuy(P, M.offer));
+    case "buy":
+      if (!isBot) return actBuy(false);
+      var i = M.offer, r = null;
+      // 相手の色がそろうのを止める土地と、自分の色がそろう土地は必ず買う。ほかは、買ったときと見送ったときを早送りでくらべる
+      if (!M.players.some((Q, k) => !Q.out && heldIn(i, k) === same(i).length - 1)) {
+        r = simThink("buy" + M.tn + ":" + i + M.doubles, () => { var Z = simNow(), Y = simCopy(Z); Y.own[i] = M.turn; Y.cash[M.turn] -= TILES[i].price; return [Z, Y]; });
+        if (!r) return;
+      }
+      return actBuy(r && r.ok ? r.w[1][M.turn] > r.w[0][M.turn] - 0.02 : wantBuy(P, i));
     case "draw": return actDraw();
     case "read": return actRead();
     case "post":
-      if (isBot) { if (botDeal(P)) return; botManage(P); }
+      if (isBot) { if (botDeal(P) || botPlan(P)) return; }
       return actEnd();
     case "debt": return actPayDebt(true);
   }
