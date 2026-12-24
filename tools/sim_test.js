@@ -375,7 +375,7 @@ function runAim(verbose) {
     S.join("p0", "Human0", [M.ox + 6.5, M.oy + 1, M.oz - 2.5]); S.adv(600);
     S.ctx.onPlayerPressedButton("p0", "mo_join"); S.adv(800);
     const label = (id) => (((S.meshes.get(id) || {}).set || {}).nameTagInfo || { content: [] }).content.map((c) => c.str).join("");
-    const aftName = (k) => ({ startCash: "初期所持金", goal: "勝利目標", timeLimit: "制限時間", goBonus: "通過ボーナス", pot: "積立", players: "合計人数" })[k];
+    const aftName = (k) => ({ startCash: "初期所持金", goal: "勝利目標", timeLimit: "制限時間", goBonus: "通過ボーナス", players: "合計人数" })[k];
     for (const how of HOW) for (const seat of M.seatPos) {
       S.api.setPosition("p0", ...seat); S.adv(300);
       const r0 = JSON.stringify(M.rules), n = M.btnM.length;
@@ -857,7 +857,13 @@ function runMono(iter) {
     // 交渉: 自分の土地 + 現金 を Bot に渡す（Bot は得なので承諾するはず）
     const qi = M.players.findIndex((P) => P !== me && !P.out && P.bot);
     U.pressBtn("交渉する"); U.pressBtn(M.players[qi].name); U.tile(t0, true);
-    if (me.cash >= 50) U.pressBtn("渡す現金 +$50");
+    // 渡す現金: 何度でも足せて、中央のカードの金額もすぐ変わる
+    const c1 = me.cash; me.cash = 5000;
+    for (const [btn, sum] of [["渡す +$200", 200], ["渡す +$200", 400], ["渡す +$200", 600], ["渡す +$50", 650], ["渡す +$10", 660], ["渡す +$200", 860]]) {
+      U.pressBtn(btn, sum % 200 === 0); S.adv(100);
+      if (M.drafts.p0.giveCash !== sum || M.cardC.L.map(U.label).join("|").indexOf("$" + sum) < 0) throw new Error("trade cash " + sum + " / " + M.drafts.p0.giveCash + " / " + M.cardC.L.map(U.label));
+    }
+    me.cash = c1; if (c1 < 860) M.drafts.p0.giveCash = c1;
     S.adv(300); lookMono(S, M, "p0");
     U.pressBtn("提案を送る");
     if (!M.trade) throw new Error("trade not proposed");
@@ -875,8 +881,16 @@ function runMono(iter) {
       M.turn = keep; M.players[qi].bot = true; M.players[qi].pid = null;
     }
   }
-  const hud = JSON.stringify(S.opts.p0.RightInfoText);
-  if (M.phase === "play" && (hud.indexOf("モノポリー") < 0 || hud.indexOf(" の番") < 0)) throw new Error("estate hud");
+  // 盤の右のパネル: 番と全員の現金が出ていて、画面の文字とは重ならない。お金が動いたら、その場で変わる
+  if (M.phase === "play") {
+    const side = () => Object.values(M.side).filter((x) => x.sig.indexOf('"t":') >= 0).map((x) => U.label(x.id)).join("|"), sideNow = side();
+    if (!M.sideOk || (S.opts.p0.RightInfoText || []).length || sideNow.indexOf(" の番") < 0) throw new Error("estate side panel " + sideNow);
+    M.players.forEach((P) => { if (!P.out && sideNow.indexOf("$" + P.cash) < 0 && sideNow.indexOf("$" + P.cash.toLocaleString("en-US")) < 0) throw new Error("cash not in the panel " + P.cash + " " + sideNow); if (P.bot && !/堅実|強気|商売人|収集家|策士|気まぐれ/.test(sideNow)) throw new Error("no personality in the panel"); });
+    const Z = M.players.find((P) => !P.out), z0 = Z.cash;
+    Z.cash += 137; S.adv(100);
+    if (side().indexOf("$" + Z.cash) < 0 && side().indexOf("$" + Z.cash.toLocaleString("en-US")) < 0 || side().indexOf("+$137") < 0) throw new Error("cash change not shown at once: " + side());
+    lookMono(S, M, "p0"); Z.cash = z0; S.adv(100);
+  }
   if (Object.keys(S.shop.items).some((k) => k.indexOf("|mo_") >= 0)) throw new Error("estate still uses shop menu");
   // 半分はそのままクリックで最後まで、半分は Bot に任せる
   if (iter % 2) { me.bot = true; me.name += "(Bot)"; }
@@ -912,7 +926,42 @@ function runMono(iter) {
   if (S.logs.length) throw new Error("logs: " + S.logs.slice(0, 3).join("\n"));
   return { tested, seen: been, maxM };
 }
+// Bot の考え方: 独占と家を優先し、交渉も自分から持ちかける
+function monoMind() {
+  const S = makeCtx(); S.adv(4000);
+  const MO = S.ctx.MONO, M = MO._test();
+  S.join("p0", "Human0", [M.ox + 6.5, M.oy + 1, M.oz - 2.5]); S.adv(1600); S.ctx.onPlayerChat("p0", "!mosit"); S.adv(500); M.rules.players = 4; S.ctx.onPlayerChat("p0", "!mostart"); S.adv(500);
+  if (new Set(M.players.map((P) => P.mind)).size !== M.players.length) throw new Error("bots share a personality");
+  const me = M.players.findIndex((P) => P.pid === "p0"), B = M.players.map((P, i) => i).filter((i) => i !== me), [a, b, c] = B, own = (o) => { for (const i in M.own) M.own[i] = { o: o[i] === undefined ? -1 : o[i], h: 0, m: false }; };
+  const turn = (i, sub) => { M.q = []; M.trade = null; M.card = null; M.rolling = 0; M.offer = null; M.turn = i; M.sub = sub; M.tn++; M.botAt = 0; M.deadline = S.ctx.Date.now() + 60000; M.players.forEach((P) => { P.think = null; P.no = {}; P.up = {}; P.askAt = 0; }); };
+  let built = 0, asked = 0, human = 0, back = 0, fair = 0;
+  for (let k = 0; k < 6; k++) {
+    M.players.forEach((P, i) => { P.cash = 1200; P.pos = 20; if (i !== me) P.mind = (k + i) % 6; });
+    // そろっている色があれば、その番のうちに家を建てる。抵当に入っていても、解除して建てる
+    own({ 6: a, 8: a, 9: a }); if (k % 2) M.own[8].m = true;
+    turn(a, "post"); for (let g = 0; g < 400 && M.turn === a && M.sub === "post"; g++) { S.adv(100); if (M.trade && M.trade.to === me) M.trade.until = 0; }
+    const h = [6, 8, 9].reduce((n, i) => n + M.own[i].h, 0); built += h;
+    if (h < 6) throw new Error("bot does not build on a full group: " + h + " mind " + M.players[a].mind + " cash " + M.players[a].cash);
+    // 2 人が、おたがいの色をそろえられる土地を持っているとき: 自分から交渉を持ちかける
+    M.players.forEach((P) => { P.cash = 900; P.pos = 20; });
+    own({ 6: a, 8: a, 9: b, 11: b, 13: b, 14: a, 5: c, 15: c });
+    turn(a, "post"); let t = null; for (let g = 0; g < 400 && M.turn === a && !t; g++) { S.adv(50); t = M.trade; }
+    if (t) { asked++; for (let g = 0; g < 200 && M.trade; g++) { S.adv(100); if (M.trade && M.trade.back) back++; } if ([[6, 8, 9], [11, 13, 14]].some((L) => L.every((i) => M.own[i].o === M.own[L[0]].o))) fair++; }
+    // 人にも持ちかける
+    own({ 6: a, 8: a, 9: me, 11: me, 13: me, 14: a });
+    turn(a, "post"); t = null; for (let g = 0; g < 400 && M.turn === a && !t; g++) { S.adv(50); t = M.trade; }
+    if (t && t.to === me) human++;
+    // ひどい話は断る: そろう最後の 1 枚を $10 で
+    own({ 6: me, 8: me, 9: b }); turn(me, "post"); M.players[me].cash = 60;
+    M.trade = { from: me, to: b, give: [], get: [9], giveCash: 10, getCash: 0, rest: 30000, until: S.ctx.Date.now() + 30000, botAt: 0 };
+    S.adv(3000); if (M.own[9].o !== b) throw new Error("bot sold a monopoly for $10");
+  }
+  if (asked < 5 || human < 4 || fair < 2) throw new Error("bots do not trade: " + [asked, human, fair]);
+  clean(S, "mono mind");
+  return "houses " + built + ", offers " + asked + "/6, to a human " + human + "/6, groups completed " + fair + "/6";
+}
 if (want("estate")) {
+  console.log("estate bots OK", monoMind());
   const n = Math.max(1, Math.floor(N / 5)), seen = {};
   let tr = 0, mm = 0;
   for (let i = 0; i < n; i++) { const r = runMono(i); if (r.tested) tr++; mm = Math.max(mm, r.maxM); for (const k in r.seen) seen[k] = (seen[k] || 0) + r.seen[k]; }
@@ -1650,7 +1699,7 @@ function catanCases() {
   U[0].click("do:trade"); U[0].click("g+:0"); U[0].click("w+:2"); U[0].click("send"); if (U[1].can("yes")) throw new Error("accept without the resource"); U[1].click("no"); S.adv(5000);
   if (T.offer) throw new Error("offer not closed when everyone declined");
   // Bot の返事: 得なら受け、損なら断る
-  set(a, [0, 0, 0, 0, 3]); set(c, [6, 0, 0, 0, 0]); T.rules.vp = 15;
+  set(a, [0, 0, 0, 0, 3]); set(c, [6, 0, 0, 0, 0]); T.rules.vp = 15; T.players[c].mind = 2; T.players[c].mad = -1; // 商売人
   U[0].click("do:trade"); U[0].click("g+:4"); U[0].click("w+:0"); U[0].click("send"); S.adv(5000);
   if (A.res[0] !== 1) throw new Error("bot refused a good offer");
   set(a, [4, 0, 0, 0, 0]); set(c, [2, 0, 0, 1, 1]);
@@ -1790,6 +1839,57 @@ function catanChaos(steps) {
   if (T.phase !== "idle" || CT.meshCount() !== 2) throw new Error("catan not cleaned up " + T.phase + " " + CT.meshCount());
   clean(S, "catan chaos");
 }
+// カタンの交渉: 人の提案に Bot が条件を返す・その条件で交換する、Bot の提案に「もう 1 枚」と返す、払えない話は止まらない
+function catanTalk() {
+  const S = makeCtx(); S.adv(4000);
+  const X = S.ctx.CATAN._test, T = X.tables[0];
+  S.join("p0", "Human0", [T.cx, T.oy + 1, T.cz - 8]); S.ctx.onPlayerChat("p0", "!ctsit"); S.adv(800);
+  const U = catanTools(S, T, "p0"); U.click("o:bots:3"); U.click("start"); S.adv(300);
+  if (new Set(T.players.filter((p) => p.bot).map((p) => p.mind)).size !== 3) throw new Error("catan bots share a personality");
+  for (let g = 0; g < 4000 && !T.turnNo; g++) { if (/^set/.test(T.sub) && T.turn === U.me()) T.deadline = 0; S.adv(200); }
+  T.players.forEach((p) => { p.timeouts = 0; });
+  const me = U.me(), set = (i, sub) => { T.q = []; T.offer = null; T.disc = null; T.rush = false; T.offers = 0; T.tried = {}; T.turn = i; T.sub = sub; T.turnNo++; T.botAt = 0; T.deadline = S.ctx.Date.now() + 60000; T.dirty = true; };
+  const deal = (hands) => { hands.forEach((h, i) => { T.players[i].res = h.slice(); }); for (let r = 0; r < 5; r++) T.bank[r] = 19 - catanSum(T.players.map((p) => p.res[r])); };
+  const n = { yes: 0, no: 0, back: 0, took: 0, asked: 0, more: 0, moreOk: 0 }, rnd5 = (k) => { const a = [0, 0, 0, 0, 0]; while (k--) a[pick([0, 1, 2, 3, 4])]++; return a; };
+  const minds = {};
+  for (let k = 0; k < 60 && T.phase === "play"; k++) {
+    // 人が持ちかける
+    deal(T.players.map((p, i) => (i === me ? [2, 2, 2, 2, 2] : rnd5(4)))); set(me, "main"); S.adv(300);
+    const g = pick([0, 1, 2, 3, 4]), w = (g + 1 + pick([0, 1, 2, 3])) % 5, all0 = JSON.stringify(T.players.map((p) => p.res));
+    U.click("do:trade"); U.click("g+:" + g); U.click("w+:" + w); U.click("send");
+    if (!T.offer) throw new Error("offer not sent");
+    for (let q = 0; q < 200 && T.offer && Object.values(T.offer.st).includes("wait"); q++) S.adv(100);
+    if (!T.offer) { if (JSON.stringify(T.players.map((p) => p.res)) === all0) n.no++; else n.yes++; }
+    else {
+      n.back++; S.adv(300); if (k % 6 === 0) lookCatan(S, T, "p0");
+      const z = U.zones().find((q) => q.hit.indexOf("swap:") === 0 && !q.off);
+      if (z) { const qi = Number(z.hit.slice(5)), b = T.offer.back[qi], m0 = T.players[me].res.slice(); U.click(z.hit); n.took++; if (T.offer || T.players[me].res.some((x, r) => x !== m0[r] - b.give[r] + b.get[r])) throw new Error("counter offer not taken "+JSON.stringify([T.offer,b,m0,T.players[me].res,S.msgs.slice(-4).map(m=>m[1]),T.sub,T.turn,me])); }
+      else U.click("cancel");
+    }
+    checkCatan(S, T, ["p0"]);
+    // Bot が持ちかける。人は「もう 1 枚」と返す
+    const bi = T.players.findIndex((p, i) => i !== me && i % 3 === k % 3 && p.bot); if (bi < 0) continue;
+    deal(T.players.map((p, i) => (i === bi ? rnd5(6) : i === me ? [2, 2, 2, 2, 2] : rnd5(2)))); set(bi, "main");
+    for (let q = 0; q < 60 && !T.offer && T.turn === bi; q++) S.adv(100);
+    if (!T.offer || T.turn !== bi) continue;
+    n.asked++; minds[T.players[bi].mind] = (minds[T.players[bi].mind] || 0) + 1;
+    if (T.offer.st[me] !== "wait") { if (T.offer.st[me] !== "out") throw new Error("human not asked " + T.offer.st[me]); continue; }
+    S.adv(300); if (k % 6 === 0) lookCatan(S, T, "p0");
+    if (T.offer && U.can("more")) {
+      n.more++; const o = T.offer, m0 = catanSum(T.players[me].res); U.click("more");
+      if (T.offer === o && o.st[me] !== "back") throw new Error("more button");
+      for (let q = 0; q < 200 && T.offer === o; q++) S.adv(100);
+      if (T.offer === o) throw new Error("bot offer never ends");
+      if (T.turn === bi && catanSum(T.players[me].res) === m0 + catanSum(o.give) + 1 - catanSum(o.get)) n.moreOk++;
+    }
+    checkCatan(S, T, ["p0"]);
+  }
+  if (!n.yes || !n.back || !n.took || n.asked < 8 || !n.more) throw new Error("catan talk " + JSON.stringify(n));
+  // 返事をしない人がいても、話は終わる
+  clean(S, "catan talk");
+  return JSON.stringify(n);
+}
+if (want("catan_talk")) console.log("catan talk OK", catanTalk());
 if (want("catan_chaos")) { const n = Math.max(2, Math.floor(N / 2)); for (let i = 0; i < n; i++) catanChaos(1200); console.log("catan chaos OK x" + n); }
 if (want("catan_load")) for (const how of process.env.HOW ? [process.env.HOW] : ["cards", "estate", "late", "all"]) console.log("catan under load (" + how + ") OK", catanLoad(how));
 // 見える範囲: 座っている人には自分の卓のメッシュだけ、立っている人には入口の案内だけ

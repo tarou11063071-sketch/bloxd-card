@@ -4,7 +4,7 @@
  *    大富豪 (Daifugo) / ババ抜き (Old Maid) / UNO / ダウト (Doubt)
  *    1卓 1〜6人、足りない人数は CPU が自動補完
  *
- *  使い方: このファイル全体を World Code (F8) に貼り付けて保存する。
+ *  使い方: world_code.min.js の全体を World Code (F8) に貼り付けて保存する（このファイルは編集用。上限の 512,000 文字を超えているので貼れない）。
  *  設定は [1] CONFIG だけを編集すればよい。
  *
  *  セクション構成
@@ -374,6 +374,39 @@ function compactToks(arr) {
   }
   return out;
 }
+// 画面の右の文字を読みやすくする: 小さい字は大きく、暗い色は明るく、長い行は折り返す。
+// 文字の場所は一番長い行の幅で決まるので、行が長いと、そのぶん左の盤にかぶさる
+var INFO = { min: 15, line: 290, light: 165 };
+function liftColor(c) {
+  if (typeof c !== "string" || c.length !== 7 || c[0] !== "#") return c;
+  var a = [1, 3, 5].map(function (i) { return parseInt(c.slice(i, i + 2), 16); }), l = a[0] * 0.3 + a[1] * 0.59 + a[2] * 0.11;
+  if (!(l < INFO.light)) return c;
+  return "#" + a.map(function (v) { return ("0" + Math.round(v + (255 - v) * (INFO.light - l) / (255 - l)).toString(16)).slice(-2); }).join("");
+}
+function tidyInfo(arr) {
+  var out = [], w = 0;
+  compactToks(arr).forEach(function (t) {
+    if (typeof t.str !== "string") { out.push(t); w += 20; return; }
+    var st = {}, k, s = "", gap = -1, gapW = 0;
+    for (k in t.style) st[k] = t.style[k];
+    var px = Math.max(INFO.min, parseFloat(st.fontSize) || 16);
+    if (st.fontSize) st.fontSize = px + "px";
+    if (st.color) st.color = liftColor(st.color);
+    for (var i = 0; i < t.str.length; i++) {
+      var c = t.str[i], n = t.str.charCodeAt(i), cw = px * (n === 32 ? 0.3 : n < 256 ? 0.6 : 1);
+      if (c === "\n") { s += c; w = 0; gap = -1; continue; }
+      if (w + cw > INFO.line && "、。」）]".indexOf(c) < 0) {
+        if (gap >= 0) { s = s.slice(0, gap) + "\n" + s.slice(gap + 1); w -= gapW; } else { s += "\n"; w = 0; }
+        gap = -1;
+        if (c === " " && !w) continue;
+      }
+      s += c; w += cw;
+      if (c === " ") { gap = s.length - 1; gapW = w; }
+    }
+    out.push({ str: s, style: st });
+  });
+  return out;
+}
 function hdist(a, b) {
   var dx = a[0] - b[0],
     dz = a[2] - b[2];
@@ -629,13 +662,14 @@ function roofFor(camHeight) {
   return Math.max(CFG.hall.height, Math.ceil(camHeight) + 3);
 }
 // モノポリーの別館: ホールの南の壁に接し、入口どうしがつながる。盤は部屋の中央の床に埋め込む
+var MONO_SHIFT = 2; // 右に情報パネルを置くため、盤を部屋の中央から左（x の小さい方）へずらす量
 var MONO_ROOM = 34; // 部屋の 1 辺（盤の大きさを変えても部屋の壁の位置は変わらない）
 function monoAnnex() {
   for (var i = 0; i < TABLES.length; i++) if (!TABLES[i].ready) return null;
   var h = hallBounds();
   var w = MONO.boardSize, hw = MONO_ROOM / 2;
   // 盤のブロックは床（top - 1）と同じ高さに置く
-  return { x0: h.cx - hw, x1: h.cx + hw, z0: h.z1, z1: h.z1 + MONO_ROOM, top: h.top, height: roofFor(MONO.cameraHeight()), cx: h.cx, cz: h.z1 + hw, origin: [h.cx - Math.floor(w / 2), h.top - 1, h.z1 + hw - Math.floor(w / 2)] };
+  return { x0: h.cx - hw, x1: h.cx + hw, z0: h.z1, z1: h.z1 + MONO_ROOM, top: h.top, height: roofFor(MONO.cameraHeight()), cx: h.cx, cz: h.z1 + hw, origin: [h.cx - Math.floor(w / 2) - MONO_SHIFT, h.top - 1, h.z1 + hw - Math.floor(w / 2)] };
 }
 // カタンの別館: ホールの西の壁に接し、入口どうしがつながる
 var CATAN_ROOM = 34;
@@ -5031,7 +5065,7 @@ function updateUi(p) {
     var lk = "lb" + LB_VER;
     if (p.hudKey !== lk) {
       p.hudKey = lk;
-      setOpt(p.pid, "RightInfoText", compactToks(lbHud(p)));
+      setOpt(p.pid, "RightInfoText", tidyInfo(lbHud(p)));
     }
   } else if (!T) {
     if ((p.hudKey || p.midKey) && !BG.ownsHud(p.pid) && !MONO.ownsHud(p.pid) && !CATAN.ownsHud(p.pid)) clearHud(p); // ボードゲーム卓・モノポリーの表示中は消さない
@@ -5039,7 +5073,7 @@ function updateUi(p) {
     var hk = T.i + ":" + T.ver + ":" + p.ver + ":" + p.t + ":" + (T.state === "vote" ? secsLeft(T.voteEnd) : "") + (T.match && T.match.phase === "doubt" ? secsLeft(T.match.d.end) : "");
     if (hk !== p.hudKey) {
       p.hudKey = hk;
-      var hud = compactToks(buildHud(T, p));
+      var hud = tidyInfo(buildHud(T, p));
       // 万一クライアントに拒否されたら、色なしの文字だけで出し直す（古い表示が残らないように）
       if (!setOpt(p.pid, "RightInfoText", hud))
         setOpt(p.pid, "RightInfoText", hud.map(function (t) {
@@ -7437,7 +7471,7 @@ function updateInfo() {
       if (infoCache[pid]) { delete infoCache[pid]; try { api.setClientOption(pid, "RightInfoText", ""); } catch (e) {} if (onHudRelease) try { onHudRelease(pid); } catch (e2) {} }
       continue;
     }
-    var content = buildInfo(T, pid);
+    var content = tidyInfo(buildInfo(T, pid));
     var key = JSON.stringify(content);
     if (infoCache[pid] === key) continue;
     infoCache[pid] = key;
@@ -7674,7 +7708,7 @@ var CFG = {
   restDist: 26,          // この距離以内にだれもいなければ、盤のメッシュを片付けておく
   joinDist: 16,          // 盤の中心からこの距離以内なら Z キーで参加できる
   resultShowMs: 15000,
-  maxMeshes: 200,        // モノポリーが使うメッシュの上限（カード側はこの分を差し引く）
+  maxMeshes: 240,        // モノポリーが使うメッシュの上限（カード側はこの分を差し引く）
   // ↑ 1 人に見えるのは「同じ種類」の近い 100 体まで。家と色の帯は BloxdBlock なので、箱（札・ボタン・コマ）とは別に数えられる
   jailFine: 50,
   bankHouses: 32, bankHotels: 12,
@@ -7686,7 +7720,6 @@ var CFG = {
     ["goal", "勝利目標（所持金）", [0, 3000, 5000, 10000], 0],
     ["timeLimit", "制限時間（分）", [0, 15, 20, 30], 0],
     ["goBonus", "スタート通過ボーナス", [200, 300, 400], 200],
-    ["pot", "休憩所の積立", [true, false], true],
     ["players", "合計人数（足りない分は Bot）", [2, 3, 4, 5, 6], 4],
   ],
 
@@ -7694,7 +7727,8 @@ var CFG = {
   // 別館の天井は height に合わせて自動で高くなる
   // look: 注視点を手前にずらす量。盤を画面の上側に寄せて、下の体力バー・持ち物欄に手前の列が隠れないようにする
   // 全員が同じ向き（スタートが右下）で見るので、どの席でも文字やボタンの並びは同じ
-  camera: { enabled: true, height: 20, back: 3, look: 1.7, fov: 62, facing: "cursor", blendMs: 700 },
+  // side: 盤と右の情報パネルの両方が画面に入るように、視点を右へずらす量
+  camera: { enabled: true, height: 20, back: 3, look: 1.7, side: 1.2, fov: 62, facing: "cursor", blendMs: 700 },
   // 名札の文字。unit: 文字 1px がワールドで何ブロックになるか（実機の画面から測った値）、pad: 名札の左右の余白（ブロック）
   // 名札は 1 行しか出せない（改行は無視される）ので、行ごとに別のメッシュに付け、幅に合わせて文字の大きさを決める
   // lift / back: 名札がメッシュの位置からどれだけ上・奥に出るか
@@ -7821,23 +7855,23 @@ var CHANCE = [
   ["釈放カード（持っておける）", function (M, P, d) { P.jailCards++; d(); }],
   ["銀行から配当金 $50", function (M, P, d) { gain(M, P, 50); d(); }],
   ["ローン満期 $150 を受け取る", function (M, P, d) { gain(M, P, 150); d(); }],
-  ["スピード違反の罰金 $15", function (M, P, d) { pay(M, P, 15, "pot", "罰金", d); }],
-  ["建物の修理: 家 1 軒 $25 / ホテル 1 軒 $100", function (M, P, d) { pay(M, P, repairCost(M, P, 25, 100), "pot", "修理費", d); }],
+  ["スピード違反の罰金 $15", function (M, P, d) { pay(M, P, 15, -1, "罰金", d); }],
+  ["建物の修理: 家 1 軒 $25 / ホテル 1 軒 $100", function (M, P, d) { pay(M, P, repairCost(M, P, 25, 100), -1, "修理費", d); }],
   ["町内会長に選ばれた: 全員に $50 ずつ払う", function (M, P, d) { payEach(M, P, 50, d); }],
 ];
 var CHEST = [
   ["スタートへ進む", function (M, P, d) { moveTo(M, P, 0, d); }],
   ["銀行の計算ミス: $200 を受け取る", function (M, P, d) { gain(M, P, 200); d(); }],
-  ["医療費 $50 を払う", function (M, P, d) { pay(M, P, 50, "pot", "医療費", d); }],
+  ["医療費 $50 を払う", function (M, P, d) { pay(M, P, 50, -1, "医療費", d); }],
   ["株を売って $50 を受け取る", function (M, P, d) { gain(M, P, 50); d(); }],
   ["釈放カード（持っておける）", function (M, P, d) { P.jailCards++; d(); }],
   ["刑務所へ行く（スタートは通過しない）", function (M, P, d) { toJail(M, P); d(); }],
   ["誕生日: 全員から $10 ずつもらう", function (M, P, d) { collectEach(M, P, 10, d); }],
   ["税金の還付 $20 を受け取る", function (M, P, d) { gain(M, P, 20); d(); }],
   ["保険の満期 $100 を受け取る", function (M, P, d) { gain(M, P, 100); d(); }],
-  ["入院費 $100 を払う", function (M, P, d) { pay(M, P, 100, "pot", "入院費", d); }],
-  ["学費 $50 を払う", function (M, P, d) { pay(M, P, 50, "pot", "学費", d); }],
-  ["道路の修理: 家 1 軒 $40 / ホテル 1 軒 $115", function (M, P, d) { pay(M, P, repairCost(M, P, 40, 115), "pot", "修理費", d); }],
+  ["入院費 $100 を払う", function (M, P, d) { pay(M, P, 100, -1, "入院費", d); }],
+  ["学費 $50 を払う", function (M, P, d) { pay(M, P, 50, -1, "学費", d); }],
+  ["道路の修理: 家 1 軒 $40 / ホテル 1 軒 $115", function (M, P, d) { pay(M, P, repairCost(M, P, 40, 115), -1, "修理費", d); }],
   ["遺産 $100 を相続する", function (M, P, d) { gain(M, P, 100); d(); }],
 ];
 
@@ -7932,7 +7966,7 @@ function delMesh(id) {
   delete HIT[id];
   MESH_COUNT = Math.max(0, MESH_COUNT - 1);
 }
-function movMesh(id, x, y, z, h) { try { api.setPosition(id, x, meshY(y, h), z); } catch (e) {} }
+function movMesh(id, x, y, z, h) { if (id !== null && id !== undefined) try { api.setPosition(id, x, meshY(y, h), z); } catch (e) {} }
 var TAGKEY = {};
 function setTag(id, content, bg) {
   if (id === null || id === undefined) return;
@@ -7944,7 +7978,7 @@ function setTag(id, content, bg) {
 }
 // 盤の上の点 p に名札が重なって見える、メッシュの置き場所（名札は少し上・奥に出るので、カメラの位置から逆算する）
 function lab(p) {
-  var K = CFG.camera, X = CFG.text, t = M.view, k = X.lift / (K.height - 1.02), cx = M.center[0] + t[0] * K.back, cz = M.center[2] + t[1] * K.back;
+  var K = CFG.camera, X = CFG.text, t = M.view, k = X.lift / (K.height - 1.02), cx = M.center[0] + t[0] * K.back - t[1] * K.side, cz = M.center[2] + t[1] * K.back + t[0] * K.side;
   return [p[0] + (cx - p[0]) * k + t[0] * X.back, p[1], p[2] + (cz - p[2]) * k + t[1] * X.back];
 }
 function dark(col, k) { return "rgb(" + col.map(function (c) { return Math.round(c * k); }).join(",") + ")"; } // 名札の背景用に暗くした色
@@ -8035,15 +8069,16 @@ function initTable() {
   M = {
     ox: o[0], oy: o[1], oz: o[2], center: [o[0] + W / 2, o[1], o[2] + W / 2],
     seats: [null, null, null, null, null, null], host: null, phase: "idle", rules: defaultRules(),
-    built: false, plates: [], plateBase: [], bands: [], vals: [], names: [], statusL: [], dice: [], decks: {}, status: null, houseM: {},
+    built: false, plates: [], plateBase: [], bands: [], vals: [], names: [], statusL: [], dice: [], decks: {}, status: null, houseM: {}, side: {}, sideOk: false,
     view: [0, -1], ui: { mode: "main" }, btnM: [], hl: {}, cardM: null, card: null, inspect: {},
-    players: [], turn: 0, own: {}, pot: 0, diceV: [1, 1], doubles: 0, q: [], log: [],
+    players: [], turn: 0, own: {}, diceV: [1, 1], doubles: 0, q: [], log: [],
     deadline: 0, botAt: 0, trade: null, debt: null, startAt: 0, endAt: 0, rolled: false, rolling: 0,
   };
   // 座席: 盤の外側（盤のブロックは床と同じ高さなので、立つ高さは oy + 1）
   var y1 = M.oy + 1, c = W / 2;
   M.seatPos = [
-    [M.ox + c - 3.5, y1, M.oz - 2.5], [M.ox + c + 3.5, y1, M.oz - 2.5], [M.ox + W + 2.5, y1, M.oz + c],
+    [M.ox + c - 3.5, y1, M.oz - 2.5], [M.ox + c + 3.5, y1, M.oz - 2.5], [M.ox + c + 7.5, y1, M.oz - 2.5], // 右はパネルがあるので、手前に並ぶ
+   
     [M.ox + c + 3.5, y1, M.oz + W + 2.5], [M.ox + c - 3.5, y1, M.oz + W + 2.5], [M.ox - 2.5, y1, M.oz + c],
   ];
   return true;
@@ -8070,7 +8105,7 @@ function buildBoard() {
     // 左右の列の端では、上下の列の帯と重ならないように短くする
     var e = side % 2 ? (i % (SIDE + 1) === 1 ? 1 : i % (SIDE + 1) === SIDE ? -1 : 0) * (side === 1 ? 0.2 : -0.2) : 0;
     if (T.t === "prop" || (two && top && T.t !== "chance")) { var bs = along(i, TW - 0.08 - 2 * Math.abs(e), 0.8), bp = pt(i, e, TD / 2); M.bands[i] = mkBox(bs[0], 0.05, bs[1], null, [bp[0], bp[1] + 0.03, bp[2]], { block: T.t === "prop" ? B["g" + T.g] : B.slab }); }
-    var txt = function (dv) { return mkText(lab([p[0] + M.view[0] * dv, p[1] + 0.03, p[2] + M.view[1] * dv])); };
+    var txt = function (dv) { return mkText(lab([p[0] + M.view[0] * dv - (i === 20 ? 0.25 : 0), p[1] + 0.03, p[2] + M.view[1] * dv])); }; // 20 番の角は、となりの名札とくっつかないように外側へ
     // 名札を付ける物: 上の列は札と帯、下の列の値段は札、ほかは小さいメッシュ（メッシュの数を節約する）
     M.names[i] = top || (low && !two) ? M.plates[i] : txt(!two ? 0 : low ? -0.5 : -0.38);
     M.vals[i] = !two ? null : top ? M.bands[i] || txt(0.45) : low ? M.plates[i] : txt(0.38);
@@ -8097,7 +8132,7 @@ function plateSize(i) { return rect(i).corner ? [TD - 0.08, TD - 0.08] : along(i
 function paintPlate(i) {
   var L = M.plateTag && M.plateTag[i];
   if (L) {
-    var hl = M.hl[i] ? CFG.hlTag[M.hl[i]] : null, w = rect(i).al[0] && !rect(i).corner ? TW + 0.2 : TD + 0.05;
+    var hl = M.hl[i] ? CFG.hlTag[M.hl[i]] : null, w = rect(i).corner ? TD - 0.2 : rect(i).al[0] ? TW + 0.2 : TD + 0.05;
     var half = TILES[i].t === "chance" && M.vals[i]; // 幅のせまい列のチャンスは「チャ / ンス」の 2 行にして大きく出す
     fitTag(M.names[i], [S(half ? "チャ" : SHORT[i], "#ffffff")], hl || "#1b1b1b", w, 46);
     if (M.vals[i]) fitTag(M.vals[i], [hl ? S(L.str, "#ffffff") : L], hl || L.bg || "#1b1b1b", w, 40);
@@ -8142,7 +8177,7 @@ function render() {
       col = o.m ? [120, 120, 120] : CFG.colors[own.c][2];
       val = S(o.m ? "抵当中" : o.h === 5 ? "ホテル" : o.h ? "家" + o.h : shortName(own), o.m ? "#d5dade" : "#ffffff");
       val.bg = o.m ? "#4a4f54" : dark(CFG.colors[own.c][2], 0.55); // 持ち主の色
-    } else val = S(buyable(i) ? money(T.price) : T.t === "tax" ? "-" + money(T.tax) : T.t === "park" ? (M.rules.pot ? money(M.pot) : "休み") : T.t === "go" ? "+" + money(M.rules.goBonus) : T.t === "chance" ? "ンス" : "", T.t === "chance" ? "#ffffff" : "#ffd54f");
+    } else val = S(buyable(i) ? money(T.price) : T.t === "tax" ? "-" + money(T.tax) : T.t === "park" ? "休み" : T.t === "go" ? "+" + money(M.rules.goBonus) : T.t === "chance" ? "ンス" : "", T.t === "chance" ? "#ffffff" : "#ffd54f");
     var key = JSON.stringify([col, val]);
     if (M.plateKey[i] !== key) {
       M.plateBase[i] = col;
@@ -8185,7 +8220,6 @@ function renderCenter() {
   var a, b = [];
   if (cur) {
     a = [S(cur.name, CFG.colors[cur.c][1]), S(" の番  ", "#ffffff"), S(guide(), "#a5d6a7")];
-    if (M.rules.pot) b.push("積立 " + money(M.pot));
     if (M.rules.timeLimit) b.push("残り " + clock(M.startAt + M.rules.timeLimit * 60000 - now()));
     if (M.rules.goal) b.push("目標 " + money(M.rules.goal));
   } else if (M.phase === "lobby") {
@@ -8206,12 +8240,12 @@ function clock(ms) { ms = Math.max(0, ms); var s = Math.ceil(ms / 1000); return 
 
 // 今することの短い説明（状況ボードと HUD に出す）
 function guide() {
-  if (M.trade) return M.players[M.trade.to].name + " が交渉の返事を考えています";
+  if (M.trade) return M.players[M.trade.to].name + " の返事を待っています";
   var m = M.ui.mode;
   if (m === "build") return "家を建てる土地をクリック";
   if (m === "sell") return "建物を売る土地をクリック";
-  if (m === "mort") return "抵当に入れる / 解除する土地をクリック";
-  if (m === "trade") return "渡す土地ともらう土地をクリックして選ぶ";
+  if (m === "mort") return "抵当にする / 戻す土地をクリック";
+  if (m === "trade") return "渡す土地・もらう土地をクリック";
   if (m === "opp") return "交渉の相手を選ぶ";
   return { roll: "サイコロを振る", jail: "刑務所から出る方法を選ぶ", buy: "土地を買うか選ぶ", draw: "山札をクリックしてカードを引く", read: "カードを読む", post: "建設・抵当・交渉 / ターン終了", debt: "支払うお金を作る", moving: "移動中" }[M.sub] || "";
 }
@@ -8227,10 +8261,10 @@ function makeToken(P) {
   P.tag = P.tok.length ? mkText(tagAt(p)) : null;
   P.at = p.slice();
 }
-// コマの名札の置き場所: コマの外側（盤の外の黒いふちの上）に出して、マスの文字と重ならないようにする
+// コマの名札の置き場所: コマの外側（盤の外の黒いふちの上）に出して、マスの文字と重ならないようにする（右は情報パネルがあるので少しだけ）
 function tagAt(p) {
   var x = p[0] - M.center[0], z = p[2] - M.center[2], a = Math.abs(x) > Math.abs(z);
-  return lab([p[0] + (a ? (x > 0 ? 1 : -1) * 0.85 : 0), M.oy + 1.02, p[2] + (a ? 0 : (z > 0 ? 1 : -1) * 0.62)]);
+  return lab([p[0] + (a ? (x > 0 ? 0.5 : -0.85) : 0), M.oy + 1.02, p[2] + (a ? 0 : (z > 0 ? 1 : -1) * 0.62)]);
 }
 function killToken(P) { (P.tok || []).forEach(delMesh); delMesh(P.tag); P.tag = null; P.tok = []; P.tokOff = []; P.anim = null; }
 function slotOf(P) {
@@ -8281,11 +8315,12 @@ function viewers() {
   }
   return out;
 }
-function say(text, color) {
-  M.log.push([text, color || "#e0e0e0"]);
-  if (M.log.length > 5) M.log.shift();
-  var v = viewers();
-  for (var i = 0; i < v.length; i++) msg(v[i], "[" + CFG.title + "] " + text, color);
+// brief: パネルのログに出す短い文（無ければ同じ文）
+function say(text, color, brief) {
+  M.log.push([brief || text, color || "#e0e0e0"]);
+  if (M.log.length > 6) M.log.shift();
+  var v = viewers(), minor = ["#e0e0e0", "#b0bec5", "#ffcc80", "#a5d6a7", "#90caf9"].indexOf(color || "#e0e0e0") >= 0;
+  for (var i = 0; i < v.length; i++) if (!minor || !M.sideOk || seatOf(v[i]) < 0) msg(v[i], "[" + CFG.title + "] " + text, color);
 }
 function near(pid, d) { var p = ppos(pid); return !!(M && M.built && p && dist2(p, M.center) <= d * d); }
 
@@ -8374,18 +8409,21 @@ function startGame(pid) {
   M.own = {};
   BUYABLE.forEach(function (i) { M.own[i] = { o: -1, h: 0, m: false }; });
   M.bankH = CFG.bankHouses; M.bankHotel = CFG.bankHotels;
-  M.pot = 0; M.q = []; M.trade = null; M.debt = null; M.card = null; M.log = []; M.drafts = {};
+  M.q = []; M.trade = null; M.debt = null; M.card = null; M.log = []; M.drafts = {};
   M.piles = { chance: shuffle(CHANCE.slice()), chest: shuffle(CHEST.slice()) };
-  M.phase = "play"; M.turn = 0; M.startAt = now();
-  M.players.forEach(makeToken);
+  M.phase = "play"; M.turn = 0; M.startAt = now(); M.tn = M.made = 0;
+  // 性格は、みんな違うように配る（人の分は、Bot に代わったときに使う）
+  var kinds = shuffle(MIND.map(function (m, i) { return i; }));
+  M.players.forEach(function (P, i) { P.mind = kinds[i % kinds.length]; makeToken(P); });
   say("ゲーム開始！ 順番: " + M.players.map(function (P) { return P.name + "(" + CFG.colors[P.c][0] + ")"; }).join(" → "), "#a5d6a7");
   say("ルール: " + rulesText(), "#b0bec5");
+  M.players.forEach(function (P) { if (P.bot) say(P.name + " の性格: " + MIND[P.mind].n + "（" + MIND[P.mind].d + "）", "#80cbc4", P.name + " の性格: " + MIND[P.mind].n); });
   beginTurn();
 }
 function rulesText() {
   var r = M.rules;
   return "初期 " + money(r.startCash) + " / 目標 " + (r.goal ? money(r.goal) : "なし") + " / 時間 " + (r.timeLimit ? r.timeLimit + "分" : "なし") +
-    " / スタート +" + money(r.goBonus) + " / 積立 " + (r.pot ? "ON" : "OFF");
+    " / スタート +" + money(r.goBonus);
 }
 function cur() { return M.players[M.turn]; }
 function live() { return M.players.filter(function (P) { return !P.out; }); }
@@ -8397,6 +8435,7 @@ function setPhase(ph, ms) {
 function beginTurn() {
   var P = cur();
   M.doubles = 0; M.rolled = false;
+  M.tn++; M.whim = rnd(MIND.length - 1);
   setPhase(P.jail ? "jail" : "roll");
   if (!P.bot) { try { api.queueMiddleTextLower(P.pid, "あなたの番です", 1500); } catch (e) {} }
   render();
@@ -8428,7 +8467,7 @@ function actRoll() {
   M.sub = "moving";
   rollDice(function (a, b) {
     var dbl = a === b;
-    say(P.name + " のサイコロ: " + a + " と " + b + (dbl ? "（ゾロ目）" : ""), "#e0e0e0");
+    say(P.name + " のサイコロ: " + a + " と " + b + (dbl ? "（ゾロ目）" : ""), "#e0e0e0", P.name + "  サイコロ " + a + " + " + b + (dbl ? "（ゾロ目）" : ""));
     if (dbl) {
       M.doubles++;
       if (M.doubles >= 3) { say(P.name + " はゾロ目が 3 回続いたので刑務所へ", "#ff8a80"); toJail(M, P); endAction(); return; }
@@ -8443,7 +8482,7 @@ function actJail(k) {
   if (M.sub !== "jail" || busy()) return;
   if (k === "pay") {
     if (P.cash < CFG.jailFine) { msg(P.pid, "所持金が足りません"); return; }
-    P.cash -= CFG.jailFine; addPot(CFG.jailFine);
+    P.cash -= CFG.jailFine;
     P.jail = 0; say(P.name + " は保釈金 " + money(CFG.jailFine) + " を払って出所", "#80cbc4");
     settleTokens(); setPhase("roll"); render(); return;
   }
@@ -8465,7 +8504,7 @@ function actJail(k) {
     P.jail++;
     if (P.jail > 3) {
       say(P.name + " は 3 回失敗したので保釈金 " + money(CFG.jailFine) + " を払って出所", "#ffcc80");
-      pay(M, P, CFG.jailFine, "pot", "保釈金", function () {
+      pay(M, P, CFG.jailFine, -1, "保釈金", function () {
         if (P.out) return endAction();
         P.jail = 0; M.rolled = true; M.doubles = 3; M.lastDice = a + b;
         moveSteps(M, P, a + b, function () { landOn(P, {}, endAction); }, true);
@@ -8492,6 +8531,7 @@ function actEnd() {
 function nextTurn() {
   if (M.phase !== "play") return;
   if (live().length <= 1) { finish(live()[0] || null, "最後の 1 人になりました"); return; }
+  if (checkGoal()) return;
   if (M.trade) cancelTrade("ターンが変わったため");
   do { M.turn = (M.turn + 1) % M.players.length; } while (M.players[M.turn].out);
   beginTurn();
@@ -8527,18 +8567,21 @@ function landOn(P, opt, done) {
   if (buyable(i)) {
     var o = M.own[i];
     if (o.o < 0) {
+      if (P.bot && P.cash < T.price && T.t === "prop" && same(i).some(function (k) { return M.own[k].o >= 0 && heldIn(i, M.own[k].o) === same(i).length - 1; }) && P.cash + spare(M.players.indexOf(P)).reduce(function (a, k) { return a + TILES[k].price / 2; }, 0) >= T.price) {
+        spare(M.players.indexOf(P)).forEach(function (k) { if (P.cash < T.price) doMortgage(M.players.indexOf(P), k); });
+      }
       if (P.cash >= T.price) { M.offer = i; setPhase("buy", CFG.buyTimeMs); M.buyDone = done; render(); return; }
-      say(P.name + " は " + T.name + "（" + money(T.price) + "）を買うお金がありません", "#b0bec5");
+      say(P.name + " は " + T.name + "（" + money(T.price) + "）を買うお金がありません", "#b0bec5", P.name + " は " + T.name + " を買えない");
       return done();
     }
     if (o.o === M.players.indexOf(P)) return done();
     if (o.m) { say(T.name + " は抵当中なので通行料はありません", "#b0bec5"); return done(); }
     var r = rentOf(i, opt);
     var owner = M.players[o.o];
-    say(P.name + " は " + owner.name + " の " + T.name + " に止まり、通行料 " + money(r) + " を払います", "#ffcc80");
+    say(P.name + " は " + owner.name + " の " + T.name + " に止まり、通行料 " + money(r) + " を払います", "#ffcc80", P.name + " → " + owner.name + "  通行料 " + money(r));
     return pay(M, P, r, o.o, "通行料", done);
   }
-  if (T.t === "tax") { say(P.name + " は " + T.name + " " + money(T.tax) + " を払います", "#ffcc80"); return pay(M, P, T.tax, "pot", T.name, done); }
+  if (T.t === "tax") { say(P.name + " は " + T.name + " " + money(T.tax) + " を払います", "#ffcc80"); return pay(M, P, T.tax, -1, T.name, done); }
   if (T.t === "chance" || T.t === "chest") {
     // 山札をクリックして引く → カードを読む → 効果（actDraw / actRead）
     M.drawKind = T.t; M.drawDone = done;
@@ -8546,10 +8589,6 @@ function landOn(P, opt, done) {
     render(); return;
   }
   if (T.t === "gojail") { toJail(M, P); return done(); }
-  if (T.t === "park" && M.rules.pot && M.pot > 0) {
-    var amt = M.pot; M.pot = 0; gain(M, P, amt);
-    say(P.name + " が休憩所の積立 " + money(amt) + " を手に入れました", "#ffd54f");
-  }
   done();
 }
 function countOwned(pi, type) { var n = 0; BUYABLE.forEach(function (i) { if (TILES[i].t === type && M.own[i].o === pi) n++; }); return n; }
@@ -8565,7 +8604,6 @@ function rentOf(i, opt) {
 
 // お金
 function gain(M_, P, n) { P.cash += n; }
-function addPot(n) { if (M.rules.pot) M.pot += n; }
 function repairCost(M_, P, house, hotel) {
   var pi = M.players.indexOf(P), sum = 0;
   BUYABLE.forEach(function (i) { var o = M.own[i]; if (o.o === pi) sum += o.h === 5 ? hotel : o.h * house; });
@@ -8589,7 +8627,7 @@ function collectEach(M_, P, n, done) {
   });
   done();
 }
-// to: プレイヤー番号 / "bank" / "pot"
+// to: プレイヤー番号 / -1（銀行）
 function pay(M_, P, n, to, reason, done) {
   if (n <= 0) return done();
   if (P.cash >= n) { transfer(P, n, to); render(); return done(); }
@@ -8608,7 +8646,6 @@ function pay(M_, P, n, to, reason, done) {
 function transfer(P, n, to) {
   P.cash -= n;
   if (typeof to === "number" && M.players[to]) M.players[to].cash += n;
-  else if (to === "pot") addPot(n);
 }
 function actPayDebt(auto) {
   var P = cur(), D = M.debt;
@@ -8631,17 +8668,25 @@ function actBankrupt() {
   M.debt = null; M.sub = "moving";
   D.done();
 }
-// 足りない分を、家の売却 → 抵当 の順で自動で作る
+// 足りない分を自動で作る: 失う通行料がいちばん少ない物から、抵当に入れるか家を売る
 function autoRaise(P, need) {
-  var pi = M.players.indexOf(P), guard = 0;
+  var pi = M.players.indexOf(P), guard = 0, H = horizon();
   while (P.cash < need && guard++ < 200) {
-    var best = -1, bh = 0;
-    BUYABLE.forEach(function (i) { var o = M.own[i]; if (o.o === pi && o.h > bh && canSell(pi, i)) { bh = o.h; best = i; } });
-    if (best >= 0) { doSell(pi, best, true); continue; }
-    var mi = -1, mp = 1e9;
-    BUYABLE.forEach(function (i) { if (canMortgage(pi, i) && TILES[i].price < mp) { mp = TILES[i].price; mi = i; } });
-    if (mi >= 0) { doMortgage(pi, mi, true); continue; }
-    break;
+    var best = -1, bv = 1e9, sell = false;
+    BUYABLE.forEach(function (i) {
+      var T = TILES[i], o = M.own[i], v;
+      if (canMortgage(pi, i)) {
+        v = (earn(pi, i, 0) * H + T.price * 0.05) / (T.price / 2) + (T.t === "prop" && hasGroup(pi, T.g) ? 3 : 0);
+        if (v < bv) { bv = v; best = i; sell = false; }
+      }
+      if (canSell(pi, i)) {
+        var c = GROUPS[T.g][3] / 2;
+        v = ((earn(pi, i, o.h) - earn(pi, i, o.h - 1)) * H + c) / c;
+        if (v < bv) { bv = v; best = i; sell = true; }
+      }
+    });
+    if (best < 0) break;
+    if (sell) doSell(pi, best); else doMortgage(pi, best);
   }
   render();
 }
@@ -8692,9 +8737,9 @@ function actBuy(yes) {
   if (yes && P.cash >= TILES[i].price) {
     P.cash -= TILES[i].price;
     M.own[i].o = M.players.indexOf(P);
-    say(P.name + " が " + TILES[i].name + " を " + money(TILES[i].price) + " で購入しました", "#a5d6a7");
-    if (TILES[i].t === "prop" && hasGroup(M.players.indexOf(P), TILES[i].g)) say(P.name + " が " + GROUPS[TILES[i].g][0] + " グループを独占しました（通行料 2 倍・建設できます）", "#ffd54f");
-  } else say(P.name + " は " + TILES[i].name + " を見送りました", "#b0bec5");
+    say(P.name + " が " + TILES[i].name + " を " + money(TILES[i].price) + " で購入しました", "#a5d6a7", P.name + " が " + TILES[i].name + " を購入");
+    if (TILES[i].t === "prop" && hasGroup(M.players.indexOf(P), TILES[i].g)) say(P.name + " が " + GROUPS[TILES[i].g][0] + " グループを独占しました（通行料 2 倍・建設できます）", "#ffd54f", P.name + " が " + GROUPS[TILES[i].g][0] + " を独占");
+  } else say(P.name + " は " + TILES[i].name + " を見送りました", "#b0bec5", P.name + " は " + SHORT[i] + " を見送り");
   render();
   done();
 }
@@ -8726,7 +8771,7 @@ function doBuild(pi, i) {
   P.cash -= c;
   if (o.h === 4) { M.bankHotel--; M.bankH += 4; } else M.bankH--;
   o.h++;
-  say(P.name + " が " + TILES[i].name + " に" + (o.h === 5 ? "ホテル" : "家（" + o.h + " 軒目）") + "を建てました（" + money(c) + "）", "#a5d6a7");
+  say(P.name + " が " + TILES[i].name + " に" + (o.h === 5 ? "ホテル" : "家（" + o.h + " 軒目）") + "を建てました（" + money(c) + "）", "#a5d6a7", P.name + " が " + SHORT[i] + " に" + (o.h === 5 ? "ホテル" : "家 " + o.h + " 軒目"));
 }
 function doSell(pi, i, quiet) {
   var o = M.own[i], c = GROUPS[TILES[i].g][3], P = M.players[pi];
@@ -8735,17 +8780,17 @@ function doSell(pi, i, quiet) {
     if (M.bankH >= 4) { M.bankH -= 4; o.h = 4; P.cash += Math.floor(c / 2); }
     else { o.h = 0; P.cash += Math.floor((c * 5) / 2); } // 家が足りないときは全部売る
   } else { o.h--; M.bankH++; P.cash += Math.floor(c / 2); }
-  say(P.name + " が " + TILES[i].name + " の建物を売りました", "#b0bec5");
+  say(P.name + " が " + TILES[i].name + " の建物を売りました", "#b0bec5", P.name + " が " + SHORT[i] + " の建物を売却");
 }
 function doMortgage(pi, i) {
   var P = M.players[pi];
   M.own[i].m = true; P.cash += TILES[i].price / 2;
-  say(P.name + " が " + TILES[i].name + " を抵当に入れました（+" + money(TILES[i].price / 2) + "）", "#b0bec5");
+  say(P.name + " が " + TILES[i].name + " を抵当に入れました（+" + money(TILES[i].price / 2) + "）", "#b0bec5", P.name + " が " + SHORT[i] + " を抵当に");
 }
 function doUnmortgage(pi, i) {
   var P = M.players[pi], c = unmortCost(i);
   M.own[i].m = false; P.cash -= c;
-  say(P.name + " が " + TILES[i].name + " の抵当を解除しました（" + money(c) + "）", "#b0bec5");
+  say(P.name + " が " + TILES[i].name + " の抵当を解除しました（" + money(c) + "）", "#b0bec5", P.name + " が " + SHORT[i] + " の抵当を解除");
 }
 // 管理の操作ができるか（自分の番で、サイコロ前・行動後・支払い中）
 function canManage(P) { return P && P === cur() && !busy() && (M.sub === "roll" || M.sub === "post" || M.sub === "debt" || M.sub === "jail"); }
@@ -8755,15 +8800,6 @@ function canManage(P) { return P && P === cur() && !busy() && (M.sub === "roll" 
 // --------------------
 function draftOf(pid) { return (M.drafts[pid] = M.drafts[pid] || { to: -1, give: {}, get: {}, giveCash: 0, getCash: 0 }); }
 function tradable(i) { return !(TILES[i].t === "prop" && groupBusy(TILES[i].g)); }
-function propVal(i, forPi) {
-  var v = TILES[i].price * (M.own[i].m ? 0.5 : 1);
-  // 独占が完成する土地は価値を高く見る
-  if (TILES[i].t === "prop" && forPi >= 0) {
-    var g = TILES[i].g, others = groupTiles(g).filter(function (k) { return k !== i; });
-    if (others.every(function (k) { return M.own[k].o === forPi; })) v *= 2;
-  }
-  return v;
-}
 function proposeTrade(P) {
   var pi = M.players.indexOf(P), d = draftOf(P.pid);
   if (!canManage(P) || M.sub === "debt") { msg(P.pid, "交渉できるのは自分の番（サイコロの前か行動の後）です"); return; }
@@ -8775,20 +8811,18 @@ function proposeTrade(P) {
   if (!give.length && !get.length && !d.giveCash && !d.getCash) { msg(P.pid, "渡すもの・もらうものを選んでください"); return; }
   if (d.giveCash > P.cash) { msg(P.pid, "渡す現金が所持金より多いです"); return; }
   if (d.getCash > Q.cash) { msg(P.pid, Q.name + " の所持金が足りません"); return; }
-  M.trade = { from: pi, to: d.to, give: give, get: get, giveCash: d.giveCash, getCash: d.getCash, rest: M.deadline - now(), until: now() + CFG.tradeTimeMs, botAt: now() + CFG.botDelayMs * 1.5 };
-  say(P.name + " が " + Q.name + " に交渉を申し込みました: " + tradeText(M.trade), "#ffd54f");
-  if (!Q.bot) {
-    msg(Q.pid, "交渉の提案が届きました。盤の「承諾する」「断る」を押してください（" + Math.round(CFG.tradeTimeMs / 1000) + " 秒）", "#ffee58");
-    try { api.queueMiddleTextUpper(Q.pid, P.name + " から交渉の提案", 2500); } catch (e) {}
-  }
   M.drafts[P.pid] = null;
-  render();
+  openTrade(pi, d.to, give, get, d.giveCash - d.getCash, "");
 }
 function tradeText(t) {
   var a = t.give.map(function (i) { return TILES[i].name; }), b = t.get.map(function (i) { return TILES[i].name; });
   if (t.giveCash) a.push(money(t.giveCash));
   if (t.getCash) b.push(money(t.getCash));
   return "渡す [" + (a.join("、") || "なし") + "] / もらう [" + (b.join("、") || "なし") + "]";
+}
+function tradeBrief(t) {
+  var f = function (L, c) { return L.map(function (i) { return SHORT[i]; }).concat(c ? [money(c)] : []).join("・"); }, a = f(t.give, t.giveCash), b = f(t.get, t.getCash);
+  return a && b ? a + " を " + b + " と交換" : a ? a + " をあげる" : b + " がほしい";
 }
 function answerTrade(ok) {
   var t = M.trade; if (!t) return;
@@ -8801,64 +8835,349 @@ function answerTrade(ok) {
   if (!valid) { say("状況が変わったため交渉は成立しませんでした", "#ff8a80"); render(); return; }
   t.give.forEach(function (i) { M.own[i].o = t.to; });
   t.get.forEach(function (i) { M.own[i].o = t.from; });
-  A.cash += t.getCash - t.giveCash; Bp.cash += t.giveCash - t.getCash;
-  say("交渉成立: " + A.name + " と " + Bp.name + "（" + tradeText(t) + "）", "#a5d6a7");
+  A.cash += t.getCash - t.giveCash; Bp.cash += t.giveCash - t.getCash; M.made++;
+  say("交渉成立: " + A.name + " と " + Bp.name + "（" + tradeText(t) + "）", "#a5d6a7", "交渉成立: " + A.name + " と " + Bp.name);
   render();
 }
 // 返事を待っていた時間は、手番の人の持ち時間から引かない
 function endTradeWait() {
   if (!M.trade) return;
   M.deadline = now() + Math.max(CFG.actExtendMs, M.trade.rest);
+  M.botAt = now() + CFG.botDelayMs;
   M.trade = null;
 }
 function cancelTrade(why) { if (!M.trade) return; endTradeWait(); say("交渉は取り消されました（" + why + "）", "#b0bec5"); }
-// Bot: もらう価値 >= 渡す価値 x 1.1 なら承諾
-function botAnswerTrade() {
-  var t = M.trade; if (!t) return;
-  var gain_ = t.giveCash, lose = t.getCash;
-  t.give.forEach(function (i) { gain_ += propVal(i, t.to); });
-  t.get.forEach(function (i) { lose += propVal(i, t.from) * 1.2; }); // 相手の独占につながる土地は渡したくない
-  answerTrade(gain_ >= lose * 1.1 && (M.players[t.to].cash - t.getCash) >= 0);
+// --------------------
+// 10. Bot の考え方と性格、時間切れ
+// --------------------
+// どの Bot も、色をそろえる（独占）ことを一番の目標にし、そろったらすぐに 3 軒目まで家を建てる。そのやり方が性格で違う。
+// Bot の性格。1 試合の中では、なるべく違う性格になる
+//   keep: 手元に残すお金の倍率 / push: 家を建てるのに要るもうけ（小さいほどどんどん建てる） / lend: 土地を抵当に入れてまで建てるか
+//   deal: 1 ターンに交渉を持ちかける回数の見込み / margin: 承諾に要る得（動く金額との割合） / give: 余った得を相手にゆずる割合
+//   want: 色をそろえることへの熱 / block: 首位の人を勝たせたくない気持ち
+var MIND = [
+  { n: "堅実", d: "お金を残し、損な話には乗らない", keep: 1.1, push: 0.9, lend: 1, deal: 1.5, margin: 0.12, give: 0.35, want: 1.05, block: 0.3, ask: "お互いに損のない話です", ok: "それなら安心です", no: "割に合いません", back: "これなら受けます" },
+  { n: "強気", d: "手持ちを使ってどんどん建てる", keep: 0.45, push: 0.35, lend: 1, deal: 2, margin: 0.08, give: 0.3, want: 1.1, block: 0.1, ask: "すぐ決めてくれ", ok: "よし、乗った", no: "話にならない", back: "この条件ならいい" },
+  { n: "商売人", d: "だれとでも何度でも交渉する", keep: 0.8, push: 0.6, lend: 1, deal: 3.5, margin: 0.03, give: 0.5, want: 1.05, block: 0, ask: "いい取引がありますよ", ok: "まいどあり", no: "もう一声ほしいです", back: "では、これでどうです" },
+  { n: "収集家", d: "同じ色をそろえるためなら高く払う", keep: 0.7, push: 0.6, lend: 1, deal: 2.5, margin: 0.05, give: 0.6, want: 1.35, block: 0.1, ask: "それを集めているんです", ok: "うれしい取引です", no: "それは手放せません", back: "これなら手放します" },
+  { n: "策士", d: "首位をじゃまして追い上げる", keep: 0.9, push: 0.7, lend: 1, deal: 2, margin: 0.08, give: 0.3, want: 1.05, block: 0.9, ask: "首位を止めませんか", ok: "計画どおりです", no: "その手には乗りません", back: "条件を変えましょう" },
+  { n: "気まぐれ", d: "ターンごとに考えが変わる", mix: true, ask: "なんとなく、どう", ok: "気分がいいので", no: "今日は気が乗らない", back: "やっぱりこうしよう" },
+];
+var PLAIN = { keep: 1, push: 1, lend: 0, deal: 0, margin: 0.08, give: 0.4, want: 1, block: 0 }; // 人（と、性格を見ないとき）
+function mindOf(P) { return !P.bot ? PLAIN : MIND[P.mind].mix ? MIND[M.whim || 0] : MIND[P.mind]; }
+function voice(P, k) { return P.name + "「" + MIND[P.mind][k] + "」"; }
+
+// 止まりやすさ: 1 ターンにそのマスへ止まる確率（刑務所と山札のカードの分も入れる）。最初に 1 回だけ計算する
+var LF = null, GT = [0, 1, 2, 3, 4, 5, 6, 7].map(groupTiles);
+function landFreq() {
+  if (LF) return LF;
+  var p = [], q, i, s, r;
+  function hop(t, v) {
+    var k = TILES[t].t, u = v / 13;
+    if (k === "gojail") { q[JAIL] += v; return; }
+    if (k === "chance") { [0, NT - 1, 2 * (SIDE + 1) + 1, nextOf(t, "station"), nextOf(t, "util"), t - 3, JAIL].forEach(function (x) { q[x] += u; }); v -= 7 * u; }
+    if (k === "chest") { q[0] += u; q[JAIL] += u; v -= 2 * u; }
+    q[t] += v;
+  }
+  for (i = 0; i < NT; i++) p[i] = 1 / NT;
+  for (r = 0; r < 14; r++) {
+    q = p.map(function () { return 0; });
+    for (i = 0; i < NT; i++) for (s = 2; s <= 12; s++) hop((i + s) % NT, (p[i] * (6 - Math.abs(7 - s))) / 36);
+    p = q;
+  }
+  LF = p.map(function (v) { return v * 1.17; }); // ゾロ目でもう一度進む分
+  return LF;
+}
+// この先、何周ぐらい続くと見るか（人数が少ないほど長引く）
+function horizon() {
+  var left = M.rules.timeLimit ? (M.startAt + M.rules.timeLimit * 60000 - now()) / (9000 * live().length) : 99;
+  return Math.max(2, Math.min(60, 84 / Math.max(1, live().length - 1), left));
+}
+// 持っている物の値打ち（$）: 現金 + 土地の値段 + これから入る通行料。色がそろっていれば、手持ちで建てられる家の分まで見る
+function worth(pi, cash) {
+  var f = landFreq(), P = M.players[pi], m = mindOf(P), n = Math.max(1, live().length - 1), H = horizon(), v = cash, inc = 0, st = [], ut = [], purse = cash * 0.8 + 150, rich = n * 2500;
+  M.players.forEach(function (Q, qi) { if (qi !== pi && !Q.out) rich += Q.cash; });
+  BUYABLE.forEach(function (i) {
+    var o = M.own[i], T = TILES[i];
+    if (o.o !== pi) return;
+    v += T.price * (o.m ? 0.4 : 1);
+    if (T.t === "station") st.push(i); else if (T.t === "util") ut.push(i);
+  });
+  // 通行料の値打ち。相手の払える額には限りがあるので、多くなるほど伸びは小さくなる
+  function gainOf(x) { return rich * (1 - Math.exp((-H * n * x) / rich)); }
+  st.forEach(function (i) { inc += f[i] * 25 * Math.pow(2, st.length - 1) * (M.own[i].m ? 0.5 : 1); });
+  ut.forEach(function (i) { inc += f[i] * 7 * (ut.length === 2 ? 10 : 4) * (M.own[i].m ? 0.5 : 1); });
+  var half = [];
+  // そろっている色を先に、そろっていない色を後に見る（家に使うお金を、確かな方から割り当てる）
+  for (var g = 7; g >= 0; g--) look(g, false);
+  half.forEach(function (x) { look(x, true); });
+  function look(g, part) {
+    var L = GT[g], mine = 0, free = 0, h = 0, dead = 0, rate = [0, 0, 0, 0, 0, 0], base = 0, k, z, hp = GROUPS[g][3] * L.length;
+    for (k = 0; k < L.length; k++) {
+      var o = M.own[L[k]], R = TILES[L[k]].rent;
+      if (o.o === pi) { mine++; h += o.h / L.length; if (o.m) dead += TILES[L[k]].price * 0.55; else base += f[L[k]] * R[0]; } else if (o.o < 0) free++;
+      for (z = 0; z < 6; z++) rate[z] += f[L[k]] * R[z] * (z ? 1 : 2);
+    }
+    if (!mine) return;
+    if (!part && mine < L.length) { half.push(g); return; }
+    // q: そろう見込み。lv: 今の家の数。家は、手持ちで届くところまで建てた形で見る（これから入るお金で建てる分は割り引く）
+    var need = L.length - mine, q = !need ? 1 : need === 1 ? (free ? 0.4 : 0.24) : free === need ? 0.12 : 0.07, lv = need ? 0 : Math.floor(h);
+    var best = need ? rate[0] : rate[lv] + (lv < 5 ? (rate[lv + 1] - rate[lv]) * (h - lv) : 0), top = gainOf(inc + best * m.want), cost = 0;
+    for (k = lv + 1; k <= 5; k++) {
+      var c = (k - h) * hp + dead, e;
+      c += Math.max(0, c - purse) * 0.7;
+      e = gainOf(inc + rate[k] * m.want) - c;
+      if (c <= purse + 1500 && e > top) { top = e; best = rate[k]; cost = c; }
+    }
+    v += (need ? 0 : h * hp * 0.5) - cost * q; purse = Math.max(0, purse - cost * q); inc += best * m.want * q + base * (1 - q);
+  }
+  return v + gainOf(inc);
+}
+// 勝ちに近い度合い（全員の合計が 1）。skip: { 番号: 値打ち } で、計算済みの値を使う
+function power(w) { return Math.pow(Math.max(1, w), 1.5); }
+function allWorth() { return M.players.map(function (P, i) { return P.out ? 0 : worth(i, P.cash); }); }
+function sumPower(W) { return W.reduce(function (a, w) { return a + (w ? power(w) : 0); }, 0); }
+// 交渉のあとの、両者の勝ちに近い度合いの変化 [持ちかけた側, 受ける側]。c: 持ちかけた側が渡す現金（マイナスはもらう）
+function tradeGain(t, c, W, sum) {
+  var a = t.from, b = t.to, A = M.players[a], Q = M.players[b];
+  t.give.forEach(function (i) { M.own[i].o = b; }); t.get.forEach(function (i) { M.own[i].o = a; });
+  var x = power(worth(a, A.cash - c)), y = power(worth(b, Q.cash + c));
+  t.give.forEach(function (i) { M.own[i].o = a; }); t.get.forEach(function (i) { M.own[i].o = b; });
+  var pa = power(W[a]), pb = power(W[b]), s2 = sum - pa - pb + x + y;
+  return [x / s2 - pa / sum, y / s2 - pb / sum];
+}
+// 承諾に要る得: 動く金額の割合ぶん。首位の相手が得をするときは、策士ほど多く求める
+// m: 性格（持ちかける側は相手の性格を知らないので、ふつうの人だと思って見積もる。だから断られたり、条件を変えて返されたりする）
+function needFor(me, other, t, c, W, otherGain, m) {
+  m = m || mindOf(M.players[me]);
+  var v = Math.abs(c), all = W.reduce(function (a, b) { return a + b; }, 0), lead = W.every(function (w, i) { return i === other || w <= W[other]; });
+  t.give.concat(t.get).forEach(function (i) { v += TILES[i].price; });
+  return (m.margin * v) / all + (lead || live().length === 2 ? m.block : m.block * 0.3) * Math.max(0, otherGain);
+}
+// 受ける側がちょうど納得する現金を探す（増やすほど受ける側の得）。lo〜hi に無ければ null
+function fairCash(t, W, sum, lo, hi, want) {
+  if (hi < lo || want(hi) < 0) return null;
+  if (want(lo) >= 0) return lo;
+  for (var k = 0; k < 9 && hi - lo > 5; k++) { var c = (lo + hi) / 2; if (want(c) >= 0) hi = c; else lo = c; }
+  return Math.ceil(hi / 10) * 10;
+}
+// 次のサイコロで払うことになりそうな額（確率 risk を超えて起きる範囲の最大）
+function danger(P, risk) {
+  var pi = M.players.indexOf(P), L = [], acc_ = 0, k;
+  for (k = 2; k <= 12; k++) {
+    var i = (P.pos + k) % NT, o = M.own[i], T = TILES[i];
+    L.push([T.t === "tax" ? T.tax : o && o.o >= 0 && o.o !== pi && !o.m ? rentOf(i) : 0, (6 - Math.abs(7 - k)) / 36]);
+  }
+  L.sort(function (a, b) { return b[0] - a[0]; });
+  for (k = 0; k < L.length; k++) { acc_ += L[k][1]; if (acc_ > risk) return L[k][0]; }
+  return 0;
+}
+// すぐ現金にできる額（そろっていない土地の抵当）
+function spare(pi) { return BUYABLE.filter(function (i) { return canMortgage(pi, i) && !(TILES[i].t === "prop" && hasGroup(pi, TILES[i].g)); }); }
+function reserve(P) {
+  var m = mindOf(P), soft = spare(M.players.indexOf(P)).reduce(function (a, i) { return a + TILES[i].price / 2; }, 0);
+  return Math.max(60 * m.keep, danger(P, 0.12) * m.keep - soft * 0.6);
+}
+// そろっていて、まだ全部に 3 軒ずつ建っていない色
+function halfBuilt(pi) { return GROUPS.map(function (G, g) { return g; }).filter(function (g) { return hasGroup(pi, g) && GT[g].some(function (i) { return M.own[i].h < 3; }); }); }
+// あと 1 枚でそろう色を持っているか
+function nearGroup(pi) { return GT.some(function (L) { return heldIn(L[0], pi) === L.length - 1; }); }
+// その色を、まだ自分がそろえられそうか（別々の相手に分かれて持たれていない）
+function openGroup(pi, i) { var who = {}; same(i).forEach(function (k) { var o = M.own[k].o; if (o >= 0 && o !== pi) who[o] = 1; }); return Object.keys(who).length < 2; }
+// マス i の、1 周あたりの通行料の見込み（h: 家の数）
+function earn(pi, i, h) {
+  var T = TILES[i], n = live().length - 1;
+  return landFreq()[i] * n * (T.t === "station" ? 25 * Math.pow(2, countOwned(pi, "station") - 1) : T.t === "util" ? (countOwned(pi, "util") === 2 ? 70 : 28) : h ? T.rent[h] : T.rent[0] * (hasGroup(pi, T.g) ? 2 : 1));
+}
+// 次に建てるなら一番もうかる土地 { i, v: かけたお金に対する見込みの倍率, h }
+function bestBuild(pi) {
+  var out = null, H = horizon() * 0.7;
+  GROUPS.forEach(function (G, g) {
+    var L = GT[g].filter(function (i) { return canBuild(pi, i); }), v = 0;
+    if (!L.length) return;
+    var h = M.own[L[0]].h;
+    for (var t = h + 1; t <= 5; t++) {
+      var up = 0;
+      GT[g].forEach(function (i) { up += earn(pi, i, t) - earn(pi, i, h); });
+      v = Math.max(v, (up * H) / (G[3] * GT[g].length * (t - h)));
+    }
+    // もうすぐ相手が来る所を先に建てる
+    L.forEach(function (i) {
+      var near_ = 0;
+      M.players.forEach(function (Q, qi) { var d = (i - Q.pos + NT) % NT; if (qi !== pi && !Q.out && d >= 2 && d <= 12) near_ += (6 - Math.abs(7 - d)) / 36; });
+      var s = v * (1 + near_) + TILES[i].rent[3] * 1e-4;
+      if (!out || s > out.s) out = { i: i, v: v, h: h, s: s };
+    });
+  });
+  return out;
+}
+function botManage(P) {
+  var pi = M.players.indexOf(P), m = mindOf(P), guard = 0, goal = M.rules.goal, keep, b, c;
+  if (goal) {
+    // 目標の現金に届くなら、全部売って勝ちに行く。もう少しなら使わずにためる
+    if (P.cash + cashable(pi) >= goal) { autoRaise(P, goal); return; }
+    if (P.cash > goal * 0.8) return;
+  }
+  keep = reserve(P);
+  // そろった色が抵当に入っていると家を建てられないので、まず解除する（使っていない土地を代わりに抵当に入れてもよい）
+  BUYABLE.filter(function (i) { return M.own[i].o === pi && M.own[i].m && TILES[i].t === "prop" && hasGroup(pi, TILES[i].g); }).forEach(function (i) {
+    var c = unmortCost(i);
+    if (P.cash - c < keep * 0.55 && m.lend) spare(pi).forEach(function (k) { if (P.cash - c < keep * 0.55) doMortgage(pi, k); });
+    if (P.cash - c >= keep * 0.55) doUnmortgage(pi, i);
+  });
+  while (guard++ < 40 && (b = bestBuild(pi)) && (b.h < 3 || b.v >= m.push)) {
+    c = GROUPS[TILES[b.i].g][3];
+    // 通行料が大きく上がる 3 軒目までは最優先: 残すお金を減らし、使っていない土地を抵当に入れてでも建てる
+    var low = b.h < 3 ? keep * 0.55 : keep;
+    if (P.cash - c < low && m.lend && b.h < 3) spare(pi).sort(function (x, y) { return earn(pi, x, 0) - earn(pi, y, 0); }).forEach(function (i) { if (P.cash - c < low) doMortgage(pi, i); });
+    if (P.cash - c < low) break;
+    doBuild(pi, b.i);
+  }
+  if (halfBuilt(pi).length) return render(); // 家を建て終わるまでは、ほかの抵当の解除よりも家のためにお金をためる
+  // 抵当の解除: そろっている色 → 通行料の見込みが大きい順
+  BUYABLE.filter(function (i) { return M.own[i].o === pi && M.own[i].m; }).map(function (i) { return [i, (TILES[i].t === "prop" && hasGroup(pi, TILES[i].g) ? 100 : 0) + earn(pi, i, 0)]; })
+    .sort(function (a, z) { return z[1] - a[1]; }).forEach(function (x) { if (P.cash - unmortCost(x[0]) > keep + (x[1] >= 100 ? 0 : 200 * m.keep)) doUnmortgage(pi, x[0]); });
+  render();
+}
+// 家と土地を全部手放したときに作れる現金
+function cashable(pi) {
+  return BUYABLE.reduce(function (a, i) { var o = M.own[i]; return o.o !== pi ? a : a + (o.m ? 0 : TILES[i].price / 2) + (o.h ? (o.h * GROUPS[TILES[i].g][3]) / 2 : 0); }, 0);
+}
+function wantBuy(P, i) {
+  var pi = M.players.indexOf(P), m = mindOf(P), T = TILES[i], W = allWorth(), sum = sumPower(W), s0 = power(W[pi]) / sum, left = P.cash - T.price;
+  // 自分の色がそろう土地と、相手の色がそろうのを止める土地は、必ず買う
+  if (T.t === "prop" && M.players.some(function (Q, k) { return !Q.out && heldIn(i, k) === same(i).length - 1; })) return true;
+  // 家を建てている途中なら、関係ない土地にはお金を使わない
+  var hb = halfBuilt(pi);
+  if (hb.length && !heldIn(i, pi) && left < GROUPS[hb[0]][3] * GT[hb[0]].length) return false;
+  if (T.t === "prop" && openGroup(pi, i) && left >= reserve(P) * 0.4) return true; // まだ独占を狙える色は買っておく
+  M.own[i].o = pi;
+  var W2 = M.players.map(function (Q, k) { return Q.out ? 0 : worth(k, k === pi ? left : Q.cash); }), s1 = power(W2[pi]) / sumPower(W2), short = Math.max(0, reserve(P) - left);
+  M.own[i].o = -1;
+  return s1 - s0 + 0.01 > (short * 0.5 * m.keep) / W.reduce(function (a, b) { return a + b; }, 0);
+}
+// 刑務所: 買える土地が残っているうちは早く出る。相手の家が増えたら、中で待つほうが得
+function wantOut(P) {
+  var free = BUYABLE.filter(function (i) { return M.own[i].o < 0; }).length, risk = 0, pi = M.players.indexOf(P);
+  for (var k = 2; k <= 12; k++) { var i = (JAIL + k) % NT, o = M.own[i]; if (o && o.o >= 0 && o.o !== pi && !o.m) risk += (rentOf(i) * (6 - Math.abs(7 - k))) / 36; }
+  return risk * mindOf(P).keep < 30 + free * 9;
 }
 
-// --------------------
-// 10. Bot と時間切れ
-// --------------------
-var BOT_RESERVE = 150;
-function botManage(P) {
-  var pi = M.players.indexOf(P), guard = 0;
-  // 余裕があれば抵当を解除し、家を建てる
-  BUYABLE.forEach(function (i) { if (canUnmortgage(pi, i) && P.cash - unmortCost(i) > BOT_RESERVE * 2) doUnmortgage(pi, i); });
-  while (guard++ < 30) {
-    var best = -1;
-    BUYABLE.forEach(function (i) { if (canBuild(pi, i) && P.cash - GROUPS[TILES[i].g][3] > BOT_RESERVE && (best < 0 || M.own[i].h < M.own[best].h)) best = i; });
-    if (best < 0) break;
-    doBuild(pi, best);
+// 交渉を持ちかける
+function same(i) { var T = TILES[i]; return T.t === "prop" ? GT[T.g] : BUYABLE.filter(function (k) { return TILES[k].t === T.t; }); }
+function heldIn(i, pi) { return same(i).filter(function (k) { return M.own[k].o === pi; }).length; }
+// L の土地をもらうと、pi の色がそろうか
+function completes(L, pi) { return L.some(function (i) { return TILES[i].t === "prop" && heldIn(i, pi) + L.filter(function (k) { return same(k) === same(i); }).length === same(i).length; }); }
+function dealKey(t) { return t.from + ">" + t.to + ":" + t.give.join() + "/" + t.get.join(); }
+// 相手 qi との交渉の案を作って、調べる仕事を D.jobs に並べる
+function planDeals(D, P, qi) {
+  var pi = M.players.indexOf(P), Q = M.players[qi], m = mindOf(P), W = D.W, sum = D.sum, wants = [], gives = [], L = [], keep = D.keep;
+  BUYABLE.forEach(function (i) {
+    var o = M.own[i].o;
+    if (!tradable(i)) return;
+    if (o === qi && heldIn(i, pi)) wants.push([heldIn(i, pi) / same(i).length + TILES[i].price / 4000, i]);
+    if (o === pi) gives.push([heldIn(i, qi) / same(i).length - heldIn(i, pi) / same(i).length / 2, i]);
+  });
+  if (!wants.length && !gives.length) return;
+  var top = function (A, n) { return A.sort(function (a, b) { return b[0] - a[0]; }).slice(0, n).map(function (x) { return x[1]; }); };
+  wants = top(wants, 4); gives = top(gives, 5);
+  var gets = wants.map(function (i) { return [i]; }), outs = [[]].concat(gives.map(function (i) { return [i]; }));
+  gets.push([]); // 相手がほしがりそうな土地を、現金で売る話
+  for (var a = 0; a < wants.length; a++) for (var b = a + 1; b < wants.length; b++) if (same(wants[a])[0] === same(wants[b])[0]) gets.push([wants[a], wants[b]]);
+  if (gives.length > 1) outs.push([gives[0], gives[1]]);
+  if (gives.length > 2) outs.push([gives[0], gives[2]], [gives[1], gives[2]]);
+  gets.forEach(function (g) {
+    outs.forEach(function (u) {
+      if (!g.length && !u.some(function (i) { return heldIn(i, qi); })) return;
+      if (g.length && u.some(function (i) { return TILES[i].t === "prop" && same(i)[0] === same(g[0])[0]; })) return;
+      var t = { from: pi, to: qi, give: u, get: g };
+      if (P.no && P.no[dealKey(t)] > M.tn) return; // 断られた話は、少し間をあける
+      D.jobs.push(function () { var r = tradeGain(t, 0, W, sum); if (r[0] + r[1] > 0.001) L.push([r[0] + r[1], t]); });
+    });
+  });
+  // 二人の得の合計が大きい案から、相手がちょうど納得する現金を決める（性格に合わせて少し上乗せする）。Bot どうしは控えめな額から始めて、
+  // 相手が条件を変えて返すのを待つ。断られた話は、値段を上げてもう一度持っていく（up: 断られた回数）
+  D.jobs.push(function () {
+    L.sort(function (x, y) { return y[0] - x[0]; }).slice(0, 4).forEach(function (x) {
+      D.jobs.push(function () {
+        var t = x[1], up = (P.up && P.up[dealKey(t)]) || 0, hi = Math.max(0, P.cash - keep), lo = -Math.floor(Q.cash * 0.8);
+        var c = fairCash(t, W, sum, lo, hi, function (v) { var r = tradeGain(t, v, W, sum); return r[1] - needFor(qi, pi, t, v, W, r[0], PLAIN) * (Q.bot ? 0.3 : 1) - x[0] * m.give * 0.3 - up * 0.004; });
+        if (c === null) return;
+        c = Math.round(Math.max(lo, Math.min(hi, c)) / 10) * 10;
+        var r2 = tradeGain(t, c, W, sum), s = r2[0] - needFor(pi, qi, t, c, W, r2[1]);
+        // 自分の色がそろう話を一番に、次に人との話を持っていく
+        if (s > 0.001) { t.cash = c; D.deals.push({ s: s * (completes(t.get, pi) ? 2.5 : completes(t.give, qi) ? 0.6 : 1) * (Q.bot ? 1 : 1.5), t: t }); }
+      });
+    });
+  });
+}
+// 自分のターンの最後に、持ちかける話を探す。1 回に 6 ミリ秒までしか考えないので、重くならない
+// true: まだ考えている / 持ちかけたところ
+function botDeal(P) {
+  var pi = M.players.indexOf(P), D = P.think, m = mindOf(P), t0 = Date.now();
+  if (!D || D.tn !== M.tn) D = P.think = { tn: M.tn, left: live().length > 2 ? Math.floor(m.deal + (nearGroup(pi) ? 1 : 0) + Math.random()) : 0, jobs: null };
+  if (D.left <= 0) return false;
+  if (!D.jobs || D.made !== M.made) {
+    D.jobs = []; D.deals = []; D.made = M.made; D.W = allWorth(); D.sum = sumPower(D.W); D.keep = reserve(P);
+    // 人には、続けて何度も来ないように、半周あける
+    M.players.forEach(function (Q, i) { if (i !== pi && !Q.out && (Q.bot || (Q.askAt || 0) <= M.tn)) planDeals(D, P, i); });
+  }
+  while (D.jobs.length && Date.now() - t0 < 6) D.jobs.shift()();
+  if (D.jobs.length) return true;
+  D.left--;
+  D.deals.sort(function (a, b) { return b.s - a.s; });
+  var d = D.deals.shift(), t = d && d.t, Q = t && M.players[t.to];
+  if (!d) { D.left = 0; return false; }
+  D.deals = D.deals.filter(function (x) { return x.t.to !== t.to; }); // 断られたら、次は別の人に
+  if (!Q.bot) Q.askAt = M.tn + Math.ceil(live().length / 2);
+  var key = dealKey(t), n = (P.up = P.up || {})[key] = (P.up[key] || 0) + 1;
+  (P.no = P.no || {})[key] = M.tn + live().length * (n < 4 ? 1 : 8);
+  openTrade(t.from, t.to, t.give, t.get, t.cash, "ask");
+  return true;
+}
+// 交渉を始める。c: from が渡す現金（マイナスはもらう）。how: "ask" 持ちかけ / "back" 条件を変えて返す
+function openTrade(from, to, give, get, c, how) {
+  var P = M.players[from], Q = M.players[to];
+  M.trade = { from: from, to: to, give: give, get: get, giveCash: Math.max(0, c), getCash: Math.max(0, -c), rest: M.deadline - now(), until: now() + CFG.tradeTimeMs, botAt: now() + CFG.botDelayMs * 1.8, back: how === "back" };
+  say((P.bot && how ? voice(P, how) : P.name) + " → " + Q.name + ": " + tradeText(M.trade), "#ffd54f", (P.bot && how ? voice(P, how) : P.name + " の提案") + "\n→ " + Q.name + ": " + tradeBrief(M.trade));
+  if (!Q.bot) {
+    msg(Q.pid, P.name + " から交渉の提案です。盤の「承諾する」「断る」を押してください（" + Math.round(CFG.tradeTimeMs / 1000) + " 秒）", "#ffee58");
+    try { api.queueMiddleTextUpper(Q.pid, P.name + " から交渉の提案", 2500); } catch (e) {}
   }
   render();
 }
+// Bot の返事: 得なら承諾、少し足りなければ条件を変えて返し、だめなら理由を言って断る
+function botAnswerTrade() {
+  var t = M.trade; if (!t) return;
+  var A = M.players[t.from], P = M.players[t.to], W = allWorth(), sum = sumPower(W), c = t.giveCash - t.getCash, r = tradeGain(t, c, W, sum), need = needFor(t.to, t.from, t, c, W, r[0]);
+  if ((!t.get.length && !t.getCash) || r[1] >= need) { say(voice(P, "ok"), "#a5d6a7"); return answerTrade(true); }
+  if (!t.back && (t.give.length || t.get.length)) {
+    var c2 = fairCash(t, W, sum, c, Math.min(A.cash, c + 1500), function (x) { var g = tradeGain(t, x, W, sum); return g[1] - needFor(t.to, t.from, t, x, W, g[0]) - 0.001; });
+    // 相手がひどく損をする条件は、返さずに断る
+    if (c2 !== null && c2 > c && c2 <= A.cash && P.cash + c2 >= 0 && tradeGain(t, c2, W, sum)[0] > (A.bot ? 0 : -0.03)) {
+      endTradeWait();
+      return openTrade(t.to, t.from, t.get, t.give, -c2, "back");
+    }
+  }
+  var full = completes(t.get, t.from);
+  say(voice(P, "no") + (full ? "（" + A.name + " の色がそろうため）" : r[1] < 0 ? "（損な条件のため）" : "（得が少ないため）"), "#b0bec5");
+  answerTrade(false);
+}
 function autoAct(P, isBot) {
-  var pi = M.players.indexOf(P);
   switch (M.sub) {
     case "jail":
+      if (isBot && !wantOut(P)) return actJail("roll");
       if (P.jailCards) return actJail("card");
-      if (isBot && P.cash > 400) return actJail("pay");
+      if (isBot && P.cash > CFG.jailFine + 100) return actJail("pay");
       return actJail("roll");
-    case "roll":
-      if (isBot) botManage(P);
-      return actRoll();
-    case "buy": {
-      var i = M.offer, T = TILES[i];
-      var completes = T.t === "prop" && groupTiles(T.g).every(function (k) { return k === i || M.own[k].o === pi; });
-      return actBuy(isBot && (P.cash - T.price >= BOT_RESERVE || (completes && P.cash >= T.price)));
-    }
+    case "roll": return actRoll(); // 家を建てるのは動き終わってから（先に使うと、止まった所の通行料が払えなくなる）
+    case "buy": return actBuy(isBot && wantBuy(P, M.offer));
     case "draw": return actDraw();
     case "read": return actRead();
     case "post":
-      if (isBot) botManage(P);
+      if (isBot) { if (botDeal(P)) return; botManage(P); }
       return actEnd();
-    case "debt":
-      return actPayDebt(true);
+    case "debt": return actPayDebt(true);
   }
 }
 function timers() {
@@ -8933,7 +9252,7 @@ function finish(winner, reason) {
 }
 function resetGame() {
   M.players.forEach(killToken);
-  M.players = []; M.own = {}; M.q = []; M.trade = null; M.debt = null; M.card = null; M.pot = 0; M.log = [];
+  M.players = []; M.own = {}; M.q = []; M.trade = null; M.debt = null; M.card = null; M.log = [];
   M.phase = humansSeated() ? "lobby" : "idle";
   if (!humansSeated()) { M.host = null; M.rules = defaultRules(); }
   render();
@@ -8994,9 +9313,11 @@ function panel() {
     });
     add(0, "send", "提案を送る", "go", draftEmpty(d) ? "渡す物かもらう物を選んでください" : "");
     add(0, "clear", "選び直す", "plain"); add(0, "back", "戻る", "plain");
-    [["g", "渡す現金", d.giveCash, P.cash, 1], ["r", "もらう現金", d.getCash, Q.cash, 2]].forEach(function (c) {
-      [50, 200].forEach(function (n) { add(c[4], c[0] + "c:" + n, c[1] + "\n+$" + n, "cash", c[2] >= c[3] ? "これ以上は増やせません" : ""); });
-      add(c[4], c[0] + "c:0", c[1] + "\n0 に戻す", "plain", c[2] ? "" : "現金は入っていません");
+    // 現金: 今の額をボタンにも出す。上限は、渡す人の持っているお金
+    [["g", "渡す", d.giveCash, P.cash, 1, "あなた"], ["r", "もらう", d.getCash, Q.cash, 2, Q.name]].forEach(function (c) {
+      var full = c[2] >= c[3] ? c[5] + "の所持金は " + money(c[3]) + " なので、これ以上は増やせません" : "", none = c[2] ? "" : "現金は入っていません";
+      [10, 50, 200].forEach(function (n) { add(c[4], c[0] + "c:" + n, c[1] + "\n+$" + n, "cash", full); });
+      add(c[4], c[0] + "c:0", "0 に戻す", "plain", none);
     });
     return out;
   }
@@ -9042,7 +9363,7 @@ function drawPanel(force) {
     var side = sideOf(p.op);
     if (side !== M.view) { M.view = side; placeCenter(); M.cardKey = ""; }
   }
-  var key = JSON.stringify([p, foc, M.view, M.phase, M.sub, M.offer, !!M.trade, M.ui.mode]);
+  var key = JSON.stringify([p, foc, M.view, M.phase, M.sub, M.offer, !!M.trade, M.ui.mode, cardContent()]); // 中央のカードの中身（渡す現金など）が変わったときも、すぐ描き直す
   if (key === M.panelKey && !force) return;
   M.panelKey = key;
   M.panel = p;
@@ -9081,7 +9402,7 @@ function deedLines(i) {
   var T = TILES[i], o = M.own[i] || { o: -1 }, ow = o.o >= 0 ? M.players[o.o] : null, L = [[S(T.name, "#ffffff")]];
   function row(a, c) { L.push([S(a, c || "#eceff1")]); }
   if (!buyable(i)) {
-    row({ go: "通過すると +" + money(M.rules.goBonus), tax: "税金 " + money(T.tax || 0), park: M.rules.pot ? "止まると " + money(M.pot) + " もらえる" : "何も起きない", jail: "見学 / 収監", gojail: "刑務所へ行く", chance: "カードを引く", chest: "カードを引く" }[T.t]);
+    row({ go: "通過すると +" + money(M.rules.goBonus), tax: "税金 " + money(T.tax || 0), park: "何も起きない", jail: "見学 / 収監", gojail: "刑務所へ行く", chance: "カードを引く", chest: "カードを引く" }[T.t]);
     return L;
   }
   if (T.t === "prop") {
@@ -9215,7 +9536,7 @@ function press(pid, id) {
     case "gc": case "rc": {
       d = draftOf(pid);
       var f = a[0] === "gc" ? "giveCash" : "getCash";
-      d[f] = arg ? Math.min(f === "giveCash" ? P.cash : M.players[d.to].cash, d[f] + arg) : 0;
+      d[f] = arg ? Math.max(0, Math.min(f === "giveCash" ? P.cash : M.players[d.to].cash, d[f] + arg)) : 0;
       break;
     }
     case "clear": d = draftOf(pid).to; M.drafts[pid] = null; draftOf(pid).to = d; break;
@@ -9334,9 +9655,113 @@ function button(pid, id) {
   drawPanel();
 }
 
-// 右側の HUD
+// --------------------
+// 12.5 盤の右の情報パネル（座っている人に見える。画面の文字と違って背景があり、盤に重ならない）
+// --------------------
+var SP = { u: 13.75, w: 7.2, v: -0.1, d: 18.6, max: 6 }; // 中央の u, 幅, 中央の v, 奥行き, ログの行数
+// 文字の並び: l（左端）か r（右端）をそろえて、幅 w に収まる大きさで出す
+function sideItems() {
+  var o = {}, play = M.phase === "play", c = play ? cur() : null, C = CFG.colors, L = SP.u - SP.w / 2 + 0.2, R = SP.u + SP.w / 2 - 0.2, W0 = SP.w - 0.4, t = now();
+  function box(k, u, v, w, d, col, y) { o[k] = { b: [u, v, w, d, y || 0.08], c: col }; }
+  function text(k, parts, bg, side, x, v, w, px) { o[k] = { t: parts, bg: bg, s: side, x: x, v: v, w: w, px: px }; }
+  box("base", SP.u, SP.v, SP.w, SP.d, [16, 26, 38], 0.02);
+  // 1. だれの番か・残り時間・今すること
+  var tc = c ? C[c.c][2] : [40, 90, 130], td = dark(tc, 0.4), wait = M.trade ? M.trade.until : M.deadline, who = M.trade ? M.players[M.trade.to] : c;
+  box("top", SP.u, -8.6, SP.w - 0.2, 1.4, tc.map(function (x) { return Math.round(x * 0.4); }));
+  var timed = c && !who.bot && !busy() && M.sub !== "moving";
+  text("turn", c ? [S(timed ? clip(c.name, 5.5) : c.name, "#ffffff"), S(" の番", "#ffffff")] : [S(M.phase === "over" ? "ゲーム終了" : CFG.title, "#ffd54f")], td, "l", L, -8.6, timed ? 4.4 : W0, 84);
+  if (timed) { var s = Math.max(0, Math.ceil((wait - t) / 1000)); text("time", [S("残り " + s + " 秒", s <= 10 ? "#ffee58" : "#ffffff")], td, "r", R, -8.6, 2.3, 56); }
+  text("todo", [S(c ? guide() || "進行中" : M.phase === "over" ? "まもなく次の募集に戻ります" : "参加者 " + humansSeated() + " 人 / ホストが開始できます", "#b9f6ca")], "#101a26", "l", L, -7.35, W0, 48);
+  // 2. 全員のお金と土地。動いたお金は、すぐに増減を出す
+  var rows = play || M.phase === "over" ? M.players.map(function (P, i) {
+    var g = [0, 1, 2, 3, 4, 5, 6, 7].filter(function (x) { return hasGroup(i, x); }).length, n = countAll(i), a = [];
+    if (P.out) a.push("破産"); else { a.push("土地 " + n); if (g) a.push("独占 " + g); if (P.jail) a.push("刑務所"); if (P.jailCards) a.push("釈放券 " + P.jailCards); }
+    if (P.bot) a.push(MIND[P.mind].n);
+    return { c: P.c, name: P.name, cash: P.out ? "" : money(P.cash), info: a.join("  "), on: play && P === c, out: P.out, dl: P.dl && P.dl.until > t && !P.out ? P.dl.n : 0 };
+  }) : M.seats.map(function (x, i) { return x && { c: i, name: x.name, cash: "", info: x.pid === M.host ? "ホスト" : "参加中", dl: 0 }; }).filter(function (x) { return x; });
+  var ph = Math.min(1.95, 7.9 / Math.max(1, rows.length)), big = ph > 1.6 ? 76 : 54, small = ph > 1.6 ? 48 : 40;
+  rows.forEach(function (r, i) {
+    var v = -6.7 + ph * (i + 0.5), rgb = r.out ? [70, 74, 78] : C[r.c][2], col = rgb.map(function (x) { return Math.round(x * (r.on ? 0.5 : 0.26)); }), bg = dark(rgb, r.on ? 0.5 : 0.26), v1 = v - ph * 0.2, v2 = v + ph * 0.24;
+    box("row" + i, SP.u, v, SP.w - 0.2, ph - 0.14, col);
+    text("name" + i, [S(clip(r.name, 9), r.out ? "#b4bec5" : r.on ? "#ffee58" : "#ffffff")], bg, "l", L, v1, r.cash ? 4 : W0, big);
+    if (r.cash) text("cash" + i, [S(r.cash, "#ffffff")], bg, "r", R, v1, 2.7, big);
+    text("info" + i, [S(r.info, "#e3eaee")], bg, "l", L, v2, r.dl ? 4.7 : W0, small);
+    if (r.dl) text("move" + i, [S((r.dl > 0 ? "+" : "-") + money(Math.abs(r.dl)), r.dl > 0 ? "#69f0ae" : "#ff9e80")], "#101a26", "r", R, v2, 2, small + 6);
+  });
+  // 3. 今いるマス（買うか選んでいるときは、その土地）
+  if (c && M.phase === "play") {
+    var i = M.sub === "buy" && M.offer !== null && M.offer !== undefined ? M.offer : c.pos, T = TILES[i], ow = ownerOf(i) >= 0 ? M.players[ownerOf(i)] : null, tb = "#24313f", h = M.own[i];
+    box("tile", SP.u, 2.85, SP.w - 0.2, 2.7, [36, 49, 63]);
+    if (T.t === "prop") box("tband", SP.u, 1.62, SP.w - 0.2, 0.24, GROUPS[T.g][2], 0.14);
+    text("t1", [S(T.name, "#ffffff")], tb, "l", L, 2.18, buyable(i) ? 4.4 : W0, 60);
+    if (buyable(i)) {
+      text("t1b", [S(money(T.price), "#ffd54f")], tb, "r", R, 2.18, 2.3, 60);
+      text("t2", [S("持ち主 ", "#cfd8dc"), S(ow ? ow.name : "なし", ow ? C[ow.c][1] : "#ffffff"), S(h.m ? "  抵当中" : h.h === 5 ? "  ホテル" : h.h ? "  家 " + h.h + " 軒" : "", "#ffffff")], tb, "l", L, 3.02, W0, 46);
+      text("t3", ow && !h.m ? [S("通行料 " + money(rentOf(i)), "#ff9e80")] : T.t === "prop" ? [S("通行料 " + money(T.rent[0]) + "（独占すると " + money(T.rent[0] * 2) + "）", "#cfd8dc")] : [S(T.t === "station" ? "通行料 $25〜（駅の数で増える）" : "通行料 サイコロの 4〜10 倍", "#cfd8dc")], tb, "l", L, 3.8, W0, 46);
+    } else text("t2", [S({ go: "通過すると +" + money(M.rules.goBonus), tax: "税金 " + money(T.tax || 0), park: "何も起きない", jail: "見学 / 収監", gojail: "刑務所へ行く" }[T.t] || "カードを引く", "#cfd8dc")], tb, "l", L, 3.2, W0, 46);
+  } else {
+    box("tile", SP.u, 2.85, SP.w - 0.2, 2.7, [36, 49, 63]);
+    [play || M.phase === "over" ? "結果は上の一覧です" : "青い札: ルールを変える", "V: 席を立つ"].forEach(function (x, k) { text("t" + (k + 1), [S(x, "#ffffff")], "#24313f", "l", L, 2.4 + k, W0, 50); });
+  }
+  // 4. できごと: 新しい物が下。長い文は折り返す
+  var lines = [];
+  for (var q = M.log.length - 1; q >= 0; q--) { var w = fold(M.log[q][0], 15.8); if (lines.length + w.length > SP.max) break; lines = w.map(function (x) { return [x, M.log[q][1]]; }).concat(lines); }
+  lines.forEach(function (x, k) { text("log" + k, [S(x[0], x[1])], "#101a26", "l", L, 4.72 + k * 0.74, W0, 40); });
+  return o;
+}
+function countAll(pi) { var n = 0; BUYABLE.forEach(function (i) { if (M.own[i].o === pi) n++; }); return n; }
+// 文字の幅（全角 = 1）で切る / 折り返す（\n でも改行。行の頭に閉じかっこ、行の終わりに開きかっこを置かない）
+function clip(s, max) { var w = 0, i = 0; while (i < s.length && (w += emLen(s[i])) <= max) i++; return i < s.length ? s.slice(0, Math.max(1, i - 1)) + "…" : s; }
+function fold(s, max) {
+  var out = [];
+  s.split("\n").forEach(function (line) {
+    var a = "", w = 0;
+    for (var i = 0; i < line.length; i++) {
+      var c = emLen(line[i]), open = "（「[$".indexOf(line[i]) >= 0 ? 1.5 : 0;
+      if (w + c + open > max && "、。」）]".indexOf(line[i]) < 0) { out.push(a); a = ""; w = 0; }
+      a += line[i]; w += c;
+    }
+    if (a) out.push(a);
+  });
+  return out;
+}
+function drawSide() {
+  if (!M.built || !M.side) return;
+  var seen_ = M.phase !== "idle" && humansSeated() > 0, want = seen_ ? sideItems() : {}, k, t = M.view;
+  for (k in M.side) if (!want[k]) { delMesh(M.side[k].id); delete M.side[k]; }
+  M.sideOk = seen_;
+  for (k in want) {
+    var x = want[k], had = M.side[k], sig = JSON.stringify(x), p, d;
+    if (had && had.sig === sig) continue;
+    if (x.b) {
+      p = at(t, x.b[0], x.b[1]); d = dims(t, x.b[2], x.b[3]); p[1] += x.b[4];
+      if (!had) had = { id: mkBox(d[0], 0.05, d[1], x.c, p) }; else { movMesh(had.id, p[0], p[1], p[2], 0.05); recolor(had.id, d[0], 0.05, d[1], x.c); }
+    } else {
+      // fitTag と同じ計算で文字の大きさを決め、端がそろう位置に置く
+      var n = x.t.reduce(function (a, q) { return a + emLen(q.str); }, 0), px = Math.round(Math.max(CFG.text.min, Math.min(x.px, (x.w - 0.1) / (Math.max(1, n) * CFG.text.unit)))), half = (n * px * CFG.text.unit) / 2 + 0.05;
+      p = lab(at(t, x.s === "l" ? x.x + half : x.x - half, x.v)); p[1] += 0.16;
+      if (!had) had = { id: mkBox(0.04, 0.02, 0.04, null, p, { block: B.ring }) }; else movMesh(had.id, p[0], p[1], p[2], 0.02);
+      setTag(had.id, x.t.map(function (q) { return { str: q.str, style: { color: q.style.color, fontWeight: "700", fontSize: px + "px" } }; }), x.bg);
+    }
+    if (had.id === null) { M.sideOk = false; delete M.side[k]; continue; } // メッシュが足りないときは、画面の文字に戻す
+    had.sig = sig; M.side[k] = had;
+  }
+}
+// お金が動いた瞬間に、金額と増減を出す
+function watchCash() {
+  var hit = false, t = now();
+  M.players.forEach(function (P) {
+    if (P.cash === P.sc) return;
+    if (P.sc !== undefined) P.dl = { n: P.cash - P.sc + (P.dl && P.dl.until - t > 1900 ? P.dl.n : 0), until: t + 2600 };
+    P.sc = P.cash; hit = true;
+  });
+  return hit;
+}
+
+// 画面の右の文字（席にいない人と、パネルを出せないとき用）
 var HUDKEY = {};
 function hud(pid) {
+  if (seatOf(pid) >= 0 && M.sideOk) return [];
   var out = [S(CFG.title + "\n", "#ffd54f", true, "18px")], P = playerOf(pid), C = CFG.colors, dim = "#c3ccd3";
   if (M.phase === "idle" || M.phase === "lobby") {
     out.push(S((M.phase === "idle" ? "参加者を募集中\n" : "参加者 " + humansSeated() + " 人\n"), "#80e0d4", true, "16px"));
@@ -9388,10 +9813,10 @@ function updateHud() {
       if (HUDKEY[pid]) { delete HUDKEY[pid]; try { api.setClientOption(pid, "RightInfoText", ""); } catch (e) {} if (H.onHudRelease) try { H.onHudRelease(pid); } catch (e2) {} }
       continue;
     }
-    var c = hud(pid), k = JSON.stringify(c);
+    var c = tidyInfo(hud(pid)), k = JSON.stringify(c);
     if (HUDKEY[pid] === k) continue;
     HUDKEY[pid] = k;
-    try { api.setClientOption(pid, "RightInfoText", c); } catch (e) {}
+    try { api.setClientOption(pid, "RightInfoText", c.length ? c : ""); } catch (e) {}
   }
 }
 
@@ -9402,7 +9827,7 @@ function setCamera(pid) {
   if (!K.enabled || s < 0) return;
   CAMAT[pid] = now();
   var t = M.view; // どの席でも同じ向きで見下ろす
-  var cam = { mode: "fixed", position: [M.center[0] + t[0] * K.back, M.oy + K.height, M.center[2] + t[1] * K.back], lookAt: [M.center[0] + t[0] * K.look, M.oy + 1, M.center[2] + t[1] * K.look], fov: K.fov, blendInMs: K.blendMs };
+  var cam = { mode: "fixed", position: [M.center[0] + t[0] * K.back - t[1] * K.side, M.oy + K.height, M.center[2] + t[1] * K.back + t[0] * K.side], lookAt: [M.center[0] + t[0] * K.look - t[1] * K.side, M.oy + 1, M.center[2] + t[1] * K.look + t[0] * K.side], fov: K.fov, blendInMs: K.blendMs };
   if (K.facing) cam.playerFacing = K.facing;
   try { api.setClientOption(pid, "gameCamera", cam); } catch (e) {
     // playerFacing が使えないとき: マウスで見回して、画面の中央で狙う
@@ -9444,7 +9869,7 @@ function putAway() {
   close();
   TAGKEY = {};
   M.built = false; M.asleep = true;
-  M.plates = []; M.bands = []; M.names = []; M.vals = []; M.statusL = []; M.dice = []; M.decks = {}; M.status = null; M.houseM = {}; M.btnM = []; M.inspect = {};
+  M.plates = []; M.bands = []; M.names = []; M.vals = []; M.statusL = []; M.dice = []; M.decks = {}; M.status = null; M.houseM = {}; M.side = {}; M.sideOk = false; M.btnM = []; M.inspect = {};
   M.plateNow = {}; M.plateKey = []; M.cardC = null; M.cardM = null; M.cardKey = ""; M.cardAnim = null; M.diceHid = null; M.panelKey = null; M.btnOp = null;
 }
 function tick(ms) {
@@ -9455,7 +9880,7 @@ function tick(ms) {
     acc = 0;
     if (M.asleep) updateHud(); // 片付けたあとも、離れた人の右の表示は消す
     if (M.asleep && restNow()) return;
-    if (M.asleep && H.room && H.room() < 125 && !M.asked) { M.asked = true; if (H.makeRoom) H.makeRoom(); return; } // 盤を出す場所が足りなければ空けてもらう
+    if (M.asleep && H.room && H.room() < 155 && !M.asked) { M.asked = true; if (H.makeRoom) H.makeRoom(); return; } // 盤を出す場所が足りなければ空けてもらう
     M.asleep = false; M.asked = false;
     buildBoard();
     return;
@@ -9476,6 +9901,8 @@ function tick(ms) {
     }
   } else if (M.phase === "over" && now() >= M.endAt) resetGame();
   if (now() - (M.panelAt || 0) >= 150) { M.panelAt = now(); drawPanel(); }
+  if (watchCash()) { drawSide(); updateHud(); M.sideAt = now(); }
+  else if (now() - (M.sideAt || 0) >= 200) { M.sideAt = now(); drawSide(); }
   animCard();
   dropInspect();
   if (acc >= 500) {
@@ -9836,30 +10263,64 @@ function offerBad(T, pi, g, w) {
 function propose(T, pi, g, w) {
   if (T.offer || offerBad(T, pi, g, w)) return false;
   T.offers++;
-  var st = {};
-  T.players.forEach(function (Q, i) { if (i !== pi) st[i] = "wait"; });
-  T.offer = { from: pi, give: g.slice(), get: w.slice(), st: st, until: now() + C.offerMs, botAt: now() + C.botReplyMs + rnd(900) };
-  say(T, "[CATAN TRADE] " + T.players[pi].name + ": Give " + resEn(g) + " -> Want " + resEn(w) + "（渡す: " + resText(g) + " → 欲しい: " + resText(w) + "）", "#ffe082");
-  T.players.forEach(function (Q, i) { if (i !== pi && !Q.bot) sound(Q.pid, "exp_collect", 0.6, 0.9); });
+  var st = {}, A = T.players[pi], m = mindOf(A), wait = C.offerMs;
+  T.players.forEach(function (Q, i) {
+    if (i === pi) return;
+    // Bot からの話: 払えない人は返事を待たない。策士は首位の人を交換に入れない（out）
+    st[i] = !A.bot ? "wait" : m.foe > 2 && isTop(T, i) ? "out" : Q.bot || has(Q, w) ? "wait" : "no";
+    if (A.bot && !Q.bot && st[i] === "wait") wait = Math.min(wait, Q.quiet > 1 ? C.offerMs * 0.3 : C.offerMs * 0.7); // 返事がない人を何度も長く待たない
+  });
+  if (Object.keys(st).every(function (k) { return st[k] !== "wait"; })) { T.offers--; T.tried = T.tried || {}; T.tried[g.join("") + ">" + w.join("")] = true; return false; }
+  T.offer = { from: pi, give: g.slice(), get: w.slice(), st: st, back: {}, why: {}, until: now() + wait, botAt: now() + (T.players.some(function (Q, i) { return !Q.bot && st[i] === "wait"; }) || !A.bot ? C.botReplyMs + rnd(900) : C.botDelayMs) }; // Bot どうしの話は早く進める
+  say(T, "[CATAN TRADE] " + voice(A, "ask") + ": Give " + resEn(g) + " -> Want " + resEn(w) + "（渡す: " + resText(g) + " → 欲しい: " + resText(w) + "）", "#ffe082");
+  T.players.forEach(function (Q, i) { if (st[i] === "wait" && !Q.bot) sound(Q.pid, "exp_collect", 0.6, 0.9); });
   T.dirty = true;
   return true;
 }
-function endOffer(T, text) { if (!T.offer) return; T.offer = null; if (text) say(T, "[CATAN TRADE] " + text, "#ffe082"); T.dirty = true; }
-function answer(T, pi, yes) {
+function endOffer(T, text) {
+  if (!T.offer) return;
+  T.offer = null; T.botAt = now() + C.botDelayMs;
+  if (text) say(T, "[CATAN TRADE] " + text, "#ffe082");
+  T.dirty = true;
+}
+function deal(T, qi, give_, get) {
+  var A = T.players[T.offer.from], Q = T.players[qi];
+  for (var r = 0; r < 5; r++) { var d = give_[r] - get[r]; A.res[r] -= d; Q.res[r] += d; }
+  T.deals = (T.deals || 0) + 1;
+  endOffer(T, "ACCEPT: " + voice(Q, "ok") + "（" + A.name + " の " + resText(give_) + " と " + Q.name + " の " + resText(get) + " を交換）");
+  soundAll(T, "levelup", 0.35, 1.3);
+}
+// 返事。back: 条件を変えた案 { give, get }（向きは持ちかけた人から見たもの）、why: 断る理由（Bot だけ）
+function answer(T, pi, yes, back, why) {
   var o = T.offer;
   if (!o || o.st[pi] !== "wait") return;
   var A = T.players[o.from], Q = T.players[pi];
-  if (yes && has(Q, o.get) && has(A, o.give)) {
-    for (var r = 0; r < 5; r++) { var d = o.give[r] - o.get[r]; A.res[r] -= d; Q.res[r] += d; }
-    endOffer(T, "ACCEPT: " + Q.name + "（" + A.name + " と " + Q.name + " の交換が成立）");
-    soundAll(T, "levelup", 0.35, 1.3);
-    T.botAt = now() + C.botDelayMs;
-    return;
+  Q.quiet = 0;
+  if (yes && has(Q, o.get) && has(A, o.give)) return deal(T, pi, o.give, o.get);
+  if (back && has(Q, back.get)) {
+    o.st[pi] = "back"; o.back[pi] = back;
+    say(T, "[CATAN TRADE] " + voice(Q, "back") + ": " + A.name + " の " + resText(back.give) + " と " + Q.name + " の " + resText(back.get) + " なら交換します", "#ffe082");
+    if (!A.bot) { sound(A.pid, "exp_collect", 0.6, 1.1); o.until = Math.max(o.until, now() + C.offerMs * 0.7); }
+  } else {
+    o.st[pi] = "no"; o.why[pi] = why || "";
+    if (why && !A.bot) msg(A.pid, voice(Q, "no") + "（" + why + "）", "#cfd8dc");
   }
-  o.st[pi] = "no";
-  if (Object.keys(o.st).every(function (k) { return o.st[k] === "no"; })) endOffer(T, "DECLINE: 全員が断りました");
+  o.botAt = now() + 700;
+  if (!waiting(T).length && !backs(T).length) endOffer(T, "DECLINE: 全員が断りました");
   T.dirty = true;
 }
+function inOffer(T, s) { return Object.keys(T.offer.st).filter(function (k) { return T.offer.st[k] === s; }).map(Number); }
+function waiting(T) { return inOffer(T, "wait"); }
+function backs(T) { return inOffer(T, "back"); }
+// 返された条件で交換する（持ちかけた人が選ぶ）
+function takeBack(T, qi) {
+  var o = T.offer, b = o && o.st[qi] === "back" ? o.back[qi] : null;
+  if (!b) return;
+  if (has(T.players[o.from], b.give) && has(T.players[qi], b.get)) return deal(T, qi, b.give, b.get);
+  if (!T.players[o.from].bot) msg(T.players[o.from].pid, "渡す資源が足りません", "#ffcc80");
+}
+// 人が Bot の話に「もう 1 枚」と返すときの案
+function moreOf(o) { var a = o.give.slice(); a[a.indexOf(Math.max.apply(null, a))]++; return { give: a, get: o.get.slice() }; }
 
 // --------------------
 // 5. 座席・参加
@@ -9933,7 +10394,7 @@ function stand(pid, reason) {
       P.bot = true; P.pid = null; P.name = name + "(Bot)";
       T.botAt = now() + C.botDelayMs;
       if (T.offer) T.offer.botAt = now() + C.botDelayMs;
-      say(T, name + " が席を立ちました（" + reason + "）。Bot が引き継ぎます", "#ffcc80");
+      say(T, name + " が席を立ちました（" + reason + "）。Bot が引き継ぎます（性格: " + MIND[P.mind].name + "）", "#ffcc80");
     }
     if (!humans(T)) { say(T, "参加者がいなくなったので、ゲームを終わります"); reset(T); }
   } else {
@@ -9962,7 +10423,9 @@ function startGame(T, pid) {
   for (s = 0; s < 4; s++) if (T.seats[s]) list.push({ pid: T.seats[s].pid, name: T.seats[s].name, c: s, bot: false });
   for (s = 0; s < 4 && n > 0; s++) if (!T.seats[s]) { n--; list.push({ pid: null, name: "Bot" + (s + 1), c: s, bot: true }); }
   shuffle(list);
-  T.players = list.map(function (x) { return { pid: x.pid, name: x.name, c: x.c, bot: x.bot, res: zero(), dev: [], knights: 0, len: 0, timeouts: 0 }; });
+  T.players = list.map(function (x) { return { pid: x.pid, name: x.name, c: x.c, bot: x.bot, res: zero(), dev: [], knights: 0, len: 0, timeouts: 0, mind: 0, whim: rnd(MIND.length - 1), mad: -1, quiet: 0 }; });
+  var kinds = shuffle(MIND.map(function (m, i) { return i; }));
+  T.players.forEach(function (P, i) { P.mind = kinds[i % kinds.length]; });
   makeBoard(T);
   T.bank = [BANK, BANK, BANK, BANK, BANK];
   T.deck = [];
@@ -9975,6 +10438,7 @@ function startGame(T, pid) {
   T.phase = "play";
   changed();
   say(T, "ゲーム開始  順番: " + T.players.map(cname).join(" → "), "#a5d6a7");
+  T.players.forEach(function (P) { if (P.bot) say(T, cname(P) + " の性格: " + MIND[P.mind].name + "（" + MIND[P.mind].tip + "）", ccol(P)); });
   say(T, "目標 " + T.rules.vp + " 点 / 1 ターン " + T.rules.turn + " 秒 / 優勝 " + reward() + " コイン（参加費なし）", "#b0bec5");
   setupTurn(T);
 }
@@ -10013,7 +10477,8 @@ function placeSetup(T, id) {
 }
 function beginTurn(T) {
   T.turnNo++;
-  T.devUsed = false; T.rush = false; T.offers = 0; T.free = 0; T.offer = null; T.asked = false;
+  T.devUsed = false; T.rush = false; T.offers = 0; T.free = 0; T.offer = null; T.tried = {};
+  cur(T).whim = rnd(MIND.length - 1);
   T.deadline = now() + T.rules.turn * 1000;
   setSub(T, "roll");
   if (checkWin(T)) return; // ほかの人の番の間に最長交易路が移って目標に届いていた場合
@@ -10074,7 +10539,7 @@ function steal(T, qi) {
     var bag = [];
     Q.res.forEach(function (n, r) { for (var k = 0; k < n; k++) bag.push(r); });
     var r = bag[rnd(bag.length)];
-    Q.res[r]--; P.res[r]++;
+    Q.res[r]--; P.res[r]++; Q.mad = T.players.indexOf(P); // うばわれた人は覚えている
     say(T, cname(P) + " が " + cname(Q) + " から資源を 1 枚うばいました", "#ff8a80");
     if (!P.bot) msg(P.pid, "うばった資源: " + RES[r][0], "#ffd54f");
     if (!Q.bot) { msg(Q.pid, "うばわれた資源: " + RES[r][0], "#ff8a80"); sound(Q.pid, "horrorAccent1", 0.4, 1.4); }
@@ -10181,139 +10646,309 @@ function defRules() { return { vp: C.def.vp, turn: C.def.turn, bots: C.def.bots 
 // --------------------
 // 7. Bot（時間切れの代打ちにも使う）
 // --------------------
-var WORTH = [1, 1.05, 0.85, 1.15, 1.15];
+// 性格。like: 最初の場所選びで好む資源（木 土 羊 麦 鉄）、settle / city / road / dev: 建てたい気持ち、trade: 1 ターンに持ちかける回数、
+// margin: 得がこれより大きければ交換する、keep: 手札が 8 枚以上になるのをどれだけ嫌うか、foe: 勝ちそうな人への警戒、raid: 騎士をどれだけ攻めに使うか、
+// ask / ok / no / back: 持ちかける・受ける・断る・条件を返すときの言葉
+var MIND = [
+  { name: "堅実", tip: "都市を大事にして、損な交換はしない", like: [0.9, 0.9, 0.85, 1.25, 1.3], port: 1, settle: 1, city: 1.2, road: 0.5, dev: 0.9, trade: 2, margin: 0.05, keep: 1.8, foe: 1, raid: 0.3,
+    ask: "お互いに損のない話です", ok: "それなら安心です", no: "損はしたくないので", back: "この条件なら" },
+  { name: "開拓者", tip: "街道をのばして、よい場所を先に取る", like: [1.2, 1.2, 0.95, 1.1, 0.95], port: 1, settle: 1.15, city: 1, road: 1, dev: 0.85, trade: 3, margin: 0.02, keep: 1, foe: 0.8, raid: 0.3,
+    ask: "道をのばしたいんだ", ok: "助かる、乗った", no: "今はいらないな", back: "これなら出せる" },
+  { name: "商売人", tip: "何度も交換を持ちかけて、港も使う", like: [1, 1, 1, 1.1, 1.05], port: 2.2, settle: 1, city: 1, road: 0.65, dev: 0.9, trade: 5, margin: 0.005, keep: 0.9, foe: 0.7, raid: 0.3,
+    ask: "いい取引がありますよ", ok: "まいどあり", no: "もう少し色をつけて", back: "これでどうです" },
+  { name: "戦士", tip: "発展カードを集めて、盗賊で攻める", like: [0.8, 0.8, 1.15, 1.2, 1.3], port: 1, settle: 0.95, city: 1, road: 0.5, dev: 1.6, trade: 3, margin: 0.03, keep: 1, foe: 1.1, raid: 1,
+    ask: "資源を回してくれ", ok: "話が早いな", no: "断る", back: "これなら受ける" },
+  { name: "策士", tip: "首位の人のじゃまをして、交換にも入れない", like: [1, 1, 0.9, 1.15, 1.15], port: 1.2, settle: 1, city: 1.05, road: 0.7, dev: 1.1, trade: 3, margin: 0.03, keep: 1.2, foe: 2.4, raid: 0.6,
+    ask: "首位を止めませんか", ok: "計画どおりです", no: "あなたを勝たせる話です", back: "条件を変えましょう" },
+  { name: "気まぐれ", tip: "ターンごとに考えが変わる", mix: true, ask: "なんとなく、どう", ok: "気分がいいので", no: "気が乗らないな", back: "こっちがいい" },
+];
+var PLAIN = { like: [1, 1, 0.9, 1.1, 1.1], port: 1, settle: 1, city: 1, road: 0.6, dev: 1, trade: 3, margin: 0.02, keep: 1, foe: 1, raid: 0.4 }; // 時間切れの人の代打ち
+function mindOf(P) { var m = P.bot ? MIND[P.mind] : null; return !m ? PLAIN : m.mix ? MIND[P.whim || 0] : m; }
+function voice(P, k) { var m = P.bot ? MIND[P.mind] : null; return m ? P.name + "「" + m[k] + "」" : P.name; }
 function income(T, pi) {
   var g = zero();
   T.tiles.forEach(function (t, ti) { if (t.r >= 0 && ti !== T.robber) GEO.tiles[ti].vs.forEach(function (v) { var o = T.V[v]; if (o && o.o === pi) g[t.r] += pips(t.n) * (o.city ? 2 : 1); }); });
   return g;
 }
-function best(list, f) { var b = null, bs = -1e9; list.forEach(function (x) { var s = f(x) + Math.random() * 0.2; if (s > bs) { bs = s; b = x; } }); return b; }
-// 頂点の良さ: 出やすい目・まだ出ない資源・港
-function vertWorth(T, v, pi) {
-  var inc = income(T, pi), s = 0, seenR = {};
+function best(list, f) { var b = null, bs = -1e9; list.forEach(function (x) { var s = f(x) + Math.random() * 0.02; if (s > bs) { bs = s; b = x; } }); return b; }
+// 頂点の良さ: 出やすい目・まだ出ない資源・港。inc: 今の収入
+function vertWorth(T, v, inc, m) {
+  var s = 0, seen = {}, has2 = function (a) { return inc[a] || seen[a]; };
   GEO.verts[v].ts.forEach(function (ti) {
     var t = T.tiles[ti];
     if (t.r < 0) return;
-    s += pips(t.n) * WORTH[t.r] + (inc[t.r] || seenR[t.r] ? 0 : 1.6);
-    seenR[t.r] = true;
+    s += pips(t.n) * m.like[t.r] + (has2(t.r) ? 0 : 1.6);
+    seen[t.r] = true;
   });
-  T.ports.forEach(function (p) { if (p.a === v || p.b === v) s += p.r < 0 ? 1.2 : 0.5 + (inc[p.r] || 0) * 0.35; });
+  if ((has2(0) && has2(1)) || (has2(3) && has2(4))) s += 0.8; // 木と土、麦と鉄は、そろうと使いやすい
+  T.ports.forEach(function (p) { if (p.a === v || p.b === v) s += m.port * (p.r < 0 ? 1.1 : 0.4 + (inc[p.r] || 0) * 0.3); });
   return s;
 }
-// 街道を伸ばす先の良さ
+// 街道を伸ばす先の良さ（最初の街道と、行き先が決まらないとき）
 function roadWorth(T, e, pi, from) {
-  var E = GEO.edges[e], b = 0;
+  var E = GEO.edges[e], b = 0, inc = income(T, pi), m = mindOf(T.players[pi]);
   [E.a, E.b].forEach(function (n) {
     if (n === from || (T.V[n] && T.V[n].o !== pi) || (from === undefined && GEO.verts[n].es.some(function (x) { return T.E[x] && T.E[x].o === pi; }))) return;
-    if (farOk(n, T)) b = Math.max(b, vertWorth(T, n, pi));
-    GEO.verts[n].nb.forEach(function (m) { if (farOk(m, T) && m !== from && !T.E[edgeOf(n, m)]) b = Math.max(b, vertWorth(T, m, pi) * 0.7); });
+    if (farOk(n, T)) b = Math.max(b, vertWorth(T, n, inc, m));
+    GEO.verts[n].nb.forEach(function (q) { if (farOk(q, T) && q !== from && !T.E[edgeOf(n, q)]) b = Math.max(b, vertWorth(T, q, inc, m) * 0.7); });
   });
   return b;
 }
 function edgeOf(a, b) { return GEO.verts[a].es.filter(function (e) { return otherEnd(e, a) === b; })[0]; }
-function botRobber(T) {
-  var pi = T.turn, all = GEO.tiles.map(function (t, i) { return i; }).filter(function (i) { return i !== T.robber; });
-  return best(all, function (ti) {
-    var s = 0;
-    GEO.tiles[ti].vs.forEach(function (v) {
-      var o = T.V[v];
-      if (o) s += (o.o === pi ? -4 : 1 + 0.25 * points(T, o.o, true) + (sum(T.players[o.o].res) ? 0.5 : 0)) * (pips(T.tiles[ti].n) + 0.5) * (o.city ? 2 : 1);
+// あと何点でどれだけ警戒するか（0〜。手の内の勝利点カードは見えない）
+function threat(T, i, m) { var left = T.rules.vp - points(T, i, true); return m.foe * (left <= 2 ? 2 : left <= 4 ? 1 : 0.4 + points(T, i, true) / T.rules.vp); }
+function isTop(T, i) { var n = points(T, i, true); return n > 3 && T.players.every(function (Q, k) { return k === i || points(T, k, true) < n; }); }
+// 自分の街道から、あいている場所までの道のり: [{ v, d: 要る街道の数, e: 最初に置く街道 }]
+function reach(T, pi, max) {
+  var D = {}, Q = [], out = [], v, i;
+  for (v = 0; v < GEO.verts.length; v++) if (owns(T, v, pi) || (!T.V[v] && GEO.verts[v].es.some(function (e) { return T.E[e] && T.E[e].o === pi; }))) { D[v] = { v: v, d: 0, e: -1 }; Q.push(D[v]); }
+  for (i = 0; i < Q.length; i++) {
+    var x = Q[i];
+    if (x.d && farOk(x.v, T)) out.push(x);
+    if (x.d >= max) continue;
+    GEO.verts[x.v].es.forEach(function (e) {
+      var n = otherEnd(e, x.v);
+      if (T.E[e] || D[n] || T.V[n]) return;
+      D[n] = { v: n, d: x.d + 1, e: x.d ? x.e : e }; Q.push(D[n]);
     });
-    return s;
-  });
-}
-function botVictim(T) { return best(T.robTo, function (i) { return points(T, i, true) * 2 + sum(T.players[i].res) * 0.5; }); }
-// 今ほしい物の順番（建てられる場所があるものだけ）
-function goals(T, pi) {
-  var g = [], set = spots(T, pi, "settle").length;
-  if (spots(T, pi, "city").length) g.push("city");
-  if (set) g.unshift("settle");
-  else if (countOf(T, pi, "settle") < LIMIT.settle && spots(T, pi, "road").length) g.push("road");
-  if (T.deck.length) g.push("dev");
-  if (!g.length || (set && sum(T.players[pi].res) > 7)) g.push("road");
-  return g;
+  }
+  return out;
 }
 function lack(P, cost) { return cost.map(function (n, r) { return Math.max(0, n - P.res[r]); }); }
-// その人にとっての 1 枚の価値: 次の目標に要る・手持ちが少ない・自分では出ないほど高い
-function worth(T, pi, r, held) {
-  var inc = income(T, pi)[r], w = held <= 0 ? 1.5 : held === 1 ? 1 : held === 2 ? 0.7 : 0.4;
-  goals(T, pi).slice(0, 2).forEach(function (g, k) { if (held < COST[g][r]) w += k ? 0.35 : 0.8; });
-  return w * (inc ? 1 : 1.2);
+function mulCost(c, k, d) { return c.map(function (n, r) { return n * k + (d ? d[r] : 0); }); }
+// 今の盤での見通し。L: 建てたい物の一覧 { kind, id, now: 今払う分, cost: 仕上がるまでの分, v: 点と収入の値打ち }、p: 自分の番までに入る資源の見込み
+function outlook(T, pi) {
+  var P = T.players[pi], m = mindOf(P), n = T.players.length, inc = income(T, pi), W = { m: m, inc: inc, rate: [], p: [], L: [] }, r, x;
+  var left = T.rules.vp - points(T, pi), top = 0;
+  T.players.forEach(function (Q, i) { if (i !== pi) top = Math.max(top, points(T, i, true)); });
+  var late = Math.max(0.15, Math.min(1, (Math.min(left, T.rules.vp - top) - 1) / (T.rules.vp - 3))), win = function (k) { return k >= left ? 40 : 0; }; // late: 1 = 序盤（収入が大事）
+  for (r = 0; r < 5; r++) W.rate.push(rate(T, pi, r));
+  for (r = 0; r < 5; r++) { var side = 0; for (x = 0; x < 5; x++) if (x !== r) side += inc[x] / W.rate[x]; W.p.push(n / 36 * (inc[r] + side * 0.5) + 0.05); }
+  var add = function (kind, id, now_, cost, v) { W.L.push({ kind: kind, id: id, now: now_, cost: cost, v: v }); }, by = function (L, f) { return L.map(function (y) { return { y: y, s: f(y) }; }).sort(function (a, b) { return b.s - a.s; }); };
+  by(spots(T, pi, "settle"), function (v) { return vertWorth(T, v, inc, m); }).slice(0, 2).forEach(function (z) { add("settle", z.y, COST.settle, COST.settle, (1 + 0.13 * late * z.s) * m.settle + win(1)); });
+  by(spots(T, pi, "city"), function (v) { return GEO.verts[v].ts.reduce(function (a, ti) { var t = T.tiles[ti]; return a + (t.r < 0 ? 0 : pips(t.n) * m.like[t.r] * (ti === T.robber ? 0.5 : 1)); }, 0); })
+    .slice(0, 1).forEach(function (z) { add("city", z.y, COST.city, COST.city, (1 + 0.15 * late * z.s) * m.city + win(1)); });
+  var roads = LIMIT.road - countOf(T, pi, "road");
+  if (countOf(T, pi, "settle") < LIMIT.settle && roads > 0) by(reach(T, pi, Math.min(3, roads)), function (y) { return (1 + 0.13 * late * vertWorth(T, y.v, inc, m)) * Math.pow(0.86, y.d) - y.d * 0.12; })
+    .slice(0, 2).forEach(function (z) { add("road", z.y.e, COST.road, mulCost(COST.road, z.y.d, COST.settle), (z.s + z.y.d * 0.12) * m.settle * (0.8 + 0.2 * m.road)); });
+  // 最長交易路: あと 3 本までで取れる（または守れる）とき
+  var lead = 4, own = T.lr === pi;
+  T.players.forEach(function (Q, i) { if (i !== pi && (own || T.lr === i)) lead = Math.max(lead, Q.len); });
+  var k = own ? (lead >= P.len ? 1 : 0) : lead + 1 - P.len;
+  if (k > 0 && k <= Math.min(3, roads)) {
+    var E = spots(T, pi, "road").map(function (e) { T.E[e] = { o: pi }; var len = roadLen(T, pi); delete T.E[e]; return { e: e, len: len }; }).sort(function (a, b) { return b.len - a.len; })[0];
+    if (E && E.len > P.len) add("road", E.e, COST.road, mulCost(COST.road, k), (own ? 1 : (2 + (T.lr >= 0 ? 0.4 * threat(T, T.lr, m) : 0)) * Math.pow(0.75, k - 1)) * m.road + (own ? 0 : win(2)));
+  }
+  if (T.deck.length) {
+    var kn = (T.la >= 0 && T.la !== pi ? T.players[T.la].knights + 1 : 3) - P.knights - P.dev.filter(function (d) { return d.k === 0; }).length;
+    add("dev", 0, COST.dev, COST.dev, (0.75 + (T.la !== pi && kn > 0 && kn <= 3 ? 0.75 / kn : 0) + (left <= 2 ? 0.4 : 0)) * m.dev);
+  }
+  return W;
+}
+// res から cost までそろうのにかかる、自分のターン数の見込み。余った資源は銀行・港で足りない分に回せる
+function eta(W, res, cost) {
+  var t = [], swap = 0, r, l, k, sum2 = 0;
+  for (r = 0; r < 5; r++) { l = cost[r] - res[r]; t.push(l > 0 ? l : 0); if (l < 0) swap += Math.floor(-l / W.rate[r]); }
+  while (swap-- > 0) { k = -1; for (r = 0; r < 5; r++) if (t[r] && (k < 0 || t[r] / W.p[r] > t[k] / W.p[k])) k = r; if (k < 0) return 0; t[k]--; sum2 += 0.05; }
+  for (l = 0, r = 0; r < 5; r++) { k = t[r] / W.p[r]; sum2 += k * 0.3; if (k > l) l = k; }
+  return l * 0.7 + sum2;
+}
+// 手札の値打ち: 一番よい計画と 2 番目の計画に、どれだけ早く届くか。skip: 今やってしまう計画
+function handVal(W, res, skip) {
+  var a = 0, b = 0, n = 0, kinds = 0, i, s;
+  for (i = 0; i < W.L.length; i++) { if (W.L[i] === skip) continue; s = W.L[i].v / (1 + 0.45 * eta(W, res, W.L[i].cost)); if (s > a) { b = a; a = s; } else if (s > b) b = s; }
+  for (i = 0; i < 5; i++) { n += res[i]; if (res[i]) kinds++; }
+  return a + b * 0.35 + 0.03 * Math.min(n, 7) + 0.02 * kinds - (n > 7 ? (n - 7) * 0.05 * W.m.keep : 0);
+}
+function moved(res, plus, minus) { return res.map(function (n, r) { return n + plus[r] - minus[r]; }); }
+function one(r, n) { var a = zero(); a[r] = n === undefined ? 1 : n; return a; }
+// 相手がその資源を持っていそうな度合い（0〜1）。手札の中身は見えないので、枚数と出やすさから考える
+function likely(T, qi, r) { var inc = income(T, qi), n = sum(T.players[qi].res); return n ? 1 - Math.pow(1 - (inc[r] + 0.6) / (sum(inc) + 3), n) : 0; }
+function botRobber(T) {
+  var pi = T.turn, m = mindOf(T.players[pi]), W = outlook(T, pi), all = GEO.tiles.map(function (t, i) { return i; }).filter(function (i) { return i !== T.robber; });
+  return best(all, function (ti) {
+    var s = 0, t = T.tiles[ti], hands = 0;
+    GEO.tiles[ti].vs.forEach(function (v) {
+      var o = T.V[v];
+      if (!o) return;
+      if (o.o === pi) { s -= 4 * (pips(t.n) + 0.5) * (o.city ? 2 : 1); return; }
+      s += (threat(T, o.o, m) + (T.players[pi].mad === o.o ? 0.3 : 0)) * (pips(t.n) + 0.5) * (o.city ? 2 : 1);
+      hands = Math.max(hands, Math.min(8, sum(T.players[o.o].res)));
+    });
+    return s + hands * (0.25 + 0.4 * m.raid) + (t.r >= 0 && hands ? Math.max(0, 1 - W.p[t.r]) : 0);
+  });
+}
+function botVictim(T) {
+  var pi = T.turn, m = mindOf(T.players[pi]), W = outlook(T, pi), base = handVal(W, T.players[pi].res);
+  return best(T.robTo, function (i) {
+    var inc = income(T, i), all = sum(inc) + 3, s = 0;
+    for (var r = 0; r < 5; r++) s += (inc[r] + 0.6) / all * (handVal(W, moved(T.players[pi].res, one(r), zero())) - base);
+    return s * 4 + threat(T, i, m) + Math.min(8, sum(T.players[i].res)) * 0.1 * (0.5 + m.raid);
+  });
 }
 function autoDiscard(T, pi, n) {
-  var res = T.players[pi].res.slice(), out = zero();
+  var res = T.players[pi].res.slice(), out = zero(), W = outlook(T, pi);
   while (n-- > 0) {
-    var r = best([0, 1, 2, 3, 4].filter(function (x) { return res[x] > 0; }), function (x) { return res[x] * 0.6 - worth(T, pi, x, res[x] - 1); });
+    var r = best([0, 1, 2, 3, 4].filter(function (x) { return res[x] > 0; }), function (x) { return handVal(W, moved(res, zero(), one(x))) + res[x] * 0.01; });
     res[r]--; out[r]++;
   }
   return out;
 }
-function botAnswer(T, pi) {
-  var o = T.offer, P = T.players[pi], gain = 0, loss = 0, r;
-  if (!has(P, o.get) || points(T, o.from, true) >= T.rules.vp - 2) return false; // もうすぐ勝つ人とは交換しない
-  for (r = 0; r < 5; r++) {
-    if (o.give[r]) gain += o.give[r] * worth(T, pi, r, P.res[r]);
-    if (o.get[r]) loss += o.get[r] * worth(T, pi, r, P.res[r] - o.get[r]);
+
+// ---- 交渉 ----
+// 交換で自分がどれだけ得をするか。払えないときは -9
+function tradeGain(T, pi, W, get, out) {
+  var a = moved(T.players[pi].res, get, out);
+  return a.some(function (n) { return n < 0; }) ? -9 : handVal(W, a) - handVal(W, T.players[pi].res);
+}
+// 相手 qi と交換するときに、最低でもほしい得。勝ちそうな人・前にうばってきた人には厳しい
+function needFor(T, pi, qi, m) {
+  var P = T.players[pi], left = T.rules.vp - points(T, qi, true), ahead = points(T, qi, true) - points(T, pi, true);
+  return m.margin + (left <= 1 ? 3 : left <= 2 ? 0.4 * m.foe : 0) + (ahead > 1 ? 0.02 * ahead * m.foe : 0) + (m.foe > 2 && isTop(T, qi) ? 0.5 : 0) + (P.mad === qi ? 0.05 : 0) + (T.players.length === 2 ? 0.12 : 0);
+}
+function has1(a) { return a.some(function (n) { return n > 0; }); }
+// 来た提案への返事: "yes"、{ give, get }（条件を変えた案。渡す・欲しいは持ちかけた人から見た向き）、または断る理由
+function botReply(T, pi) {
+  var o = T.offer, P = T.players[pi], m = mindOf(P), W = outlook(T, pi), need = needFor(T, pi, o.from, m), g = tradeGain(T, pi, W, o.give, o.get), res = T.players[o.from].res, L = [];
+  if (g > need) return "yes";
+  if (need > 1 || (m.foe > 2 && isTop(T, o.from))) return "警戒しています";
+  // もう 1 枚もらう・渡す枚数を減らす・別の資源と替える、のうち、相手の負担が軽くて自分も得をする案
+  var inc = income(T, o.from), can = function (x, n) { return inc[x] || o.give[x] ? sum(res) >= sum(o.give) + n : false; };
+  for (var x = 0; x < 5; x++) {
+    if (!o.get[x] && can(x, 1)) L.push([moved(o.give, one(x), zero()), o.get, 1]);
+    if (o.get[x] && sum(o.get) > 1) L.push([o.give, moved(o.get, zero(), one(x)), 0.6]);
+    for (var y = 0; y < 5; y++) if (o.give[y] && x !== y && !o.get[x] && can(x, 0)) L.push([moved(o.give, one(x), one(y)), o.get, 0.4]);
   }
-  return gain > loss * 1.05;
+  L = L.filter(function (c) { c.g = has1(c[0]) && has1(c[1]) ? tradeGain(T, pi, W, c[0], c[1]) : -9; return c.g > need && c.g < 30; });
+  if (!L.length) return has(P, o.get) ? "割に合いません" : "今は出せません";
+  var c = best(L, function (q) { return -q[2] + Math.min(0.3, q.g) * 0.5; });
+  return { give: c[0], get: c[1] };
+}
+// 自分の番の Bot が持ちかける案。足りない資源と余った資源の組み合わせから、自分の得と、だれかが受けそうな度合いの両方を見て選ぶ
+function botOffer(T, pi, W) {
+  var P = T.players[pi], m = W.m, tried = T.tried || (T.tried = {}), base = handVal(W, P.res), L = [], r, x, y;
+  if (T.offers >= Math.min(m.trade, C.maxOffers) || T.players.length < 2) return null;
+  var ask = [0, 1, 2, 3, 4].map(function (k) { // その資源を出してくれそうな度合い
+    return 1 - T.players.reduce(function (a, Q, i) { return i === pi || needFor(T, pi, i, m) > 1 ? a : a * (1 - likely(T, i, k) * 0.7); }, 1);
+  }), like = [0, 1, 2, 3, 4].map(function (k) { return 1 / (1 + T.players.reduce(function (a, Q, i) { return i === pi ? a : a + income(T, i)[k]; }, 0) / 3 / (T.players.length - 1)); });
+  var push = function (g, w, n) {
+    var key = g.join("") + ">" + w.join("");
+    if (tried[key] || !has(P, g)) return;
+    var gain = handVal(W, moved(P.res, w, g)) - base;
+    if (gain <= m.margin) return;
+    var love = 0; g.forEach(function (c, k) { love += c * (0.3 + like[k]); });
+    L.push({ g: g, w: w, s: Math.min(gain, 2) * Math.max(0.05, Math.min(1, ask[r] * (0.25 + love * 0.6) * Math.pow(0.6, n - 1) * Math.pow(0.7, tried["w" + r] || 0))) });
+  };
+  for (r = 0; r < 5; r++) {
+    if (ask[r] < 0.08) continue;
+    for (x = 0; x < 5; x++) {
+      if (x === r || !P.res[x]) continue;
+      push(one(x), one(r), 1); push(one(x, 2), one(r), 1);
+      if (P.res[x] > 1) push(one(x, 2), one(r, 2), 2);
+      for (y = x + 1; y < 5; y++) if (y !== r) push(moved(one(x), one(y), zero()), one(r), 1);
+    }
+  }
+  var q = L.length ? best(L, function (z) { return z.s; }) : null;
+  return q && q.s > 0.3 / m.trade ? q : null; // だれも受けそうにない話は持ちかけない
+}
+function botPropose(T, pi, W) {
+  var q = botOffer(T, pi, W);
+  if (!q || !propose(T, pi, q.g, q.w)) return false;
+  T.tried[q.g.join("") + ">" + q.w.join("")] = true;
+  for (var r = 0; r < 5; r++) if (q.w[r]) T.tried["w" + r] = (T.tried["w" + r] || 0) + 1;
+  return true;
+}
+// 条件を返してきた人の中から、Bot が一番得になる案を選ぶ（なければ null）
+function bestBack(T) {
+  var o = T.offer, pi = o.from, W = outlook(T, pi), b = null, bs = 0;
+  for (var i in o.back) {
+    var c = o.back[i], g = tradeGain(T, pi, W, c.get, c.give) - needFor(T, pi, Number(i), W.m);
+    if (o.st[i] === "back" && has(T.players[i], c.get) && g > bs) { bs = g; b = Number(i); }
+  }
+  return b;
+}
+
+// ---- 自分の番 ----
+// 発展カードを使うか
+function botDev(T, pi, W) {
+  var P = T.players[pi], m = W.m, r, base = handVal(W, P.res);
+  if (!devBad(T, pi, 0)) {
+    var need = (T.la >= 0 && T.la !== pi ? T.players[T.la].knights + 1 : 3) - P.knights, hand = P.dev.filter(function (d) { return d.k === 0; }).length;
+    if (income(T, pi).join() !== incomeFree(T, pi).join() || (T.la !== pi && need <= hand) || hand > 1 || T.players.some(function (Q, i) { return i !== pi && T.rules.vp - points(T, i, true) <= 2; }) || Math.random() < m.raid) return useDev(T, 0) || true;
+  }
+  if (T.sub !== "main") return false;
+  if (!devBad(T, pi, 2) && W.L.some(function (g) { return g.kind === "road"; })) return useDev(T, 2);
+  if (!devBad(T, pi, 3) && sum(T.bank) > 1) {
+    var c = null, cs = 0;
+    for (r = 0; r < 5; r++) for (var x = r; x < 5; x++) {
+      var a = moved(one(r), one(x), zero());
+      if (a.some(function (n, k) { return n > T.bank[k]; })) continue;
+      var s = handVal(W, moved(P.res, a, zero())) - base;
+      if (s > cs && W.L.some(function (g) { return g.kind !== "dev" && has({ res: moved(P.res, a, zero()) }, g.now) && !has(P, g.now); })) { cs = s; c = a; }
+    }
+    if (c && useDev(T, 3, c)) return true;
+  }
+  if (!devBad(T, pi, 4)) {
+    var b = -1, bs = 0.45;
+    for (r = 0; r < 5; r++) {
+      var n = 0;
+      T.players.forEach(function (Q, i) { if (i !== pi) { var inc = income(T, i); n += sum(Q.res) * (inc[r] + 0.6) / (sum(inc) + 3); } }); // 手札は見えないので、出やすさから見積もる
+      n = Math.floor(n);
+      var v = n < 2 ? 0 : handVal(W, moved(P.res, one(r, n), zero())) - base + 0.08 * n;
+      if (v > bs) { bs = v; b = r; }
+    }
+    if (b >= 0) return useDev(T, 4, null, b);
+  }
+  return false;
+}
+// 今払える中で、やったほうがよい建設（待ったほうがよければ null）
+function botBuildNow(W, res) {
+  var base = handVal(W, res), b = null, bs = 0;
+  W.L.forEach(function (g) {
+    if (!has({ res: res }, g.now)) return;
+    var a = moved(res, zero(), g.now), rest = moved(g.cost, zero(), g.now), s;
+    s = g.kind === "road" ? Math.max(g.v / (1 + 0.45 * eta(W, a, rest)), handVal(W, a, g)) + 0.35 * Math.min(g.v / (1 + 0.45 * eta(W, a, rest)), handVal(W, a, g)) + 0.12 * W.m.road : g.v + handVal(W, a, g);
+    s -= base;
+    if (s > bs) { bs = s; b = g; }
+  });
+  return b;
+}
+// 銀行・港と交換して、今すぐ建てられるようにする（手札が多いときは、近づくだけでもよい）
+function botBank(T, pi, W) {
+  var P = T.players[pi], res = P.res, base = handVal(W, res), b = null, bs = 0;
+  W.L.forEach(function (g) {
+    var lack = g.now.map(function (n, r) { return Math.max(0, n - res[r]); }), m = sum(lack), can = 0;
+    if (!m) return;
+    var over = res.map(function (n, r) { return Math.max(0, n - g.now[r]); });
+    over.forEach(function (n, r) { can += Math.floor(n / W.rate[r]); });
+    if (!can || (can < m && sum(res) <= 7)) return;
+    var r = lack.indexOf(Math.max.apply(null, lack));
+    if (!T.bank[r]) return;
+    over.forEach(function (n, x) {
+      if (n < W.rate[x] || x === r) return;
+      var a = moved(res, one(r), one(x, W.rate[x])), s = (can >= m ? g.v * 0.5 : 0) + handVal(W, a) - base + n * 0.01;
+      if (can >= m && !botBuildNow(W, moved(res, lack, zero()))) return;
+      if (s > bs) { bs = s; b = [one(x, W.rate[x]), one(r)]; }
+    });
+  });
+  return !!b && doBank(T, pi, b[0], b[1]);
 }
 // 自分の番の Bot: 1 回呼ばれるごとに 1 つだけ行動する
 function botMain(T) {
-  var pi = T.turn, P = cur(T), i, g, L, r;
-  // 発展カード
-  if (!devBad(T, pi, 0) && (income(T, pi).join() !== incomeFree(T, pi).join() || P.knights >= 2 || Math.random() < 0.3)) return useDev(T, 0);
-  if (!devBad(T, pi, 2) && Math.random() < 0.7) return useDev(T, 2);
-  if (!devBad(T, pi, 4) && T.players.reduce(function (a, Q, k) { return a + (k === pi ? 0 : sum(Q.res)); }, 0) > 7) {
-    var others = zero();
-    T.players.forEach(function (Q, k) { if (k !== pi) income(T, k).forEach(function (n, x) { others[x] += n; }); }); // 手札は見えないので、よく出る資源から考える
-    return useDev(T, 4, null, best([0, 1, 2, 3, 4], function (x) { return others[x] + worth(T, pi, x, P.res[x]) * 3; }));
-  }
-  L = goals(T, pi);
-  if (!devBad(T, pi, 3)) for (i = 0; i < L.length; i++) {
-    g = lack(P, COST[L[i]]);
-    if (sum(g) > 0 && sum(g) <= 2 && L[i] !== "dev") {
-      while (sum(g) < Math.min(2, sum(T.bank))) { r = best([0, 1, 2, 3, 4].filter(function (x) { return T.bank[x] > g[x]; }), function (x) { return worth(T, pi, x, P.res[x] + g[x]); }); g[r]++; }
-      if (useDev(T, 3, g)) return;
-    }
-  }
-  // 建てる
-  var pay = function (k) { return has(P, COST[k]); };
-  if (pay("city") && (L = spots(T, pi, "city")).length) return botBuild(T, "city", best(L, function (v) { return vertWorth(T, v, pi); }));
-  if (pay("settle") && (L = spots(T, pi, "settle")).length) return botBuild(T, "settle", best(L, function (v) { return vertWorth(T, v, pi); }));
-  L = goals(T, pi);
-  if (pay("road") && (L.indexOf("road") >= 0 || (P.res[0] > 2 && P.res[1] > 2))) {
-    var R = spots(T, pi, "road"), e = R.length ? best(R, function (x) { return roadWorth(T, x, pi); }) : null;
-    if (e !== null && (roadWorth(T, e, pi) > 3 || Math.random() < 0.25)) return botBuild(T, "road", e);
-  }
-  if (pay("dev") && T.deck.length && (L[0] === "dev" || sum(P.res) > 5 || Math.random() < 0.5)) { buyDev(T); return; }
-  // 足りない物を銀行・港、ほかの人と交換してそろえる
-  for (i = 0; i < L.length; i++) {
-    var miss = lack(P, COST[L[i]]), m = sum(miss), spare = P.res.map(function (n, x) { return Math.max(0, n - COST[L[i]][x]); });
-    if (!m || m > 2) continue;
-    r = miss.indexOf(Math.max.apply(null, miss));
-    var from = [0, 1, 2, 3, 4].filter(function (x) { return x !== r && spare[x] >= rate(T, pi, x); });
-    if (from.length && T.bank[r]) {
-      var x0 = best(from, function (x) { return spare[x] - rate(T, pi, x); }), a = zero(), b = zero();
-      a[x0] = rate(T, pi, x0); b[r] = 1;
-      return doBank(T, pi, a, b);
-    }
-    var any = [0, 1, 2, 3, 4].filter(function (x) { return x !== r && spare[x] > 0; });
-    if (!T.asked && any.length && m === 1 && T.players.some(function (Q, k) { return k !== pi && sum(Q.res) > 0; }) && Math.random() < 0.6) {
-      T.asked = true; // 提案は 1 ターンに 1 回だけ
-      var y = best(any, function (x) { return spare[x]; }), ga = zero(), wa = zero();
-      ga[y] = spare[y] > 2 ? 2 : 1; wa[r] = 1;
-      if (propose(T, pi, ga, wa)) return;
-    }
-  }
+  var pi = T.turn, P = cur(T), W = outlook(T, pi);
+  if (P.dev.length && botDev(T, pi, W)) return;
+  var g = botBuildNow(W, P.res);
+  if (g) { if (g.kind === "dev") return buyDev(T); return botBuild(T, g.kind, g.id); }
+  if (botPropose(T, pi, W) || botBank(T, pi, W)) return;
   endTurn(T);
 }
 function incomeFree(T, pi) { var k = T.robber, g; T.robber = -1; g = income(T, pi); T.robber = k; return g; } // 盗賊がいないときの収入
 function botBuild(T, kind, id) { build(T, T.turn, kind, id); checkWin(T); }
 // 今の場面を 1 つ進める（Bot の番と、時間切れの人の代わり）
 function auto(T, isBot) {
-  var pi = T.turn, L;
+  var pi = T.turn, P = cur(T), m = mindOf(P), inc, L;
   switch (T.sub) {
-    case "setS": return placeSetup(T, best(spots(T, pi, "settle", true), function (v) { return vertWorth(T, v, pi); }));
+    case "setS": inc = income(T, pi); return placeSetup(T, best(spots(T, pi, "settle", true), function (v) { return vertWorth(T, v, inc, m); }));
     case "setR": return placeSetup(T, best(spots(T, pi, "road", T.setV), function (e) { return roadWorth(T, e, pi, T.setV); }));
     case "roll":
       if (isBot && !devBad(T, pi, 0) && income(T, pi).join() !== incomeFree(T, pi).join()) return useDev(T, 0); // 自分のタイルに盗賊がいる
@@ -10323,7 +10958,8 @@ function auto(T, isBot) {
     case "free":
       L = spots(T, pi, "road");
       if (!L.length) { T.free = 0; return setSub(T, "main"); }
-      return freeRoad(T, best(L, function (e) { return roadWorth(T, e, pi); }));
+      var W = outlook(T, pi), g = W.L.filter(function (x) { return x.kind === "road"; }).sort(function (a, b) { return b.v - a.v; })[0];
+      return freeRoad(T, g ? g.id : best(L, function (e) { return roadWorth(T, e, pi); }));
     case "main": return isBot ? botMain(T) : endTurn(T);
   }
 }
@@ -10349,9 +10985,17 @@ function timers(T) {
   }
   if (T.offer) {
     var o = T.offer;
-    if (t >= o.until || (!P.bot && t >= T.deadline)) return endOffer(T, "返事の時間が終わりました");
-    if (t < o.botAt) return;
-    for (i in o.st) if (o.st[i] === "wait" && T.players[i].bot) { o.botAt = t + 500; answer(T, Number(i), botAnswer(T, Number(i))); return; }
+    var end = t >= o.until || (!P.bot && t >= T.deadline), W = waiting(T);
+    if (!end && t < o.botAt) return;
+    for (i = 0; i < W.length && !end; i++) if (T.players[W[i]].bot) {
+      o.botAt = t + 500;
+      var a = botReply(T, W[i]);
+      return answer(T, W[i], a === "yes", typeof a === "string" ? null : a, a);
+    }
+    if (!end && (W.length || !P.bot)) return; // 人の返事や、条件を返された人の決定を待つ
+    if (end) W.forEach(function (k) { T.players[k].quiet = (T.players[k].quiet || 0) + 1; });
+    if (P.bot) { i = bestBack(T); if (i !== null) return takeBack(T, i); }
+    endOffer(T, end && !backs(T).length ? "返事の時間が終わりました" : "条件が合いませんでした");
     return;
   }
   if (P.bot) {
@@ -10766,7 +11410,7 @@ function layout(T, pid, U) {
 
   // ---- 交換の提案が来ている ----
   var o = T.offer;
-  if (o && o.from !== pi) {
+  if (o && o.from !== pi && o.st[pi] !== "out") {
     var A = T.players[o.from], st = o.st[pi];
     panel("交換の提案", "#ffe57a");
     note("from", PV.u, -4.1, 6.5, [S(cname(A), ccol(A)), S(" から")], 42);
@@ -10776,16 +11420,23 @@ function layout(T, pid, U) {
       note("sec", PV.u, 1.9, 6.5, [S("残り " + secs(o.until) + " 秒", "#ffd54f")], 36);
       big("yes", PV.u - 1.66, 3.9, 3.2, 1.6, "go", "ACCEPT", "承諾する", has(P, o.get) ? "" : "渡す資源が足りません");
       big("no", PV.u + 1.66, 3.9, 3.2, 1.6, "warn", "DECLINE", "断る");
-    } else note("sec", PV.u, 2.4, 6.5, "断りました", 40);
+      var mo = moreOf(o), mr = mo.give.map(function (n, x) { return n > o.give[x] ? x : -1; }).filter(function (x) { return x >= 0; })[0];
+      big("more", PV.u, 5.32, 6.5, 1, "act", RES[mr][0] + " もう 1 枚ほしい", null, has(P, o.get) ? "" : "渡す資源が足りません");
+    } else note("sec", PV.u, 2.4, 6.5, st === "back" ? "条件を返しました" : "断りました", 40);
     return L;
   }
-  if (o) {
-    panel("返事を待っています", "#ffe57a");
+  if (o && o.from === pi) {
+    panel(backs(T).length ? "条件を返されました" : "返事を待っています", "#ffe57a");
     note("g", PV.u, -4, 6.5, [S("渡す: ", "#ffb59b"), S(resText(o.give))], 40); note("w", PV.u, -2.9, 6.5, [S("欲しい: ", "#a5d6a7"), S(resText(o.get))], 40);
     i = 0;
-    T.players.forEach(function (Q, qi) { if (qi !== pi) note("q" + qi, PV.u, -1.2 + i++ * 1.15, 6.5, [S(cname(Q), ccol(Q)), S(o.st[qi] === "no" ? "  断りました" : "  考えています")], 38); });
-    note("sec", PV.u, 2.7, 6.5, [S("残り " + secs(o.until) + " 秒", "#ffd54f")], 36);
-    big("cancel", PV.u, 4.4, 4, 1.4, "plain", "取り消す");
+    T.players.forEach(function (Q, qi) {
+      if (qi === pi) return;
+      var v = -1.75 + i++ * 1.6, b = o.back[qi];
+      if (o.st[qi] === "back") big("swap:" + qi, PV.u, v + 0.25, 6.5, 1.5, "go", "この条件で交換", [S(Q.name + ": ", "#ffe57a"), S(resText(b.give) + " → " + resText(b.get), "#ffffff")], has(P, b.give) ? "" : "渡す資源が足りません");
+      else { note("q" + qi, PV.u, v, 6.5, [S(cname(Q), ccol(Q)), S(o.st[qi] === "no" ? "  断りました" : "  考えています")], 38); if (o.why[qi]) note("y" + qi, PV.u, v + 0.75, 6.5, [S(o.why[qi], "#cfd8e6")], 30); }
+    });
+    note("sec", PV.u, 3.25, 6.5, [S("残り " + secs(o.until) + " 秒", "#ffd54f")], 36);
+    big("cancel", PV.u, 4.75, 4, 1.4, "plain", "取り消す");
     return L;
   }
   // ---- 7: 捨てるカードを選ぶ ----
@@ -10934,7 +11585,7 @@ function drawUi(pid) {
     }
     x.lines.forEach(function (l, j) {
       if (it.txt[j] === undefined || it.txt[j] === null) { it.txt[j] = mkText(T, x.u, x.v + l.v, x.h || 0.12, pid); if (it.txt[j] === null) { bad = true; return; } if (x.hit) setHit(it.txt[j], x.hit); }
-      tag(it.txt[j], l.p, x.bg, x.w, l.max);
+      tag(it.txt[j], l.p, x.bg, x.box ? x.w * 0.94 : x.w, l.max); // 文字は箱より手前に浮いて少し大きく見えるので、箱の中に収まるように
     });
     it.sig = bad ? "" : sig; // 作れなかった物は次の描画でやり直す
     if (bad && x.hit && !x.off) U.miss.push({ id: x.hit, t: x.name || x.lines[0].p.map(function (q) { return q.str; }).join("") });
@@ -10995,6 +11646,8 @@ function press(pid, id) {
     case "cancel": endOffer(T, T.players[pi].name + " が提案を取り消しました"); break;
     case "yes": answer(T, pi, true); break;
     case "no": answer(T, pi, false); break;
+    case "more": answer(T, pi, false, moreOf(T.offer)); break;
+    case "swap": takeBack(T, n); break;
   }
   T.dirty = true;
   if (tableOf(pid)) drawUi(pid);
@@ -11039,23 +11692,23 @@ function interact(pid, x, y, z, eid) {
 // --------------------
 var HUDKEY = {}, CAMAT = {}, LEFT = [], acc = 0, drawAt = 0;
 function hud(T, pid) {
-  var out = [hudS(T.name + "  目標 " + T.rules.vp + " 点\n", "#ffd54f", true, "17px")], dim = "#c3ccd3", me = playerIn(T, pid);
+  var out = [hudS(T.name + "  目標 " + T.rules.vp + " 点\n", "#ffd54f", true, "18px")], dim = "#c3ccd3", me = playerIn(T, pid);
   if (T.phase === "idle" || T.phase === "lobby") {
-    out.push(hudS(T.phase === "idle" ? "参加者を募集中\n" : "参加 " + humans(T) + " 人\n", "#80e0d4", true, "15px"));
-    T.seats.forEach(function (s, i) { if (s) out.push(hudS("■ ", C.colors[i][1], true, "15px"), hudS(s.name + (s.pid === T.host ? "（ホスト）" : "") + "\n", "#ffffff", true, "15px")); });
-    out.push(hudS("盤か席をクリックで参加\n優勝 " + reward() + " コイン / 参加費なし", dim, false, "13px"));
+    out.push(hudS(T.phase === "idle" ? "参加者を募集中\n" : "参加 " + humans(T) + " 人\n", "#80e0d4", true, "16px"));
+    T.seats.forEach(function (s, i) { if (s) out.push(hudS("■ ", C.colors[i][1], true, "16px"), hudS(s.name + (s.pid === T.host ? "（ホスト）" : "") + "\n", "#ffffff", true, "16px")); });
+    out.push(hudS("盤か席をクリックで参加\n優勝 " + reward() + " コイン / 参加費なし", dim, false, "15px"));
     return out;
   }
   T.players.forEach(function (P, i) {
     var on = T.phase === "play" && i === T.turn, vp = points(T, i, i !== me && T.phase === "play");
-    out.push(hudS(on ? "＞ " : "■ ", ccol(P), true, "16px"), hudS(P.name, on ? "#ffe03a" : "#ffffff", true, "16px"), hudS("  " + vp + " 点\n", "#ffd54f", true, "16px"));
-    out.push(hudS("資源 " + sum(P.res) + "  発展 " + P.dev.length + "  騎士 " + P.knights + "  道 " + P.len + "\n", sum(P.res) > 7 ? "#ffb59b" : "#e3e8ec", false, "14px"));
-    if (T.lr === i || T.la === i) out.push(hudS((T.lr === i ? "最長交易路  " : "") + (T.la === i ? "最大騎士力" : "") + "\n", "#a5d6a7", true, "13px"));
+    out.push(hudS(on ? "＞ " : "■ ", ccol(P), true, "18px"), hudS(P.name, on ? "#ffe03a" : "#ffffff", true, "18px"), hudS("  " + vp + " 点", "#ffd54f", true, "18px"), hudS((P.bot ? "  " + MIND[P.mind].name : "") + "\n", "#b9d6ea", false, "16px"));
+    out.push(hudS("資源 " + sum(P.res) + "  発展 " + P.dev.length + "  騎士 " + P.knights + "  道 " + P.len + "\n", sum(P.res) > 7 ? "#ffb59b" : "#e3e8ec", false, "16px"));
+    if (T.lr === i || T.la === i) out.push(hudS((T.lr === i ? "最長交易路  " : "") + (T.la === i ? "最大騎士力" : "") + "\n", "#a5d6a7", true, "15px"));
   });
   var bank = T.bank.map(function (n, r) { return RES[r][0] + n; });
-  out.push(hudS("銀行の残り\n", dim, true, "13px"), hudS(bank.slice(0, 3).join("  ") + "\n" + bank.slice(3).join("  ") + "  発展" + T.deck.length + "\n", dim, false, "13px"));
-  if (T.lr < 0) out.push(hudS("最長交易路: 街道 5 本から\n", dim, false, "12px"));
-  if (T.la < 0) out.push(hudS("最大騎士力: 騎士 3 枚から\n", dim, false, "12px"));
+  out.push(hudS("銀行の残り\n", dim, true, "15px"), hudS(bank.slice(0, 3).join("  ") + "\n" + bank.slice(3).join("  ") + "  発展" + T.deck.length + "\n", dim, false, "15px"));
+  if (T.lr < 0) out.push(hudS("最長交易路: 街道 5 本から\n", dim, false, "15px"));
+  if (T.la < 0) out.push(hudS("最大騎士力: 騎士 3 枚から\n", dim, false, "15px"));
   return out;
 }
 function updateHud() {
@@ -11066,7 +11719,7 @@ function updateHud() {
       if (HUDKEY[pid]) { delete HUDKEY[pid]; try { api.setClientOption(pid, "RightInfoText", ""); } catch (e) {} if (H.onHudRelease) try { H.onHudRelease(pid); } catch (e2) {} }
       return;
     }
-    var c = hud(T, pid), k = JSON.stringify(c);
+    var c = tidyInfo(hud(T, pid)), k = JSON.stringify(c);
     if (HUDKEY[pid] === k) return;
     HUDKEY[pid] = k;
     try { api.setClientOption(pid, "RightInfoText", c); } catch (e3) {}
