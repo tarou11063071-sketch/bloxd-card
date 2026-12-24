@@ -7,9 +7,10 @@ Bloxd.io の World Code で動く、複数テーブル対応のカードゲー�
 
 | ファイル | 内容 |
 |---|---|
-| `world_code.js` | 本体（コメント付き・編集用）。約 555,000 文字で、World Code の上限 512,000 文字を超えているので、**ゲームには貼れません** |
-| `world_code.min.js` | コメントと空白を除き、関数内の変数名を短くした圧縮版（terser）。約 341,000 文字（370 KB）。**ゲームにはこれを貼り付ける** |
+| `world_code.js` | 本体（コメント付き・編集用）。約 509,000 文字。World Code の上限 512,000 文字にぎりぎりなので、ゲームには min のほうを使う |
+| `world_code.min.js` | コメントと空白を除き、変数名を短くした圧縮版（`tools/build.js` で作る）。約 307,000 文字（335 KB）。**ゲームにはこれを貼り付ける** |
 | `tools/sim_test.js` | Bloxd の `api` を模擬して全ゲームを自動対戦させるテスト（Node.js 用） |
+| `tools/build.js` | `world_code.js` から `world_code.min.js` を作る（Node.js 用。terser が必要） |
 
 ## ボードゲーム卓（オセロ / 将棋）
 
@@ -112,7 +113,7 @@ B キーのメニューは使いません。盤の上の 3D のボタン・サ�
 - `null`（初期値）: ホールの南の壁につながる別館を建て、その床に盤を埋め込みます
 - `[x, y, z]`: 盤の x と z が一番小さい角のブロック座標。盤は x, z とも +0〜+17 に作られます。y は床のブロックの高さで、盤はその高さの床と置き換わります（プレイヤーは y+1 に立ちます）。まわり 4 ブロック（座席の分）を空けておいてください。この場合、別館は建てません。カメラは盤の 19 ブロック上から見下ろすので、屋根があるときはそれより高くしてください（低い屋根なら `CFG.camera.height` を下げて `fov` を広げます）
 
-World Code の文字数の上限は、Bloxd の公式 changelog によると合計 512k 文字です。`world_code.js` は上限を超えているので、必ず `world_code.min.js` を使ってください。
+World Code の文字数の上限は、Bloxd の公式 changelog によると合計 512k 文字です。`world_code.js`（約 509,000 文字）も上限の中ですが余裕がほとんど無いので、`world_code.min.js` を使ってください。
 
 ## カタン（2〜4人の開拓ボードゲーム）
 
@@ -163,7 +164,7 @@ catanWinReward: 100,
 ## 導入手順
 
 1. `world_code.js` を開き、`CFG.tables` の `center` の x / z をテーブルを置きたい場所に書き換える。
-2. F8 で World Code を開き、`world_code.min.js` のファイル全体を貼り付けて保存する（`world_code.js` は World Code の上限 512,000 文字を超えているので貼れません。設定を変えたときは `npx terser world_code.js -c -m -o world_code.min.js` で作り直してください）。
+2. F8 で World Code を開き、`world_code.min.js` のファイル全体を貼り付けて保存する（設定を変えたときは `npm install --no-save terser` のあと `node tools/build.js` で作り直してください）。
 
 テーブルは自動で設置されます。中心の真下の地面を探し、その地面の上に高さ 1 ブロックの円形テーブル（緑のフェルト＋木の縁）をブロックで置きます。`center` の y は探索を始める高さの目安で、地面より少し上なら大丈夫です。自分で作った卓を使う場合は `CFG.tableBuild.enabled` を `false` にしてください。
 
