@@ -211,7 +211,7 @@ function checkHands(S, T, M) {
     if (!hand.length && !p.out && p.hand.length > up.length) throw new Error("no hand meshes");
     if (hand.length <= 20) hand.forEach((a, i) => hand.forEach((b, j) => { if (i < j && hits(a, b)) throw new Error("hand cards overlap (" + hand.length + ")"); }));
     // 場のカード・山は 1 組だけ、自分の向きのものが見える
-    const sees = (id) => S.vis.get(p.pid + "|" + id) !== false;
+    const sees = (id) => seen(S, p.pid, id);
     const text = (id) => S.meshes.get(id).set.nameTagInfo.content.map((c) => c.str).join("");
     const cs = Object.keys(T.view.centers).filter((k) => { const C = T.view.centers[k]; return C.cards.reduce((a, g) => a.concat(g.parts.map((q) => q.id)), []).concat(C.deck || [], C.tag || [], Object.values(C.names).map((q) => q.id)).some(sees); });
     if (M.d.show == null) M.players.forEach((q, qi) => { const N = T.view.centers[cs[0]].names[qi]; if (!N || !N.id) throw new Error("no name tag for " + q.name); const lt = text(N.id); if (!q.out && lt.indexOf("「") < 0 && lt.indexOf(q.hand.length + "枚") < 0) throw new Error("count wrong: " + lt + " / " + q.hand.length); });
@@ -545,8 +545,8 @@ if (N && want("draw")) {
   S.adv(200);
   const v = T.view.seatv[M.players[me].si], a = Object.values(v.faces).filter((f) => f.anim), fly = T.view.fly.map((f) => f.id).filter((id) => pre.indexOf(id) < 0);
   if (M.players[me].hand.length !== n + 1 || a.length !== 1 || !fly.length) throw new Error("no draw animation");
-  if (fly.some((id) => S.vis.get("p1|" + id) !== false)) throw new Error("drawer sees the back card");
-  if (a[0].parts.some((q) => S.vis.get("p0|" + q.id) === true)) throw new Error("drawn card leaked");
+  if (fly.some((id) => seen(S, "p1", id))) throw new Error("drawer sees the back card");
+  if (a[0].parts.some((q) => seen(S, "p0", q.id))) throw new Error("drawn card leaked");
   S.adv(1000);
   if (a[0].anim || a[0].pos.join() !== a[0].goal.join() || fly.some((id) => S.meshes.has(id))) throw new Error("draw animation did not finish");
   if (S.errors.length || S.logs.length) throw new Error("draw errors " + S.errors.concat(S.logs).slice(0, 3));
@@ -578,13 +578,13 @@ function runBoard(gameId, iter) {
   if (S.opts.p0.gameCamera.mode !== "fixed") throw new Error("board camera not fixed");
   // ボード卓に座っている人にはカードの卓のメッシュが見えない
   const cardMesh = Object.keys(S.ctx.MESH)[0];
-  if (S.vis.get("p0|" + cardMesh) !== false) throw new Error("card mesh visible to board player");
+  if (seen(S, "p0", cardMesh)) throw new Error("card mesh visible to board player");
   // カード卓に座っている人にはボードのメッシュが見えない
   S.join("p1", "Human1", [0.5, 5, 4]);
   S.ctx.onPlayerChat("p1", "!sit 1");
   S.adv(1200);
   const anyBoard = [...S.meshes.keys()].find((id) => !S.ctx.MESH[id]);
-  if (S.vis.get("p1|" + anyBoard) !== false) throw new Error("board mesh visible to card player");
+  if (seen(S, "p1", anyBoard)) throw new Error("board mesh visible to card player");
   // 開始: 盤の上のボタン（メッシュ / 視線）か数字キーで選ぶ
   const label = (id) => (((S.meshes.get(id).set || {}).nameTagInfo || {}).content || []).map((c) => c.str).join("");
   const menuId = (txt) => { const id = (T.menu ? T.menu.ids : []).find((q) => label(q).indexOf(txt) >= 0); if (!id) throw new Error("no board menu: " + txt); return id; };
@@ -706,7 +706,7 @@ if (want("brain")) runBrain();
 function monoTools(S, M, pid) {
   const cam = () => S.opts[pid].gameCamera.position;
   const label = (id) => { const t = (S.meshes.get(id).set || {}).nameTagInfo; return t ? t.content.map((c) => c.str).join("") : ""; };
-  const sees = (id) => S.vis.get(pid + "|" + id) !== false;
+  const sees = (id) => seen(S, pid, id);
   // 自分に見えて押せるボタン
   const btns = () => M.btnM.map((b) => b.id).filter((id) => sees(id));
   const hitMesh = (id) => { S.adv(300); S.ctx.onPlayerAltAction(pid, null, null, null, "", id); };
@@ -736,7 +736,7 @@ function runMono(iter) {
   // 前のバージョンの低い天井が残っているワールドでも、カメラの前が空くこと
   S.adv(4000);
   const MO = S.ctx.MONO, M = MO._test();
-  if (!M || !M.built) throw new Error("estate board not built");
+  if (!M || !(M.built || M.asleep)) throw new Error("estate board not built");
   if (S.meshes.has(old[0])) throw new Error("old mesh not swept");
   if (!S.meshes.has(old[1])) throw new Error("mesh outside the hall was swept");
   S.api.deleteMeshEntity(old[1]);
@@ -755,15 +755,18 @@ function runMono(iter) {
   }
   if (floorB.indexOf(S.api.getBlock(M.ox - 3, M.oy, M.oz + 5)) < 0) throw new Error("annex floor missing next to board");
   if (M.seatPos[0][1] !== M.oy + 1) throw new Error("seat height");
-  // マスは重ならず、盤の端から端まで並ぶ
+  if (MO.meshCount()) throw new Error("estate meshes with nobody near");
+  S.join("p0", "Human0", [M.ox + 6.5, M.oy + 1, M.oz - 2.5]);
+  S.adv(1600);
+  // マスは重ならず、盤の端から端まで並ぶ。立っている人に見えるのは案内だけ
   const staticMeshes = MO.meshCount();
   if (staticMeshes < 65) throw new Error("estate static meshes " + staticMeshes);
-  S.join("p0", "Human0", [M.ox + 6.5, M.oy + 1, M.oz - 2.5]);
-  S.adv(600);
+  const sign = [...S.meshes.keys()].filter((id) => MO.owns(id) && seen(S, "p0", id));
+  if (sign.length !== 2 || sign.join() !== M.sign.join()) throw new Error("estate sign " + sign.length);
   const zb = (S.opts.p0.customButtons || []).find((b) => b.keycode === "KeyZ");
   if (!zb || zb.id !== "mo_join") throw new Error("no join button near estate");
   if (iter % 2) S.ctx.onPlayerPressedButton("p0", "mo_join");
-  else S.ctx.onPlayerAltAction("p0", null, null, null, "", M.status); // 状況ボードをクリックして参加
+  else S.ctx.onPlayerAltAction("p0", null, null, null, "", M.sign[1]); // 案内をクリックして参加
   if (!MO.isSeated("p0")) throw new Error("not seated at estate");
   const cam = S.opts.p0.gameCamera;
   if (cam.mode !== "fixed" || cam.playerFacing !== "cursor") throw new Error("estate camera not fixed / cursor");
@@ -779,7 +782,7 @@ function runMono(iter) {
   // 別の人にはボタンが見えない
   S.join("p1", "Human1", [M.ox + 6.5, M.oy + 1, M.oz - 3.5]);
   S.adv(600);
-  if (M.btnM.some((b) => S.vis.get("p1|" + b.id) !== false)) throw new Error("panel visible to others");
+  if (M.btnM.some((b) => seen(S, "p1", b.id))) throw new Error("panel visible to others");
   lookMono(S, M, "p0");
   // ルール変更（ホスト）
   for (let k = 0; k < (iter % 4) + 1; k++) U.pressBtn("合計人数", k % 2);
@@ -832,7 +835,7 @@ function runMono(iter) {
     // 権利書を見る
     U.tile(t0);
     if (!M.inspect.p0 || M.inspect.p0.C.L.map(U.label).join().indexOf("持ち主") < 0) throw new Error("no deed on tile click");
-    if ([M.inspect.p0.C.id, ...M.inspect.p0.C.L].some((q) => S.vis.get("p1|" + q) !== false)) throw new Error("private deed visible to others");
+    if ([M.inspect.p0.C.id, ...M.inspect.p0.C.L].some((q) => seen(S, "p1", q))) throw new Error("private deed visible to others");
     S.adv(8000);
     if (M.inspect.p0) throw new Error("deed not closed");
     // 建設 → 売却（同じ色をそろえた状態を作る。家は均等に建つ）
@@ -893,7 +896,7 @@ function runMono(iter) {
       const houses = Object.values(M.own).reduce((a, o) => a + (o.h > 0 && o.h < 5 ? o.h : 0), 0);
       if (houses + M.bankH !== 32) throw new Error("house bank mismatch " + houses + "+" + M.bankH);
     }
-    const boxes = [...S.meshes.entries()].filter(([id, m]) => m.type === "Box" && !S.ctx.MESH[id] && S.vis.get("p0|" + id) !== false).length;
+    const boxes = [...S.meshes.entries()].filter(([id, m]) => m.type === "Box" && !S.ctx.MESH[id] && seen(S, "p0", id)).length;
     if (MO.isSeated("p0") && boxes > 100) throw new Error("more than 100 boxes visible: " + boxes);
   }
   if (M.phase !== "over") throw new Error("estate did not finish " + M.phase);
@@ -961,7 +964,7 @@ function turnsBoard(gameId, two) {
     if (gameId === "othello") {
       const marks = [...S.meshes].filter(([, m]) => m.o.blockName === B.othelloHint && m.o.size[0] === 0.46).map(([id]) => id);
       if (marks.length !== hs.length) throw new Error("hint marks " + marks.length + " vs " + hs.length);
-      if (marks.some((id) => S.vis.get(pid + "|" + id) === false) || (two && marks.some((id) => S.vis.get(other + "|" + id) !== false))) throw new Error("hint marks shown to the wrong player");
+      if (marks.some((id) => !seen(S, pid, id)) || (two && marks.some((id) => seen(S, other, id)))) throw new Error("hint marks shown to the wrong player");
     }
     // 押しっぱなし: 100 ms ごとに 1.2 秒続けて届く
     let turns = 0, last = T.st.turn;
@@ -970,12 +973,12 @@ function turnsBoard(gameId, two) {
     if (T.sel) throw new Error("held click selected something");
     if (JSON.stringify(before) === JSON.stringify(T.st.b)) throw new Error("move ignored");
     own++; held++;
-    maxBox = Math.max(maxBox, [...S.meshes].filter(([id, m]) => m.type === "Box" && !S.ctx.MESH[id] && S.vis.get(pid + "|" + id) !== false).length - 0);
+    maxBox = Math.max(maxBox, [...S.meshes].filter(([id, m]) => m.type === "Box" && !S.ctx.MESH[id] && seen(S, pid, id)).length);
     if (gameId === "shogi" && T.phase === "play") {
       // 漢字: 座っている人のカメラから見て、駒の真ん中に重なる
       for (const q of two ? ["p0", "p1"] : ["p0"]) {
         const cam = S.opts[q].gameCamera.position, i = pick(T.st.b.map((x, k) => (x ? k : -1)).filter((k) => k >= 0)), r = Math.floor(i / 9), c = i % 9;
-        const lb = T.slots["p" + r + "," + c].eids.filter((id) => (S.meshes.get(id).set || {}).nameTagInfo && S.vis.get(q + "|" + id) !== false);
+        const lb = T.slots["p" + r + "," + c].eids.filter((id) => (S.meshes.get(id).set || {}).nameTagInfo && seen(S, q, id));
         if (lb.length !== 1) throw new Error("labels seen: " + lb.length);
         const m = S.meshes.get(lb[0]).pos, a = [m[0], m[1] + 0.82, m[2] + 0.086 * Math.sign(T.center[2] - cam[2])], k = (cam[1] - (T.oy + 1.24)) / (cam[1] - a[1]);
         const hit = [cam[0] + (a[0] - cam[0]) * k, cam[2] + (a[2] - cam[2]) * k], w = P(r, c);
@@ -1068,7 +1071,7 @@ function turnsCards(key, iter) {
 function turnsMono(iter) {
   const S = makeCtx(); S.adv(64000);
   const MO = S.ctx.MONO, M = MO._test(), humans = 1 + (iter % 3), pids = [];
-  for (let h = 0; h < humans; h++) { pids.push("p" + h); S.join("p" + h, "Human" + h, [M.ox + 6.5 + h, M.oy + 1, M.oz - 2.5]); S.ctx.onPlayerPressedButton("p" + h, "mo_join"); }
+  for (let h = 0; h < humans; h++) { pids.push("p" + h); S.join("p" + h, "Human" + h, [M.ox + 6.5 + h, M.oy + 1, M.oz - 2.5]); S.adv(1600); S.ctx.onPlayerPressedButton("p" + h, "mo_join"); }
   S.adv(800); S.ctx.onPlayerChat("p0", "!mostart"); S.adv(300);
   if (M.phase !== "play") throw new Error("estate not started");
   // サイコロを見張る: 1 回の番で振れるのは、直前がゾロ目のときだけ（3 回まで）
@@ -1104,7 +1107,7 @@ function turnsMono(iter) {
 function monoHost() {
   const S = makeCtx(); S.adv(64000);
   const MO = S.ctx.MONO, M = MO._test();
-  for (let h = 0; h < 2; h++) { S.join("p" + h, "Human" + h, [M.ox + 6.5 + h, M.oy + 1, M.oz - 2.5]); S.ctx.onPlayerPressedButton("p" + h, "mo_join"); }
+  for (let h = 0; h < 2; h++) { S.join("p" + h, "Human" + h, [M.ox + 6.5 + h, M.oy + 1, M.oz - 2.5]); S.adv(1600); S.ctx.onPlayerPressedButton("p" + h, "mo_join"); }
   S.adv(600); S.ctx.onPlayerChat("p0", "!mostart");
   let g = 0; while (MO.isSeated("p0") && MO.isSeated("p1") && g++ < 20000) S.adv(500);
   const left = ["p0", "p1"].filter((p) => MO.isSeated(p));
@@ -1643,7 +1646,7 @@ function catanLoad(how) {
   const CT = S.ctx.CATAN, T = CT._test.tables[0], MO = S.ctx.MONO, M = MO._test();
   let id = 0; const join = (name, pos) => { const p = "q" + id++; S.join(p, name + id, pos); return p; };
   const cards = () => { for (let t = 0; t < (how === "estate" ? 1 : 2); t++) { for (let k = 0; k < 4; k++) S.ctx.sit(join("C", [0.5, 5, 4]), t, k); S.ctx.TABLES[t].opt = null; S.ctx.startMatch(S.ctx.TABLES[t], t ? "uno" : "daifugo"); } };
-  const estate = () => { const p = [0, 1].map(() => { const q = join("M", [M.ox + 6, M.oy + 1, M.oz - 3]); S.ctx.onPlayerChat(q, "!mosit"); return q; }); S.ctx.onPlayerChat(p[0], "!mostart"); };
+  const estate = () => { const p = [0, 1].map(() => { const q = join("M", [M.ox + 6, M.oy + 1, M.oz - 3]); S.adv(1600); S.ctx.onPlayerChat(q, "!mosit"); return q; }); S.ctx.onPlayerChat(p[0], "!mostart"); if (M.phase !== "play") throw new Error("estate not started for the load test"); };
   const auto = () => S.ctx.TABLES.forEach((t) => { if (t.match) t.match.players.forEach((q) => (q.auto = true)); });
   if (how !== "late") cards();
   if (how === "estate" || how === "all") estate();
@@ -1657,7 +1660,7 @@ function catanLoad(how) {
   }
   let wait = 0; while (T.phase === "lobby" && wait++ < 60) { auto(); S.adv(2000); S.ctx.onPlayerChat(ct[0], "!ctstart"); } // 混んでいて断られたら、空くまで待つ
   if (T.phase !== "play") throw new Error("catan not started under load " + how + " " + S.meshes.size + " catan " + CT.meshCount());
-  let max = 0, g = 0, tight = 0, spare = 0, short = 0;
+  let max = 0, g = 0, tight = 0, spare = 0, short = 0, waits = 0;
   while (T.phase === "play" && g++ < 500) {
     if (how === "late" && g === 40) { cards(); S.adv(4000); }
     S.adv(400); max = Math.max(max, S.meshes.size);
@@ -1668,24 +1671,126 @@ function catanLoad(how) {
     if (S.meshes.size > 400) throw new Error("over 400");
     if (g % 10 === 0 && T.phase === "play") {
       S.adv(600); if (T.phase !== "play") break;
-      const why = () => how + " total " + S.meshes.size + " catan " + CT.meshCount() + " lod " + T.lod + " estate " + MO.meshCount() + " cards " + Object.keys(S.ctx.MESH).length + " turn " + T.turnNo;
-      ct.forEach((pid) => { const u = CT._test.ui[pid]; if (!u) throw new Error("no catan ui"); const side = (S.opts[pid].customButtons || []).map((b) => b.id.slice(3)); let lost = 0;
-        for (const k in u.items) { const it = u.items[k], z = u.zones.find((q) => q.k === k); if (it.sig && !it.txt.some((x) => x === null)) continue; if (how !== "estate") throw new Error("catan button missing: " + k + " " + why()); if (z && !z.off && ++lost <= 8 && side.indexOf(z.hit) < 0) throw new Error("no spare button for " + z.hit + " " + side + " " + why()); }
-        if (lost) spare++; if (side.length && !lost) throw new Error("spare buttons left"); if (g % 50 === 0) lookCatan(S, T, pid); });
-      if (T.land.concat(T.num).some((x) => x === null && T.lod)) throw new Error("catan land missing " + why());
-      const need = Object.keys(T.V).length + Object.keys(T.E).length + 1; if (!T.dirty && (Object.keys(T.pm).length < need || Object.values(T.pm).some((q) => q.ids.some((x) => x === null)))) { if (how !== "estate") throw new Error("catan pieces missing " + why()); short++; }
-      if (how !== "late" || g > 60) S.ctx.TABLES.forEach((t) => { if (t.match && !t.match.over) t.match.players.forEach((q) => { if (q.pid && !q.out && q.hand.length) { const f = t.view.seatv[q.si]; if (!f || Object.keys(f.faces).length < q.hand.length - 2) tight++; } }); });
+      const probe = () => {
+        const why = () => how + " total " + S.meshes.size + " catan " + CT.meshCount() + " lod " + T.lod + " estate " + MO.meshCount() + " cards " + Object.keys(S.ctx.MESH).length + " turn " + T.turnNo;
+        const late = [], left = (pid) => (S.opts[pid].customButtons || []).length && !(CT._test.ui[pid].miss || []).length;
+        ct.forEach((pid) => { const u = CT._test.ui[pid]; if (!u) throw new Error("no catan ui"); const side = (S.opts[pid].customButtons || []).map((b) => b.id.slice(3)); let lost = 0;
+          for (const k in u.items) { const it = u.items[k], z = u.zones.find((q) => q.k === k); if (it.sig && !it.txt.some((x) => x === null)) continue; if (how !== "estate") throw new Error("catan button missing: " + k + " " + why()); if (z && !z.off && ++lost <= 8 && side.indexOf(z.hit) < 0) throw new Error("no spare button for " + z.hit + " " + side + " " + why()); }
+          if (lost) spare++; if (side.length && !lost) late.push(pid); if (g % 50 === 0) lookCatan(S, T, pid); });
+        if (late.length) { S.adv(300); if (late.some(left)) { S.adv(300); if (late.some(left)) throw new Error("spare buttons left"); } } // 画面の右のボタンは少し遅れて消える
+        if (T.land.concat(T.num).some((x) => x === null && T.lod)) throw new Error("catan land missing " + why());
+        const need = Object.keys(T.V).length + Object.keys(T.E).length + 1; if (!T.dirty && (Object.keys(T.pm).length < need || Object.values(T.pm).some((q) => q.ids.some((x) => x === null)))) { if (how !== "estate") throw new Error("catan pieces missing " + why()); short++; }
+        if (how !== "late" || g > 60) S.ctx.TABLES.forEach((t) => { if (t.match && !t.match.over) t.match.players.forEach((q) => { if (q.pid && !q.out && q.hand.length) { const f = t.view.seatv[q.si]; if (!f || Object.keys(f.faces).length < q.hand.length - 2) tight++; } }); });
+      };
+      // カードを配った直後などで満員のときは、少し待てば全部そろうこと
+      try { probe(); } catch (e) { if (S.meshes.size < 390) throw e; waits++; for (let k = 0; k < 8; k++) { auto(); S.adv(500); } if (T.phase !== "play") break; probe(); }
       checkCatan(S, T, ct);
     }
   }
+  if (waits > 4) throw new Error("catan often incomplete under load x" + waits);
   if (tight > 3) throw new Error("card hands missing under load x" + tight);
   clean(S, "catan load");
-  return "max " + max + ", lod " + T.lod + ", catan " + CT.meshCount() + ", turns " + T.turnNo + ", waited " + wait * 2 + " s, tight " + tight + ", spare " + spare + ", short " + short;
+  return "max " + max + ", lod " + T.lod + ", catan " + CT.meshCount() + ", turns " + T.turnNo + ", waited " + wait * 2 + " s, tight " + tight + ", spare " + spare + ", short " + short + ", late " + waits;
 }
 if (want("catan")) {
   catanCases();
   const log = {}, r = []; for (let i = 0; i < Math.max(3, Math.floor(N / 3)); i++) r.push(runCatan(i, 1 + (i % 4), log));
   console.log("catan OK x" + r.length, "max meshes " + Math.max(...r.map((x) => x.maxM)) + ", views " + catanSum(r.map((x) => x.looks)) + ", turns " + r.map((x) => x.turns + x.win[0]).join(" "), JSON.stringify(log));
 }
+// でたらめな操作（古いボタン・ないボタンも押す）・途中退出・再参加・リセットを混ぜても、カタンがこわれないこと
+function catanChaos(steps) {
+  const S = makeCtx(); S.adv(4000);
+  const CT = S.ctx.CATAN, X = CT._test, T = X.tables[0], all = ["p0", "p1", "p2", "p3", "p4"], online = new Set(all), at = [T.cx, T.oy + 1, T.cz - 8], chat = (p, m) => S.ctx.onPlayerChat(p, m);
+  const ODD = "ok roll do:end n:3 n:99 n:-1 n:x card:9 g+:7 w+:-1 bank send yes no use take mono:9 steal:9 steal:0 disc auto dev:9 dev:0 page:1 page:-1 p+:9 start o:vp:99 o:bots:9 cancel back zz do:road do:x".split(" ").concat("");
+  all.forEach((p, i) => S.join(p, "N" + i, at)); S.adv(600);
+  let key = "", since = 0;
+  for (let i = 0; i < steps; i++) {
+    const play = T.phase === "play", r = Math.random();
+    if (play && /^set/.test(T.sub) && r < 0.6) T.deadline = 0;
+    T.players.forEach((p) => { if (Math.random() < 0.9) p.timeouts = 0; });
+    // 資源を配って、建設・交換・発展カードがたくさん起きるようにする
+    if (play && (T.sub === "roll" || T.sub === "main") && !T.q.length && Math.random() < 0.12) { const P = pick(T.players); for (let k = 0; k < 5; k++) { const q = Math.floor(Math.random() * 5); if (T.bank[q] > 0 && catanSum(P.res) < 16) { T.bank[q]--; P.res[q]++; } } }
+    const pid = (play && Math.random() < 0.6 && T.players[T.turn].pid) || pick(all);
+    if (!online.has(pid)) { if (r < 0.2) { S.join(pid, "N" + pid[1], at); online.add(pid); } }
+    else if (!CT.isSeated(pid)) { if (r < 0.25) pick([() => chat(pid, "!ctsit"), () => S.ctx.onPlayerClick(pid, false, T.bx + 4, T.oy, T.bz + 4, "", null), () => S.ctx.onPlayerPressedButton(pid, "ct_join")])(); }
+    else if (r < 0.004) chat(pid, "!ctstand");
+    else if (r < 0.007) { S.ctx.onPlayerLeave(pid); S.players.delete(pid); online.delete(pid); }
+    else if (r < 0.012) chat(pid, pick(["!ctreset", "!ctstart", "!ctsit", "!ctstart", "!ctsit"]));
+    else { const Z = X.ui[pid] ? X.ui[pid].zones : [], on = Z.filter((z) => !z.off), z = on.length && Math.random() < 0.9 ? pick(on) : Z.length ? pick(Z) : null; if (Math.random() < 0.05) X.press(pid, pick(ODD)); else if (z) X.press(pid, z.hit); }
+    S.adv(pick([50, 150, 150, 300, 300, 600]));
+    const hs = T.seats.filter(Boolean), now = S.ctx.Date.now(), bad = (m) => { throw new Error("catan chaos: " + m + " " + [T.phase, T.sub, T.turnNo]); };
+    if (new Set(hs.map((q) => q.pid)).size !== hs.length) bad("same person on two seats");
+    if (T.phase !== "over" && (T.phase === "idle") !== !hs.length) bad("phase with " + hs.length + " seated");
+    if (hs.length && T.phase === "lobby" && !hs.some((q) => q.pid === T.host)) bad("host not seated");
+    if (T.phase === "play") {
+      hs.forEach((q) => { if (T.players.filter((p) => p.pid === q.pid && !p.bot).length !== 1) bad("seated but not playing"); });
+      T.players.forEach((p) => { if (!p.bot && !hs.some((q) => q.pid === p.pid)) bad("playing but not seated"); });
+      if (T.offer && T.offer.from !== T.turn) bad("offer off turn");
+      const k = [T.turnNo, T.turn, T.sub, T.step, !!T.offer].join(); if (k !== key) { key = k; since = now; } else if (now - since > 200000) bad("stuck");
+    } else since = now;
+    if (i % 10 === 0 && T.phase !== "idle") checkCatan(S, T, hs.map((q) => q.pid));
+    for (const p of all) if (!CT.isSeated(p) && X.ui[p]) bad("buttons left behind");
+  }
+  for (const p of online) { S.ctx.onPlayerLeave(p); S.players.delete(p); }
+  S.adv(3000);
+  if (T.phase !== "idle" || CT.meshCount() !== 2) throw new Error("catan not cleaned up " + T.phase + " " + CT.meshCount());
+  clean(S, "catan chaos");
+}
+if (want("catan_chaos")) { const n = Math.max(2, Math.floor(N / 2)); for (let i = 0; i < n; i++) catanChaos(1200); console.log("catan chaos OK x" + n); }
 if (want("catan_load")) for (const how of process.env.HOW ? [process.env.HOW] : ["cards", "estate", "late", "all"]) console.log("catan under load (" + how + ") OK", catanLoad(how));
+// 見える範囲: 座っている人には自分の卓のメッシュだけ、立っている人には入口の案内だけ
+function runSight(all) {
+  const S = makeCtx(), X = S.ctx; S.adv(4000);
+  X.CFG.render.showOthers = all;
+  const CT = X.CATAN, MO = X.MONO, BG = X.BG, T = CT._test.tables[0], M = MO._test(), on = { c0: () => X.PL.c0.t === 0, c1: () => X.PL.c1.t === 1, b0: () => BG.isSeated("b0"), m0: () => MO.isSeated("m0"), k0: () => CT.isSeated("k0") };
+  const own = { c0: "card0", c1: "card1", b0: "bg", m0: "mono", k0: "catan" }, kind = (id) => (X.MESH[id] ? "card" + X.MESH[id].t : CT.owns(id) ? "catan" : MO.owns(id) ? "mono" : BG.owns(id) ? "bg" : "ring");
+  const text = (id) => (((S.meshes.get(id).set || {}).nameTagInfo || {}).content || []).map((c) => c.str).join("");
+  const SIGNS = /^[1-6] |番席|オセロ \/ 将棋|ここに座って遊ぶ|クリックして座る|クリックか Z キー|クリックで参加|クリックして参加|カタン卓|モノポリー|もうすぐ|満席/;
+  const pos = { c0: [0.5, 5, 4], c1: [0.5, 5, 4], b0: [42, 5, 14], m0: [M.ox + 6, M.oy + 1, M.oz - 3], k0: [T.cx, T.oy + 1, T.cz - 8], s0: [0.5, 5, 0], s1: [M.ox + 6, M.oy + 1, M.oz - 3] };
+  for (const p in pos) S.join(p, "N" + p, pos[p]);
+  let n = 0;
+  const check = (when) => {
+    for (const p in pos) {
+      const list = [...S.meshes.keys()].filter((id) => seen(S, p, id) && kind(id) !== "ring"), by = {};
+      list.forEach((id) => (by[kind(id)] = (by[kind(id)] || 0) + 1));
+      if (on[p] && on[p]()) { for (const k in by) if (k !== own[p]) throw new Error(when + ": " + p + " sees " + k + " x" + by[k]); if (!by[own[p]]) throw new Error(when + ": " + p + " cannot see its own table"); }
+      else if (all) { if (list.length < 60) throw new Error(when + ": standing player sees only " + list.length); }
+      else {
+        if (list.length > 34) throw new Error(when + ": standing player sees " + JSON.stringify(by));
+        list.forEach((id) => { const t = text(id); if (t && !SIGNS.test(t)) throw new Error(when + ": standing player sees " + kind(id) + " " + t); if (X.MESH[id] && (X.MESH[id].type !== "seat" || X.TABLES[X.MESH[id].t].match)) throw new Error(when + ": standing player sees a card mesh"); });
+      }
+      n++;
+    }
+    // 途中で入ってきた人は、最初の表示の更新より前でも、何も見えない
+    S.join("new", "New", [0.5, 5, 0]); for (const id of S.meshes.keys()) if (seen(S, "new", id) && kind(id) !== "ring") throw new Error(when + ": new player sees " + kind(id));
+    X.onPlayerLeave("new"); S.players.delete("new");
+    // 右の表示は 1 つの卓だけが書く
+    for (const p in pos) { const o = [BG, MO, CT].filter((g) => g.ownsHud(p)).length; if (o > 1) throw new Error(when + ": two games write the side text of " + p); }
+  };
+  S.adv(2500); check("empty");
+  // 立っている人は、案内のある盤を左クリックしても座れる
+  X.sit("c0", 0, 0); X.sit("c1", 1, 0);
+  X.onPlayerClick("k0", false, T.bx + 4, T.oy, T.bz + 4, "", null);
+  X.onPlayerClick("m0", false, M.ox + 9, M.oy, M.oz + 9, "", null);
+  X.onPlayerChat("b0", "!bgsit");
+  for (const p in on) if (!on[p]()) throw new Error("not seated " + p);
+  S.adv(1500); check("lobby");
+  [0, 1].forEach((i) => { X.TABLES[i].opt = null; X.startMatch(X.TABLES[i], i ? "daifugo" : "uno"); });
+  S.msgs.length = 0;
+  X.onPlayerChat("m0", "!mostart"); X.onPlayerChat("k0", "!ctstart"); X.onPlayerChat("b0", "!othello"); X.onPlayerChat("b0", "!cpu");
+  for (let i = 0; i < 90; i++) {
+    S.adv(700); check("play " + i);
+    if (T.phase === "play") { T.players.forEach((q) => (q.timeouts = 0)); if (i % 3 === 0) T.deadline = 0; }
+  }
+  // カタンの知らせは、ほかの卓に座っている人には流れない
+  S.players.get("s0").pos = pos.k0; S.players.get("m0").pos = pos.k0; S.players.get("s1").pos = pos.k0; S.adv(300); S.msgs.length = 0; X.onPlayerChat("s1", "!ctsit"); if (!CT.isSeated("s1")) throw new Error("cannot take over a bot"); X.onPlayerChat("s1", "!ctstand");
+  const got = (p) => S.msgs.some((m) => m[0] === p && m[1].indexOf("[" + CT._test.cfg.title + "]") === 0);
+  if (T.phase === "play" && (!got("k0") || !got("s0") || (on.m0() && got("m0")))) throw new Error("catan chat " + [got("k0"), got("s0"), got("m0")]);
+  // 席を立つと、すぐに案内だけに戻る
+  X.onPlayerChat("k0", "!ctstand"); X.onPlayerChat("m0", "!mostand"); X.onPlayerChat("b0", "!bgstand"); X.leaveSeat("c1", true);
+  S.adv(1500); check("after standing up");
+  clean(S, "sight");
+  return n;
+}
+if (want("sight")) console.log("sight OK (" + [false, true].map(runSight).join(" + ") + " views)");
 module.exports = { makeCtx, monoTools, labelsOf, over };

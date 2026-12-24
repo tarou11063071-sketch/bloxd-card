@@ -169,6 +169,9 @@ var CFG = {
   render: {
     meshes: true, // false で3D表示を無効化（HUD のみで遊べる）
     teleportOnSit: true,
+    // 座っている卓のメッシュだけを表示する。席についていない人に見えるのは「ここに座る」などの入口の案内だけ
+    // true にすると、席についていない人には全部の卓のメッシュが見える（立ったまま観戦できる）
+    showOthers: false,
     hideDist: 24, // カードメッシュが見える距離
     maxMeshesPerTable: 320, // 1卓あたりのメッシュ上限
     lobbyMeshCap: 390, // ロビー全体で使うメッシュの上限（Bloxd の上限は400）
@@ -3612,7 +3615,8 @@ var GAME_HANDLERS = { daifugo: DAIFUGO, oldmaid: OLDMAID, uno: UNO, doubt: DOUBT
 /* =========================================================================
  * [9] RENDER  3Dメッシュ / HUD / ボタン
  * ========================================================================= */
-function createMesh(type, opts, pos, info) {
+// base: 見える人が決まっているメッシュ（VISBASE の説明を参照）
+function createMesh(type, opts, pos, info, base) {
   var id = null;
   // 屋内（ホールの屋根の下）では Box が暗く見えるので、色に合わせて少し自己発光させる
   var gl = CFG.render.glow;
@@ -3632,6 +3636,7 @@ function createMesh(type, opts, pos, info) {
   info.id = id;
   MESH[id] = info;
   MESH_COUNT++;
+  if (base) VISBASE[id] = base;
   hideFromOthers(id, info.t);
   if (TABLES[info.t]) TABLES[info.t].meshN++;
   return id;
@@ -3653,13 +3658,15 @@ function setAll(id, key, val) {
     api.setTargetedPlayerSettingForEveryone(id, key, val, true);
   } catch (e) {}
 }
-/* ---- 見える範囲: 着席中の人には自分の卓のメッシュだけを見せる（ボードゲーム卓に座っている人にはカードの卓を見せない） ----
+/* ---- 見える範囲: 座っている卓のメッシュだけを見せる（席についていない人には、試合前の席の目印だけ。CFG.render.showOthers で全部見せる） ----
  *   VISBASE[id] = { own: 本人だけ見える, hf: この人には見せない, hs: [この人たちには見せない] }（手札など、もともと見える人が決まっているメッシュ） */
 var VISBASE = {};
-function seatHides(pid, t) {
+function showOthers() { return CFG.render.showOthers; } // ボード卓・モノポリー・カタンからも使う
+function seatHides(pid, t, id) {
   if (BG.isSeated(pid) || MONO.isSeated(pid) || CATAN.isSeated(pid)) return true;
   var p = PL[pid];
-  return !!p && p.t >= 0 && p.t !== t;
+  if (p && p.t >= 0) return p.t !== t;
+  return !showOthers() && !(MESH[id] && MESH[id].type === "seat" && !TABLES[t].match);
 }
 function baseSee(id, pid) {
   if (nearHide(pid, id)) return false;
@@ -3671,14 +3678,32 @@ function baseSee(id, pid) {
   return b.hf !== pid;
 }
 function hideFromOthers(id, t) {
-  for (var pid in PL) if (seatHides(pid, t) || nearHide(pid, id)) setFor(pid, id, "canSee", false);
+  setAll(id, "canSee", false); // あとから入ってきた人にも見えないように、全員に隠してから、見せる人にだけ見せる
+  for (var pid in PL) if (!seatHides(pid, t, id) && baseSee(id, pid)) setFor(pid, id, "canSee", true);
+}
+// 立っている人の右側に、どの卓の様子を出すか: いちばん近い卓だけ（"card" / "bg" / "mono" / "catan" / ""）。2 つの卓の表示が取り合いにならないようにする
+function nearGame(pid) {
+  var p = PL[pid], a, k, b = "", d = 1e9;
+  if (BG.isSeated(pid) || MONO.isSeated(pid) || CATAN.isSeated(pid) || (p && p.t >= 0)) return "";
+  if (p && p.watch >= 0) return "card";
+  a = { bg: BG.dist(pid), mono: MONO.dist(pid), catan: CATAN.dist(pid) };
+  for (k in a) if (a[k] < d) { d = a[k]; b = k; }
+  return b;
+}
+// 表示を手放したとき: 次に出す卓が、同じ内容でも書き直すようにする
+function hudFreed(pid) {
+  if (PL[pid]) PL[pid].hudKey = "";
+  BG.dirtyHud(pid); MONO.dirtyHud(pid); CATAN.dirtyHud(pid);
 }
 // 着席状態が変わった人だけ付け直す（updateUi から呼ぶ）
 function refreshCardVis(p) {
   var key = p.t + ":" + p.s + (p.t >= 0 && TABLES[p.t].match ? "m" : "") + "|" + (BG.isSeated(p.pid) ? "b" : "") + (MONO.isSeated(p.pid) ? "m" : "") + (CATAN.isSeated(p.pid) ? "c" : "");
-  if (key === p.visKey) return;
+  // 立っている人: 試合が始まった卓の席の目印を隠し、終わったらまた見せる
+  var open = p.t < 0 ? TABLES.map(function (T) { return T.match ? 1 : 0; }).join("") : "", all = key !== p.visKey;
+  if (!all && open === p.visOpen) return;
   p.visKey = key;
-  for (var id in MESH) setFor(p.pid, id, "canSee", !seatHides(p.pid, MESH[id].t) && baseSee(id, p.pid));
+  p.visOpen = open;
+  for (var id in MESH) if (all || MESH[id].type === "seat") setFor(p.pid, id, "canSee", !seatHides(p.pid, MESH[id].t, id) && baseSee(id, p.pid));
 }
 function setFor(pid, id, key, val) {
   if (!pid) return;
@@ -3952,19 +3977,9 @@ function buildCard(T, card, pos, ax, opt) {
   var R = CFG.render;
   var g = { parts: [], pos: pos.slice(), body: null };
   var add = function (type, mopts, off, size) {
-    var id = createMesh(type, mopts, [pos[0] + off[0], pos[1] + off[1], pos[2] + off[2]], opt.info || { type: "part", t: T.i });
+    var id = createMesh(type, mopts, [pos[0] + off[0], pos[1] + off[1], pos[2] + off[2]], opt.info || { type: "part", t: T.i },
+      opt.owner ? { own: opt.owner } : opt.hideFor ? { hf: opt.hideFor } : opt.hs && opt.hs.length ? { hs: opt.hs } : null);
     if (!id) return false;
-    if (opt.owner) {
-      VISBASE[id] = { own: opt.owner };
-      setAll(id, "canSee", false);
-      setFor(opt.owner, id, "canSee", true);
-    } else if (opt.hideFor) {
-      VISBASE[id] = { hf: opt.hideFor };
-      setFor(opt.hideFor, id, "canSee", false);
-    } else if (opt.hs && opt.hs.length) {
-      VISBASE[id] = { hs: opt.hs };
-      opt.hs.forEach(function (q) { setFor(q, id, "canSee", false); });
-    }
     g.parts.push({ id: id, off: off, box: type === "Box" ? mopts : null });
     return id;
   };
@@ -4084,12 +4099,8 @@ function renderFx(T, M) {
       if (T.view.fly.length >= 12) return;
       var from = deckPos(T, d),
         bs = axisSize(flatAxes(d), R.cardW, R.cardH, 0.03);
-      var id = createMesh("Box", { width: bs[0], height: bs[1], depth: bs[2], diffuseColor: M.key === "uno" ? R.backUno : R.backTrump, hideDist: R.hideDist }, from, { type: "part", t: T.i, cd: d + "", c0: !i });
+      var id = createMesh("Box", { width: bs[0], height: bs[1], depth: bs[2], diffuseColor: M.key === "uno" ? R.backUno : R.backTrump, hideDist: R.hideDist }, from, { type: "part", t: T.i, cd: d + "", c0: !i }, p.pid ? { hs: [p.pid] } : null);
       if (!id) return;
-      if (p.pid) {
-        VISBASE[id] = { hs: [p.pid] };
-        setFor(p.pid, id, "canSee", false);
-      }
       T.view.fly.push({ id: id, from: from, to: [T.c[0] + seat.dir[0] * R.stackDist, T.c[1] + 0.12, T.c[2] + seat.dir[1] * R.stackDist], t0: f.at });
     });
   });
@@ -4399,12 +4410,9 @@ function drawTray(T, v, p, fp, turn) {
     v.traySig = sig;
     if (on) [["rim", 0.1, 0.012, R.trayEdge], ["tray", 0, 0.03, R.tray]].forEach(function (q) {
       var s = axisSize(fp.ax, z[0] + q[1], z[1] + q[1], 0.012), o = { width: s[0], height: s[1], depth: s[2], diffuseColor: q[3], hideDist: R.hideDist };
-      var id = v[q[0]] = createMesh("Box", o, vadd([T.c[0], T.c[1], T.c[2]], fp.ax, q[2], 0, -R.flatFront + fp.h / 2), { type: "part", t: T.i });
+      var id = v[q[0]] = createMesh("Box", o, vadd([T.c[0], T.c[1], T.c[2]], fp.ax, q[2], 0, -R.flatFront + fp.h / 2), { type: "part", t: T.i }, { own: p.pid });
       if (!id) return;
       v[q[0] + "O"] = o;
-      VISBASE[id] = { own: p.pid };
-      setAll(id, "canSee", false);
-      setFor(p.pid, id, "canSee", true);
     });
   }
   if (v.rim && v.rimOn !== turn) {
@@ -4503,11 +4511,7 @@ function btnToks(b, txt, px, col, lite) {
 // v: 作ったメッシュを覚えておく所, d: 本人の席の向き, lite: メッシュを節約する（名札だけで作る）
 function drawBtnList(T, v, pid, d, list, lite) {
   var R = CFG.render, ax = flatAxes(d), K = CFG.camera, back = -(T.r + K.back);
-  var sig = pid + d + (lite ? "l" : "") + list.map(function (b) { return [b.id, b.u, b.v, b.w, b.h, b.sub != null]; }).join("|"), own = function (id) {
-    VISBASE[id] = { own: pid };
-    setAll(id, "canSee", false);
-    setFor(pid, id, "canSee", true);
-  };
+  var sig = pid + d + (lite ? "l" : "") + list.map(function (b) { return [b.id, b.u, b.v, b.w, b.h, b.sub != null]; }).join("|"), own = { own: pid };
   if (v.btnSig !== sig) {
     killButtons(v);
     v.btnSig = sig;
@@ -4516,16 +4520,11 @@ function drawBtnList(T, v, pid, d, list, lite) {
       var info = function () { return b.plain || b.plate ? { type: "part", t: T.i } : { type: "btn", t: T.i, own: pid, act: b.id, rect: cardRect(pos, d, b.w, b.h), y: pos[1] + 0.04 }; };
       var o = { width: s[0], height: s[1], depth: s[2], diffuseColor: b.col, hideDist: R.hideDist };
       var dot = function (dv, inf) { // 名札は、ボタンの上の面にちょうど重なって見える所に置く
-        var id = createMesh("Box", { width: 0.012, height: 0.01, depth: 0.012, diffuseColor: b.col || [20, 28, 34], hideDist: R.hideDist }, tagSpot(T, d, b.u * (1 + k), b.v + dv + (b.v + dv - back) * k), inf);
-        if (id) own(id);
-        return id;
+        return createMesh("Box", { width: 0.012, height: 0.01, depth: 0.012, diffuseColor: b.col || [20, 28, 34], hideDist: R.hideDist }, tagSpot(T, d, b.u * (1 + k), b.v + dv + (b.v + dv - back) * k), inf, own);
       };
       var q = { o: o, key: "", id: null, tag: null, sub: null };
-      if (!b.plain && (!lite || b.plate)) q.id = createMesh("Box", o, pos, info());
-      if (q.id) {
-        own(q.id);
-        if (!b.plate) { setFor(pid, q.id, "interactable", true); setFor(pid, q.id, "interactionPrompt", b.txt); }
-      }
+      if (!b.plain && (!lite || b.plate)) q.id = createMesh("Box", o, pos, info(), own);
+      if (q.id && !b.plate) { setFor(pid, q.id, "interactable", true); setFor(pid, q.id, "interactionPrompt", b.txt); }
       if (!b.plate) q.tag = dot(b.sub != null && !lite ? b.h * 0.16 : 0, q.id ? { type: "part", t: T.i } : info());
       if (b.sub != null && !lite) q.sub = dot(-b.h * 0.27, { type: "part", t: T.i });
       return q;
@@ -4560,7 +4559,7 @@ function drawButtons(T, M, pi, v, pr, n) {
     (v.hidTags || []).forEach(function (old) {
       if (hide.indexOf(old) >= 0 || !MESH[old]) return;
       delete VISBASE[old];
-      setFor(p.pid, old, "canSee", !seatHides(p.pid, T.i) && baseSee(old, p.pid));
+      setFor(p.pid, old, "canSee", !seatHides(p.pid, T.i, old) && baseSee(old, p.pid));
     });
     hide.forEach(function (id) { VISBASE[id] = { hf: p.pid }; setFor(p.pid, id, "canSee", false); });
     v.hidTags = hide;
@@ -4721,12 +4720,7 @@ function renderHands(T, M) {
       }
       v.curK = cfp.k;
       if (!v.cursor) {
-        v.cursor = createMesh("Box", { width: cs[0], height: cs[1], depth: cs[2], diffuseColor: [255, 170, 0], emissiveColor: [200, 110, 0], hideDist: R.hideDist }, cpos, { type: "part", t: T.i });
-        if (v.cursor) {
-          VISBASE[v.cursor] = { own: p.pid };
-          setAll(v.cursor, "canSee", false);
-          setFor(p.pid, v.cursor, "canSee", true);
-        }
+        v.cursor = createMesh("Box", { width: cs[0], height: cs[1], depth: cs[2], diffuseColor: [255, 170, 0], emissiveColor: [200, 110, 0], hideDist: R.hideDist }, cpos, { type: "part", t: T.i }, { own: p.pid });
       } else
         try {
           api.setPosition(v.cursor, cpos[0], cpos[1], cpos[2]);
@@ -4784,12 +4778,8 @@ function renderHands(T, M) {
         v.stack = null;
       }
       if (!v.stack) {
-        v.stack = createMesh("Box", { width: ss[0], height: ss[1], depth: ss[2], diffuseColor: M.key === "uno" ? R.backUno : R.backTrump, hideDist: R.hideDist }, anchorFix(spos.slice(), ss), { type: "part", t: T.i, sd: si });
+        v.stack = createMesh("Box", { width: ss[0], height: ss[1], depth: ss[2], diffuseColor: M.key === "uno" ? R.backUno : R.backTrump, hideDist: R.hideDist }, anchorFix(spos.slice(), ss), { type: "part", t: T.i, sd: si }, { hs: hideS });
         v.stackKey = sk;
-        if (v.stack) {
-          VISBASE[v.stack] = { hs: hideS };
-          hideS.forEach(function (q) { setFor(q, v.stack, "canSee", false); });
-        }
       }
     } else if (v.stack) {
       killMesh(v.stack);
@@ -5018,7 +5008,7 @@ function updateUi(p) {
   }
   refreshCardVis(p);
   if (!BG.isSeated(p.pid) && !MONO.isSeated(p.pid) && !CATAN.isSeated(p.pid)) updateCamera(p); // ボードゲーム卓・モノポリー・カタンではそちらのカメラを使う
-  var T = p.t >= 0 ? TABLES[p.t] : p.watch >= 0 && !BG.isSeated(p.pid) ? TABLES[p.watch] : null;
+  var T = p.t >= 0 ? TABLES[p.t] : nearGame(p.pid) === "card" ? TABLES[p.watch] : null;
   if (p.lbUntil && now() >= p.lbUntil) {
     // リーダーボードを閉じたら、元の表示（カード / ボードゲーム）に戻す
     p.lbUntil = 0;
@@ -5687,27 +5677,29 @@ function boxOpts(sz, col) {
 // 箱の y 位置（カード側の設定でメッシュの基準が「底」なら底を盤面に合わせる）
 function meshY(baseY, h) { return anchorHook === "bottom" ? baseY : baseY + h / 2; }
 
-/* ---- 見える範囲: 着席中の人には自分の卓のメッシュだけを見せる（席についていない人は全部見える） ---- */
+/* ---- 見える範囲: 座っている卓のメッシュだけを見せる（席についていない人には、入口の案内だけ） ---- */
 var VISKEY = {};
+function outside(pid) { return !findSeat(pid) && !(cardSeatHook && cardSeatHook(pid)); } // どの卓にも座っていない
 function canSeeT(pid, T) {
   var f = findSeat(pid);
-  if (f) return f.T === T;
-  return !(cardSeatHook && cardSeatHook(pid));
+  return f ? f.T === T : showOthers() && outside(pid);
 }
 function setSee(pid, id, v) { try { api.setOtherEntitySetting(pid, id, "canSee", v); } catch (e) {} }
 function hideNew(id, T) {
   var ids = api.getPlayerIds();
-  for (var i = 0; i < ids.length; i++) if (!canSeeT(ids[i], T)) setSee(ids[i], id, false);
+  setAll(id, "canSee", false);
+  for (var i = 0; i < ids.length; i++) if (canSeeT(ids[i], T)) setSee(ids[i], id, true);
 }
 // どちらの席から見た向きの文字を見せるか（観戦の人は、座っている人の側に合わせる）
 function sideOf(T, pid) {
   var s = seatIndex(T, pid);
   return s >= 0 ? s : T.seats[0] && !T.seats[0].cpu ? 0 : T.seats[1] && !T.seats[1].cpu ? 1 : 0;
 }
-function canSeeM(pid, m) { return canSeeT(pid, m.T) && (m.v === undefined || sideOf(m.T, pid) === m.v) && (m.only === undefined || m.only === pid); }
+// m.who: 入口の案内（1: 座っていない人にも見せる / 2: 座っていない人にだけ見せる）
+function canSeeM(pid, m) { return (m.who && outside(pid) || (m.who !== 2 && canSeeT(pid, m.T))) && (m.v === undefined || sideOf(m.T, pid) === m.v) && (m.only === undefined || m.only === pid); }
 function hideM(id) {
   var ids = api.getPlayerIds();
-  for (var i = 0; i < ids.length; i++) if (!canSeeM(ids[i], MESH_HIT[id])) setSee(ids[i], id, false);
+  for (var i = 0; i < ids.length; i++) setSee(ids[i], id, canSeeM(ids[i], MESH_HIT[id]));
 }
 // 着席状態が変わった人だけ、全メッシュの見え方を付け直す
 function refreshVis(force) {
@@ -6938,7 +6930,7 @@ var GREEN = [46, 125, 50], ORANGE = [214, 106, 20], BLUE = [38, 98, 190], GRAY =
 function menuOf(T) {
   var n = humans(T), G = gameOf(T);
   if (T.phase === "play" || T.phase === "over") return null;
-  if (!n) return { title: "オセロ / 将棋", items: [{ a: "sit", label: "ここに座って遊ぶ", col: BLUE, u: [1, 7], v: [3, 5] }] };
+  if (!n) return { who: 1, title: "オセロ / 将棋", items: [{ a: "sit", label: "ここに座って遊ぶ", col: BLUE, u: [1, 7], v: [3, 5] }] };
   if (T.phase === "wait") return {
     title: G.name + "  相手を待っています", sub: "あと " + Math.max(0, Math.ceil((T.waitUntil - now()) / 1000)) + " 秒で CPU と始まります",
     items: [{ a: "cpu", label: "今すぐ CPU と始める", col: GREEN, u: [1, 7], v: [3, 4] }, { a: "cancel", label: "やめて選び直す", col: GRAY, u: [1, 7], v: [1, 1] }],
@@ -6952,24 +6944,25 @@ function menuOf(T) {
 function killMenu(T) { if (T.menu) T.menu.ids.forEach(delMesh); T.menu = null; }
 function drawMenu(T) {
   var m = menuOf(T), flip = !(T.seats[0] && !T.seats[0].cpu) && !!T.seats[1]; // 奥の席の人だけなら、その人から見た向きに並べる
-  var sig = m ? JSON.stringify([m.items, flip, m.title]) : "";
+  var sig = m ? JSON.stringify([m.items, flip, m.title]) : "", who = m && m.who;
   if ((T.menu ? T.menu.sig : "") !== sig) {
     killMenu(T);
     if (!m) return;
     var M = T.menu = { sig: sig, ids: [], zones: [], sub: null, subText: "" };
     var pos = function (u, v) { return [T.ox + (flip ? 8 - u : u) + 0.5, T.oz + (flip ? 8 - v : v) + 0.5]; };
-    var line = function (v, tag) {
+    var line = function (v, tag, w) {
       var p = pos(4, v), id = mkMesh("Box", boxOpts([0.04, 0.02, 0.04], [30, 40, 46]), tag, "", [p[0], T.oy + 1.02, p[1]], T, true);
-      if (id !== null) { MESH_HIT[id] = { T: T, hit: { t: "none" } }; M.ids.push(id); }
+      if (id !== null) { MESH_HIT[id] = { T: T, hit: { t: "none" }, who: w || who }; if (w || who) hideM(id); M.ids.push(id); }
       return id;
     };
+    if (humans(T) === 1 && !showOthers()) line(4, fitTag([["席が 1 つ空いています: 盤をクリックして座る", "#ffffff"]], "#1b2a31", 9, 56), 2);
     line(7.4, fitTag([[m.title, "#ffd54f"]], "#1b2a31", 9, 56));
     if (m.sub) M.sub = line(6.3, null);
     m.items.forEach(function (it) {
       var a = pos(it.u[0], it.v[0]), b = pos(it.u[1], it.v[1]), w = Math.abs(a[0] - b[0]) + 1, d = Math.abs(a[1] - b[1]) + 1;
       M.zones.push({ a: it.a, x0: Math.min(a[0], b[0]) - 0.5 - T.ox, x1: Math.max(a[0], b[0]) - 0.5 - T.ox, z0: Math.min(a[1], b[1]) - 0.5 - T.oz, z1: Math.max(a[1], b[1]) - 0.5 - T.oz });
       var id = mkMesh("Box", boxOpts([w - 0.12, 0.06, d - 0.12], it.col), fitTag([[it.label, "#ffffff"]], "#10181c", w - 0.2, 52), it.label, [(a[0] + b[0]) / 2, meshY(T.oy + 1.01, 0.06), (a[1] + b[1]) / 2], T);
-      if (id !== null) { MESH_HIT[id] = { T: T, hit: { t: "menu", a: it.a } }; M.ids.push(id); }
+      if (id !== null) { MESH_HIT[id] = { T: T, hit: { t: "menu", a: it.a }, who: who }; if (who) hideM(id); M.ids.push(id); }
     });
   }
   if (m && T.menu.sub !== null && T.menu.subText !== m.sub) {
@@ -7088,7 +7081,7 @@ function viewersOf(T) {
   var ids = api.getPlayerIds(), out = [], d2 = CFG.viewDist * CFG.viewDist;
   for (var i = 0; i < ids.length; i++) {
     var p = ppos(ids[i]);
-    if (seatIndex(T, ids[i]) >= 0 || (p && dist2(p, T.center) <= d2)) out.push(ids[i]);
+    if (seatIndex(T, ids[i]) >= 0 || (p && dist2(p, T.center) <= d2 && outside(ids[i]))) out.push(ids[i]);
   }
   return out;
 }
@@ -7308,6 +7301,7 @@ function handleHit(pid, T, hit) {
     else if (hit.i === 4 && (!f || sure(pid, f.T, "resign", "投了すると負けになります"))) resign(pid);
     return;
   }
+  if (T.phase !== "play" && T.phase !== "over" && !findSeat(pid) && freeSeat(T) >= 0) { sit(pid, T, freeSeat(T)); return; } // 盤のどこをクリックしても座れる
   if (T.phase !== "play") { msg(pid, T.phase === "over" ? "対局は終わりました。少し待つと次を選べます" : seatIndex(T, pid) < 0 ? "盤の上の「ここに座って遊ぶ」をクリックしてください" : "盤の上の大きいボタンで、遊びたい対戦を選んでください"); return; }
   var s = seatIndex(T, pid);
   if (s < 0) { msg(pid, "観戦中です（着席すると対局できます）"); return; }
@@ -7364,7 +7358,7 @@ function buildInfo(T, pid) {
 }
 function hudTable(pid) {
   var f = findSeat(pid);
-  return f ? f.T : nearestTable(pid, CFG.viewDist);
+  return f ? f.T : nearGame(pid) === "bg" ? nearestTable(pid, CFG.viewDist) : null;
 }
 function updateInfo() {
   var ids = api.getPlayerIds();
@@ -7560,6 +7554,7 @@ return {
   buttons: keyButtons,
   button: keyPress,
   isSeated: function (pid) { return READY && !!findSeat(pid); },
+  dist: function (pid) { var T = nearestTable(pid, CFG.viewDist); return T ? Math.sqrt(dist2(ppos(pid), T.center)) : 1e9; },
   ownsHud: function (pid) { return !!infoCache[pid]; },
   dirtyHud: function (pid) { if (infoCache[pid]) infoCache[pid] = "dirty"; },
   meshCount: function () { return MESH_COUNT; },
@@ -7608,7 +7603,7 @@ var CFG = {
   awayDist: 28,          // 盤の中心からこれ以上離れると離席あつかい
   awayGraceMs: 15000,
   viewDist: 30,          // この距離以内なら観戦の HUD を出す
-  restDist: 26,          // カタンの対局中は、この距離以内にだれもいなければ盤のメッシュを片付けておく
+  restDist: 26,          // この距離以内にだれもいなければ、盤のメッシュを片付けておく
   joinDist: 16,          // 盤の中心からこの距離以内なら Z キーで参加できる
   resultShowMs: 15000,
   maxMeshes: 200,        // モノポリーが使うメッシュの上限（カード側はこの分を差し引く）
@@ -7820,6 +7815,7 @@ function boxOpts(w, h, d, col) {
 }
 function meshY(baseY, h) { return H.anchor === "bottom" ? baseY : baseY + h / 2; }
 var PRIV = {}; // eid -> その人だけに見えるメッシュの持ち主
+var SIGN = {}; // eid -> 立っている人にも見せる案内
 var HIT = {};  // eid -> 押したときの対象 { t: "btn" / "tile" / "dice" / "deck" / "card", k }
 // opt: { block: ブロック名（BloxdBlock で作る）, hit: 押せる対象, prompt: 照準の横の文字, pid: この人だけに見せる }
 function mkBox(w, h, d, col, pos, opt) {
@@ -7833,6 +7829,7 @@ function mkBox(w, h, d, col, pos, opt) {
   MESH_COUNT++;
   MESHES[id] = true;
   if (opt.pid) PRIV[id] = opt.pid;
+  if (opt.sign) SIGN[id] = true;
   try {
     api.setPosition(id, pos[0], meshY(pos[1], h), pos[2]);
     api.setTargetedPlayerSettingForEveryone(id, "canAttack", false, true);
@@ -7863,6 +7860,7 @@ function delMesh(id) {
   delete MESHES[id];
   delete TAGKEY[id];
   delete PRIV[id];
+  delete SIGN[id];
   delete HIT[id];
   MESH_COUNT = Math.max(0, MESH_COUNT - 1);
 }
@@ -7892,24 +7890,23 @@ function fitTag(id, parts, bg, w, max) {
 }
 // 名札だけを出すための小さいメッシュ
 function mkText(pos, pid) { return mkBox(0.04, 0.02, 0.04, null, pos, { block: B.slab, pid: pid }); }
-// 席についている人には、自分のゲームのメッシュだけを見せる
-function canSee(pid) {
-  if (seatOf(pid) >= 0) return true;
-  return !(H.otherSeated && H.otherSeated(pid));
-}
+// 席についている人だけに見せる。どこにも座っていない人には、参加できる間だけ入口の案内（SIGN）を見せる
+// "1": 参加者 / "0": ほかの卓に座っている / "s", "s1": 立っている人（s1 は案内を出す間）
+function visOf(pid) { return seatOf(pid) >= 0 ? "1" : H.otherSeated && H.otherSeated(pid) ? "0" : showOthers() ? "1" : M && (M.phase === "idle" || M.phase === "lobby") ? "s1" : "s"; }
 function setSee(pid, id, v) { try { api.setOtherEntitySetting(pid, id, "canSee", v); } catch (e) {} }
-function sees(pid, id) { return canSee(pid) && (!PRIV[id] || PRIV[id] === pid); }
+function sees(pid, id) { var v = visOf(pid); return SIGN[id] ? v === "s1" : v === "1" && (!PRIV[id] || PRIV[id] === pid); }
 function hideNew(id) {
   var ids = api.getPlayerIds();
-  for (var i = 0; i < ids.length; i++) if (!sees(ids[i], id)) setSee(ids[i], id, false);
+  setAll(id, "canSee", false);
+  for (var i = 0; i < ids.length; i++) if (sees(ids[i], id)) setSee(ids[i], id, true);
 }
 function refreshVis() {
   var ids = api.getPlayerIds();
   for (var i = 0; i < ids.length; i++) {
-    var pid = ids[i], key = canSee(pid) ? "1" : "0";
-    if (VISKEY[pid] === key) continue;
+    var pid = ids[i], key = visOf(pid), was = VISKEY[pid];
+    if (was === key) continue;
     VISKEY[pid] = key;
-    for (var id in MESHES) setSee(pid, id, sees(pid, id));
+    for (var id in (was && was[0] === "s" && key[0] === "s" ? SIGN : MESHES)) setSee(pid, id, sees(pid, id));
   }
 }
 
@@ -7917,6 +7914,16 @@ function refreshVis() {
 // 5. 盤の形（マスの範囲・向き）
 // ---------------------------------------------------------------------
 var M = null; // 卓（1 つ）
+// だれも座っていない間の飾り: 盤のふちを、土地のグループの色の本物のブロックで描く（マスの札は、座った人にしか見えないので）
+function paintRing() {
+  var on = M.phase === "idle" && !showOthers(), c = M.center;
+  if (M.ringOn === on) return;
+  M.ringOn = on;
+  for (var x = M.ox; x < M.ox + W; x++) for (var z = M.oz; z < M.oz + W; z++) {
+    var i = tileAt(x + 0.5, z + 0.5), T = TILES[i];
+    if (T && Math.max(Math.abs(x + 0.5 - c[0]), Math.abs(z + 0.5 - c[2])) > W / 2 - TD) setB(x, M.oy, z, !on ? B.ring : T.t === "prop" ? B["g" + T.g] : B.slab);
+  }
+}
 // マス i の範囲 { x0, x1, z0, z1（小数の座標）, cx, cz, inw: 内向き, al: 辺に沿う向き, corner }
 function rect(i) {
   var n = SIDE + 1, side = Math.floor(i / n), k = i % n, r;
@@ -7983,7 +7990,7 @@ function buildBoard() {
   for (x = M.ox - 1; x <= M.ox + W; x++) for (z = M.oz - 1; z <= M.oz + W; z++) {
     for (y = M.oy + 1; y <= M.oy + 3; y++) setB(x, y, z, "Air");
     var inner = x >= M.ox + TD && x < M.ox + W - TD && z >= M.oz + TD && z < M.oz + W - TD;
-    setB(x, M.oy, z, inner ? B.center : B.ring);
+    if (!M.ringOn) setB(x, M.oy, z, inner ? B.center : B.ring); // 作り直しのときは、飾りの色のまま
   }
   // マスの札（名前・値段・持ち主）と、土地のグループの色の帯（内側のふち）
   // 名札はマスの幅いっぱいの大きい文字で 2 行（名前 / 値段か持ち主）。色の帯は内側へ張り出させて、名札に隠れないようにする
@@ -8004,6 +8011,9 @@ function buildBoard() {
   for (var k = 0; k < 2; k++) M.dice[k] = mkBox(DICE.s, DICE.s, DICE.s, DICE.col, M.center, { hit: { t: "dice" }, prompt: "サイコロ", tall: true });
   M.status = mkBox(STATUS.w, 0.08, STATUS.d, [20, 50, 30], M.center, { hit: { t: "status" }, prompt: CFG.title });
   M.statusL = [mkText(M.center), mkText(M.center)];
+  // 立っている人にだけ見せる入口の案内（横から読むので、縦に並べて浮かせる）
+  M.sign = [3.2, 1.9].map(function (y) { return mkBox(0.04, 0.02, 0.04, null, [M.center[0], M.oy + y, M.center[2]], { block: B.slab, sign: true }); });
+  fitTag(M.sign[0], [S(CFG.title, "#ffd54f")], "#14324a", 12, 90);
   M.decks.chance = mkBox(1.9, 0.4, 1.3, DECK_COLOR.chance, M.center, { hit: { t: "deck", k: "chance" }, prompt: "チャンスの山札", tall: true });
   M.decks.chest = mkBox(1.9, 0.4, 1.3, DECK_COLOR.chest, M.center, { hit: { t: "deck", k: "chest" }, prompt: "町内会の山札", tall: true });
   M.built = true;
@@ -8113,8 +8123,10 @@ function renderCenter() {
   } else if (M.phase === "lobby") {
     a = [S(CFG.title, "#ffd54f"), S("  参加者 " + humansSeated() + " 人", "#ffffff")];
     b.push("青い札をクリックでルール変更");
-  } else a = [S(CFG.title, "#ffd54f"), S(M.phase === "over" ? "  ゲーム終了" : "  Z キーで参加", "#ffffff")];
+  } else a = [S(CFG.title, "#ffd54f"), S(M.phase === "over" ? "  ゲーム終了" : "  盤をクリックか Z キーで参加", "#ffffff")];
   placeDice();
+  var h = humansSeated();
+  fitTag(M.sign[1], [S("盤をクリックか Z キーで参加", "#ffffff"), S(h ? "（いま " + h + " 人）" : "（1 人でも Bot と遊べる）", "#b9d6ea")], "#14324a", 14, 50);
   fitTag(M.statusL[0], a, "#142a1b", STATUS.w, 74);
   if (b.length) fitTag(M.statusL[1], [S(b.join("   "), "#ffd54f")], "#142a1b", STATUS.w, 48); else setTag(M.statusL[1], null);
   for (var k = 0; k < 2; k++) {
@@ -8197,7 +8209,7 @@ function viewers() {
   var ids = api.getPlayerIds(), out = [], d2 = CFG.viewDist * CFG.viewDist;
   for (var i = 0; i < ids.length; i++) {
     var p = ppos(ids[i]);
-    if (seatOf(ids[i]) >= 0 || (p && dist2(p, M.center) <= d2)) out.push(ids[i]);
+    if (seatOf(ids[i]) >= 0 || (p && dist2(p, M.center) <= d2 && !(H.otherSeated && H.otherSeated(ids[i])))) out.push(ids[i]);
   }
   return out;
 }
@@ -9212,7 +9224,7 @@ function interact(pid, x, y, z, eid) {
   }
   if (!hit && inBoard) { var i = tileAt(x + 0.5, z + 0.5); if (i >= 0) hit = { t: "tile", k: i }; }
   if (!seated) {
-    if (hit && hit.t === "tile") msg(pid, deedText(hit.k), "#ffd54f");
+    if (showOthers() && M.phase === "play" && hit && hit.t === "tile") msg(pid, deedText(hit.k), "#ffd54f");
     else sit(pid);
     return true;
   }
@@ -9302,7 +9314,7 @@ function hud(pid) {
 function updateHud() {
   var ids = api.getPlayerIds();
   for (var i = 0; i < ids.length; i++) {
-    var pid = ids[i], mine = seatOf(pid) >= 0 || near(pid, CFG.viewDist);
+    var pid = ids[i], mine = seatOf(pid) >= 0 || nearGame(pid) === "mono";
     if (H.hudBusy && H.hudBusy(pid)) continue;
     if (!mine) {
       if (HUDKEY[pid]) { delete HUDKEY[pid]; try { api.setClientOption(pid, "RightInfoText", ""); } catch (e) {} if (H.onHudRelease) try { H.onHudRelease(pid); } catch (e2) {} }
@@ -9356,7 +9368,7 @@ function checkAway(ms) {
 // 13. 入口（カード側から呼ぶ）
 // ---------------------------------------------------------------------
 var acc = 0;
-// ほかの卓がメッシュをたくさん使っていて、この盤の近くにだれもいない間は、盤のメッシュを片付けておく（近づくと作り直す）
+// この盤の近くにだれもいない間は、盤のメッシュを片付けておく（近づくと作り直す）
 function restNow() {
   return M.phase === "idle" && !!H.crowded && H.crowded() && !api.getPlayerIds().some(function (pid) { var p = ppos(pid); return p && dist2(p, M.center) <= CFG.restDist * CFG.restDist; });
 }
@@ -9373,12 +9385,14 @@ function tick(ms) {
   if (!M.built) {
     if (acc < 1000) return;
     acc = 0;
+    if (M.asleep) updateHud(); // 片付けたあとも、離れた人の右の表示は消す
     if (M.asleep && restNow()) return;
     if (M.asleep && H.room && H.room() < 125 && !M.asked) { M.asked = true; if (H.makeRoom) H.makeRoom(); return; } // 盤を出す場所が足りなければ空けてもらう
     M.asleep = false; M.asked = false;
     buildBoard();
     return;
   }
+  paintRing();
   if (acc >= 500 && restNow()) { putAway(); return; }
   afterStand();
   if (M.phase === "play") {
@@ -9432,7 +9446,7 @@ function command(pid, text) {
   }
   return false;
 }
-function close() { for (var id in MESHES) { try { api.deleteMeshEntity(id); } catch (e) {} } MESHES = {}; HIT = {}; PRIV = {}; MESH_COUNT = 0; }
+function close() { for (var id in MESHES) { try { api.deleteMeshEntity(id); } catch (e) {} } MESHES = {}; HIT = {}; PRIV = {}; SIGN = {}; MESH_COUNT = 0; }
 
 return {
   tick: function (ms) { try { tick(ms); } catch (e) { try { api.log("estate error: " + e + " " + (e && e.stack)); } catch (e2) {} } },
@@ -9443,6 +9457,7 @@ return {
   button: button,
   isSeated: function (pid) { return seatOf(pid) >= 0; },
   near: function (pid) { return !!M && near(pid, CFG.joinDist); },
+  dist: function (pid) { return near(pid, CFG.viewDist) ? Math.sqrt(dist2(ppos(pid), M.center)) : 1e9; },
   ownsHud: function (pid) { return !!HUDKEY[pid]; },
   dirtyHud: function (pid) { if (HUDKEY[pid]) HUDKEY[pid] = "dirty"; },
   meshCount: function () { return MESH_COUNT; },
@@ -9487,9 +9502,9 @@ var C = {
   maxOffers: 6,       // 1 ターンに提案できる回数
   awayDist: 30, awayGraceMs: 15000, viewDist: 26, joinDist: 15,
   maxMeshes: 320,     // カタンが使うメッシュの上限（全体の上限は 400）
-  reserve: [235, 195, 120], // 対局中、ほかの卓から空けておいてもらう数（細かさ 0 / 1 / 2 のとき）
+  reserve: [235, 195, 160], // 対局中、ほかの卓から空けておいてもらう数（細かさ 0 / 1 / 2 のとき）
   others: [90, 200],  // ほかの卓が使うメッシュがこれを超えたら、盤を 1 段・2 段と簡単にする
-  minRoom: 95,        // 開始に必要な空き
+  minRoom: 115,       // 開始に必要な空き
   lobbyCap: 396,
   // 真上寄りの固定カメラ。どの席からも同じ向きで見える（文字がいつもまっすぐ）
   camera: { enabled: true, height: 16.2, back: 3, look: 2.3, fov: 62, facing: "cursor", blendMs: 700 },
@@ -9788,7 +9803,7 @@ function nearTable(pid, d) {
   if (p) TB.forEach(function (T) { var q = dist(T, p); if (q <= bd && Math.abs(p[1] - T.oy) < 12) { bd = q; best = T; } });
   return best;
 }
-function viewers(T) { return pids().filter(function (pid) { var p = ppos(pid); return seatIn(T, pid) >= 0 || (p && dist(T, p) <= C.viewDist && !tableOf(pid)); }); }
+function viewers(T) { return pids().filter(function (pid) { var p = ppos(pid); return seatIn(T, pid) >= 0 || (p && dist(T, p) <= C.viewDist && !tableOf(pid) && !elsewhere(pid)); }); }
 function say(T, text, color) {
   T.log.push([text, color || "#e0e0e0"]);
   if (T.log.length > 6) T.log.shift();
@@ -10286,13 +10301,14 @@ function timers(T) {
 // ---------------------------------------------------------------------
 // 8. メッシュ（上限の管理・見える人の制御）
 // ---------------------------------------------------------------------
-var COUNT = 0, MESHES = {}, PRIV = {}, TAGKEY = {}, HIT = {}, VISKEY = {}, FULL = false;
+// MESHES: eid -> その卓
+var COUNT = 0, MESHES = {}, PRIV = {}, SIGN = {}, TAGKEY = {}, HIT = {}, VISKEY = {}, FULL = false;
 // あと何体作れるか（ほかのゲームの分を引いた残り）
 function room() { var o = 0; try { o = H.others ? H.others() : 0; } catch (e) {} return Math.min(C.maxMeshes, C.lobbyCap - o) - COUNT; }
 function meshY(y, h) { return H.anchor === "bottom" ? y : y + h / 2; }
 function boxOpts(z, col) { return { width: z[0], height: z[1], depth: z[2], diffuseColor: col, emissiveColor: col.map(function (c) { return Math.round(c * C.glow); }) }; }
 // z: [幅, 高さ, 奥行き]、look: RGB か ブロック名、p: [x, 底の y, z]、pid: この人だけに見せる
-function mk(z, look, p, pid) {
+function mk(z, look, p, pid, sign) {
   if (room() <= 0) { FULL = true; return null; }
   var id = null;
   try {
@@ -10300,18 +10316,20 @@ function mk(z, look, p, pid) {
   } catch (e) { id = null; }
   if (id === null || id === undefined) { FULL = true; return null; }
   COUNT++;
-  MESHES[id] = true;
+  MESHES[id] = TB.slice().sort(function (a, b) { return Math.abs(a.cx - p[0]) + Math.abs(a.cz - p[2]) - Math.abs(b.cx - p[0]) - Math.abs(b.cz - p[2]); })[0];
   if (pid) PRIV[id] = pid;
+  if (sign) SIGN[id] = sign;
   mov(id, p, z[1]);
   try { api.setTargetedPlayerSettingForEveryone(id, "canAttack", false, true); } catch (e2) {}
-  pids().forEach(function (q) { if (!sees(q, id)) setSee(q, id, false); });
+  setAll(id, "canSee", false);
+  pids().forEach(function (q) { if (sees(q, id)) setSee(q, id, true); });
   return id;
 }
 function mov(id, p, h) { if (id !== null) try { api.setPosition(id, p[0], meshY(p[1], h), p[2]); } catch (e) {} }
 function del(id) {
   if (id === null || id === undefined || !MESHES[id]) return;
   try { api.deleteMeshEntity(id); } catch (e) {}
-  delete MESHES[id]; delete PRIV[id]; delete TAGKEY[id]; delete HIT[id];
+  delete MESHES[id]; delete PRIV[id]; delete SIGN[id]; delete TAGKEY[id]; delete HIT[id];
   COUNT = Math.max(0, COUNT - 1);
 }
 function setHit(id, k) {
@@ -10335,12 +10353,17 @@ function tag(id, parts, bg, w, max) {
   TAGKEY[id] = k;
   try { api.setTargetedPlayerSettingForEveryone(id, "nameTagInfo", o, true); } catch (e) {}
 }
-function canSee(pid) { return !!tableOf(pid) || !(H.otherSeated && H.otherSeated(pid)); }
-function sees(pid, id) { return canSee(pid) && (!PRIV[id] || PRIV[id] === pid); }
+// 見える人: その卓に座っている人だけ。どこにも座っていない人には、入口の案内（SIGN 1: みんなに / 2: 座っていない人にだけ）
+function elsewhere(pid) { return !!(H.otherSeated && H.otherSeated(pid)); } // ほかのゲームに座っている
+function sees(pid, id) {
+  var T = tableOf(pid);
+  if (T || (showOthers() && !elsewhere(pid))) return SIGN[id] !== 2 && (!T || MESHES[id] === T) && (!PRIV[id] || PRIV[id] === pid);
+  return !!SIGN[id] && !elsewhere(pid);
+}
 function setSee(pid, id, v) { try { api.setOtherEntitySetting(pid, id, "canSee", v); } catch (e) {} }
 function refreshVis() {
   pids().forEach(function (pid) {
-    var key = canSee(pid) ? "1" : "0";
+    var T = tableOf(pid), key = T ? "t" + T.i : elsewhere(pid) ? "0" : "s";
     if (VISKEY[pid] === key) return;
     VISKEY[pid] = key;
     for (var id in MESHES) setSee(pid, id, sees(pid, id));
@@ -10353,7 +10376,7 @@ function lab(T, u, v, h) {
   var K = C.camera, k = C.text.lift / (K.height - 1);
   return at(T, u - u * k, v + (K.back - v) * k + C.text.back, h);
 }
-function mkText(T, u, v, h, pid) { return mk([0.04, 0.02, 0.04], pid ? B.mark2 : B.mark, lab(T, u, v, h), pid); }
+function mkText(T, u, v, h, pid, sign) { return mk([0.04, 0.02, 0.04], pid ? B.mark2 : B.mark, lab(T, u, v, h), pid, sign); }
 
 // ---------------------------------------------------------------------
 // 9. 盤と駒を描く
@@ -10481,12 +10504,13 @@ function houseParts(T, v, piece) {
 var ROLLV = { u: 8.15, v: 4.6 };
 function drawPublic(T) {
   var L = {}, t = now();
-  function text(k, u, v, w, parts, bg, max, h) { L[k] = { u: u, v: v, w: w, parts: parts, bg: bg, max: max, h: h || 0.1 }; }
+  function text(k, u, v, w, parts, bg, max, h, sign) { L[k] = { u: u, v: v, w: w, parts: parts, bg: bg, max: max, h: h || 0.1, sign: sign }; }
   if (T.phase === "idle") {
     // 立っている人が横から読むので、縦に並べて浮かせる
-    text("a", 0, 0, 9, [S(T.name, "#ffd54f")], "#14324a", 90, 2.4);
-    text("b", 0, 0, 12, [S("盤をクリックして座る", "#ffffff"), S("（2〜4 人・1 人でも Bot と遊べる）", "#b9d6ea")], "#14324a", 50, 1.2);
+    text("a", 0, 0, 9, [S(T.name, "#ffd54f")], "#14324a", 90, 2.4, 1);
+    text("b", 0, 0, 12, [S("盤をクリックして座る", "#ffffff"), S("（2〜4 人・1 人でも Bot と遊べる）", "#b9d6ea")], "#14324a", 50, 1.2, 1);
   } else {
+    if (T.phase === "lobby" && !showOthers()) text("b", 0, 0, 12, humans(T) < 4 ? [S("盤をクリックして参加", "#ffffff"), S("（いま " + humans(T) + " 人・もうすぐ始まります）", "#b9d6ea")] : [S("満席です", "#ffb59b")], "#14324a", 50, 1.2, 2);
     text("a", 0, -6.5, 17, guide(T), "#10202c", 58);
     if (T.dice && T.phase !== "lobby") {
       var roll = T.rolling > t, d = roll ? [1 + rnd(6), 1 + rnd(6)] : T.dice;
@@ -10499,9 +10523,10 @@ function drawPublic(T) {
   for (k in T.pub) if (!L[k]) { del(T.pub[k].id); (T.pub[k].box || []).forEach(del); delete T.pub[k]; }
   for (k in L) {
     m = T.pub[k];
-    if (!m || m.at !== [L[k].u, L[k].v, L[k].h].join()) {
+    var at0 = [L[k].u, L[k].v, L[k].h, L[k].sign].join();
+    if (!m || m.at !== at0) {
       if (m) del(m.id);
-      m = T.pub[k] = { at: [L[k].u, L[k].v, L[k].h].join(), id: mkText(T, L[k].u, L[k].v, L[k].h) };
+      m = T.pub[k] = { at: at0, id: mkText(T, L[k].u, L[k].v, L[k].h, null, L[k].sign) };
       if (m.id === null) { delete T.pub[k]; continue; }
     }
     tag(m.id, L[k].parts, L[k].bg, L[k].w, L[k].max);
@@ -10931,7 +10956,7 @@ function hud(T, pid) {
 }
 function updateHud() {
   pids().forEach(function (pid) {
-    var T = tableOf(pid) || (H.otherSeated && H.otherSeated(pid) ? null : nearTable(pid, C.viewDist));
+    var T = tableOf(pid) || (nearGame(pid) === "catan" ? nearTable(pid, C.viewDist) : null);
     if (H.hudBusy && H.hudBusy(pid)) return;
     if (!T || !T.ready) {
       if (HUDKEY[pid]) { delete HUDKEY[pid]; try { api.setClientOption(pid, "RightInfoText", ""); } catch (e) {} if (H.onHudRelease) try { H.onHudRelease(pid); } catch (e2) {} }
@@ -11054,6 +11079,7 @@ return {
   spare: function (pid) { return ((UI[pid] || {}).miss || []).slice(0, 8).map(function (q, i) { return btn("ct_" + q.id, "hand", "Digit" + (i + 1), q.t); }); },
   isSeated: function (pid) { return !!tableOf(pid); },
   near: function (pid) { return !!nearTable(pid, C.joinDist); },
+  dist: function (pid) { var T = nearTable(pid, C.viewDist); return T ? dist(T, ppos(pid)) : 1e9; },
   ownsHud: function (pid) { return !!HUDKEY[pid]; },
   dirtyHud: function (pid) { if (HUDKEY[pid]) HUDKEY[pid] = "dirty"; },
   meshCount: function () { return COUNT; },
@@ -11075,7 +11101,7 @@ return {
   covers: function (base, x, z) { var T = { cx: base[0] + 6, cz: base[2] + 6 }; return onMat(T, x, z) || [-3.5, 4.5].some(function (u) { return Math.floor(T.cx + u) === x && (Math.floor(T.cz + 9.5) === z || Math.floor(T.cz - 12.5) === z); }); },
   rects: function () { return (CFG.catanTables || []).filter(function (d) { return d.base; }).map(function (d) { return { x0: d.base[0] - 10, x1: d.base[0] + 20, z0: d.base[2] - 8, z1: d.base[2] + 17 }; }); },
   cameraHeight: function () { return C.camera.enabled ? C.camera.height + 1 : 0; },
-  close: function () { for (var id in MESHES) { try { api.deleteMeshEntity(id); } catch (e) {} } MESHES = {}; PRIV = {}; HIT = {}; TAGKEY = {}; COUNT = 0; },
+  close: function () { for (var id in MESHES) { try { api.deleteMeshEntity(id); } catch (e) {} } MESHES = {}; PRIV = {}; SIGN = {}; HIT = {}; TAGKEY = {}; COUNT = 0; },
   setHooks: function (h) { for (var k in h) H[k] = h[k]; },
   _test: { tables: TB, geo: GEO, ui: UI, spots: spots, points: points, roadLen: roadLen, rate: rate, press: press, res: RES, cfg: C },
 };
@@ -11101,9 +11127,7 @@ BG.setHooks({
     MONO.standUp(pid, "ボードゲーム卓へ移動");
     CATAN.standUp(pid, "ボードゲーム卓へ移動");
   },
-  onHudRelease: function (pid) {
-    if (PL[pid]) PL[pid].hudKey = ""; // カード側の表示を出し直させる
-  },
+  onHudRelease: hudFreed,
   layout: annexLayout, // 盤の位置（ホール東の別館）
   hudBusy: function (pid) {
     return !!(PL[pid] && PL[pid].lbUntil); // リーダーボード表示中はボードの表示を出さない
@@ -11127,7 +11151,7 @@ MONO.setHooks({
   otherSeated: function (pid) {
     return (!!PL[pid] && PL[pid].t >= 0) || BG.isSeated(pid) || CATAN.isSeated(pid);
   },
-  crowded: function () { return CATAN.active(); }, // カタンの対局中は、だれもいないモノポリーの盤のメッシュを片付けて譲る
+  crowded: function () { return !showOthers() || CATAN.active(); }, // だれも見ないモノポリーの盤のメッシュは片付けて、ほかの卓に譲る
   room: function () { return CFG.render.lobbyMeshCap - MESH_COUNT - BG.meshCount() - CATAN.reserve() - AIM.count(); },
   makeRoom: function () { CATAN.shrink(); },
   layout: function () {
@@ -11138,9 +11162,7 @@ MONO.setHooks({
   hudBusy: function (pid) {
     return !!(PL[pid] && PL[pid].lbUntil);
   },
-  onHudRelease: function (pid) {
-    if (PL[pid]) PL[pid].hudKey = "";
-  },
+  onHudRelease: hudFreed,
   rank: function (pid, idx, n) {
     rankAward(pid, "board", idx, n, null); // ボードゲームのランクに入れる
   },
@@ -11164,9 +11186,7 @@ CATAN.setHooks({
   hudBusy: function (pid) {
     return !!(PL[pid] && PL[pid].lbUntil);
   },
-  onHudRelease: function (pid) {
-    if (PL[pid]) PL[pid].hudKey = "";
-  },
+  onHudRelease: hudFreed,
   rank: function (pid, idx, n) {
     rankAward(pid, "board", idx, n, null);
   },
@@ -11313,8 +11333,9 @@ onPlayerAltAction = function (pid, x, y, z, block, targetEId) {
 onPlayerClick = function (pid, wasAltClick, x, y, z, block, targetEId) {
   safe("click", function () {
     if (MONO.isSeated(pid)) MONO.interact(pid, x, y, z, targetEId);
-    else if (CATAN.isSeated(pid) || (targetEId != null && CATAN.owns(targetEId))) CATAN.interact(pid, x, y, z, targetEId); // カタン: 盤のまわりのボタン
-    else if (BG.isSeated(pid) || (targetEId != null && BG.owns(targetEId))) BG.interact(pid, x, y, z, targetEId); // オセロ / 将棋: 盤の上のボタン・マス・駒
+    else if (CATAN.isSeated(pid)) CATAN.interact(pid, x, y, z, targetEId); // カタン: 盤のまわりのボタン
+    else if (BG.isSeated(pid)) BG.interact(pid, x, y, z, targetEId); // オセロ / 将棋: 盤の上のボタン・マス・駒
+    else if ((!PL[pid] || PL[pid].t < 0) && (BG.interact(pid, x, y, z, targetEId) || MONO.interact(pid, x, y, z, targetEId) || CATAN.interact(pid, x, y, z, targetEId))) return; // 立っている人: 盤をクリックして座る
     else if (meshUi() && (!PL[pid] || PL[pid].t < 0) && (targetEId == null ? !wasAltClick : MESH[targetEId] && MESH[targetEId].type === "seat")) onAlt(pid, x, y, z, block, targetEId); // 席の目印か卓を左クリックで着席
     else if (PL[pid] && PL[pid].t >= 0) clickCard(pid, x, y, z, block, targetEId != null && MESH[targetEId] && MESH[targetEId].type === "seat" ? null : targetEId); // カード卓: 手札・山札を左クリック
   });
