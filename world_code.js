@@ -7809,7 +7809,7 @@ function stand(pid, reason) {
     if (humansSeated() === 0) { say("参加者がいなくなったためゲームを終了しました"); resetGame(); }
   } else {
     say(`${name} が退席しました（${reason}）`);
-    if (humansSeated() === 0) { M.phase = "idle"; M.host = null; M.rules = defaultRules(); }
+    if (humansSeated() === 0) resetGame(); // 結果の表示中でも、コマと家を片付けてから待機に戻る
   }
   fixHost();
   render();
@@ -7830,6 +7830,7 @@ function startGame(pid) {
   var total = Math.max(list.length, Math.max(2, M.rules.players)), bn = 1;
   while (list.length < total && list.length < 6) list.push({pid: null, name: "Bot" + bn++, si: -1, bot: true});
   shuffle(list);
+  M.players.forEach(killToken); // 前の試合のコマが残らないように
   M.players = list.map((x, i) => ({pid: x.pid, name: x.name, si: x.si, bot: x.bot, c: i, cash: M.rules.startCash, pos: 0, jail: 0, jailCards: 0, out: false, outAt: 0, timeouts: 0, tok: [], tokOff: [], at: null, anim: null}));
   M.own = {};
   BUYABLE.forEach((i) => { M.own[i] = {o: -1, h: 0, m: false}; });
@@ -8666,8 +8667,8 @@ function simPlay(Z, p, out, seed) {
 }
 function simRounds() { return M.rules.timeLimit ? Math.max(1, Math.min(SIMC.rounds, Math.round((M.startAt + M.rules.timeLimit * 60000 - now()) / (9000 * live().length)))) : M.rules.goal ? SIMC.goalRounds : SIMC.rounds; }
 // rounds: 何周先まで / n: 何回遊ぶか / ms: 1 回に使う時間（ミリ秒） / max: 考える時間の上限 / least: これより少ない回数しか遊べなかったら（サーバーが重いとき）、式だけで決める
-// deals: 調べる交渉の数 / gain: 持ちかけるのに要る得 / yes: 承諾に要る得（人からの話は askHuman） / swap: 早送りの中で交渉が起きる割合（%）
-var SIMC = {rounds: 12, goalRounds: 30, n: 200, ms: 5, max: 1800, least: 40, deals: 12, gain: 0.01, yes: 0, human: 0.01, swap: 10};
+// deals: 調べる交渉の数 / gain: 持ちかけるのに要る得 / bear, last: 交渉を受けるときにがまんできる損 [安いとき, 高く買ってくれるときの上乗せ]（last: 相手の色がそろうとき） / cold: 相手も Bot のときに、がまんする損を何倍にするか / swap: 早送りの中で交渉が起きる割合（%）
+var SIMC = {rounds: 12, goalRounds: 30, n: 200, ms: 5, max: 1800, least: 40, deals: 12, gain: 0.01, bear: [0.02, 0.04], last: [0.01, 0.05], cold: 0, swap: 10};
 // 交渉のあとの盤。c: 持ちかけた側が渡す現金
 function simSwap(Z, t, c) {
   Z = simCopy(Z);
@@ -8762,9 +8763,9 @@ function botDeal(P) {
     if (D.cut !== D.made) { D.cut = D.made; D.deals = D.deals.slice(0, SIMC.deals); }
     var R = simThink("deal" + M.tn + ":" + M.made, () => { var Z = simNow(); return [Z].concat(D.deals.map((d) => simSwap(Z, d.t, d.t.cash))); });
     if (!R) return true;
-    if (R.ok) D.deals.forEach((d, k) => { d.up = R.w[k + 1][pi] - R.w[0][pi]; d.s = d.up * (R.w[k + 1][d.t.to] >= R.w[0][d.t.to] ? 1 : 0.4); });
+    if (R.ok) D.deals.forEach((d, k) => { d.up = R.w[k + 1][pi] - R.w[0][pi]; d.s = d.up * (R.w[k + 1][d.t.to] >= R.w[0][d.t.to] - 0.02 ? 1 : 0.4); });
     if (R.ok) D.deals = D.deals.filter((d) => d.up > SIMC.gain);
-    D.seen = true; // 相手が損をしそうな話は、断られやすいので後回し
+    D.seen = true; // 相手がはっきり損をする話は、断られやすいので後回し
   }
   D.left--;
   D.deals.sort((a, b) => b.s - a.s);
@@ -8795,10 +8796,15 @@ function botAnswerTrade() {
   var L = [c, low, (low + top) / 2, top].map((x, k) => k ? Math.ceil(x / 10) * 10 : x).filter((x, k) => !k || (x > c && x <= A.cash)), R = simThink("ans" + M.tn + ":" + t.from + t.to + dealKey(t) + c, () => { var Z = simNow(); return [Z].concat(L.map((x) => simSwap(Z, t, x))); });
   if (!R) return;
   if (R.ok) {
-    var up = L.map((x, k) => R.w[k + 1][t.to] - R.w[0][t.to]), ok = (k) => up[k] >= (A.bot ? SIMC.yes : SIMC.human) && L[k] >= low && -L[k] <= purseOf(t.to, t.give);
+    // 早送りの見積もりには誤差があるので、小さな損なら値段で決める。高く買ってくれるほど、がまんできる損も大きくなる
+    var full = completes(t.get, t.from), full2 = completes(t.give, t.to), up = L.map((x, k) => R.w[k + 1][t.to] - R.w[0][t.to]);
+    // Bot どうしはきびしめに、首位の相手（勝つ割合が平均の 1.4 倍以上）にもきびしめにする
+    var soft = (A.bot ? SIMC.cold : 1) * (R.w[0][t.from] * live().length > 1.4 ? 0.5 : 1);
+    var bear = (x) => { var g = clamp((x - low) / Math.max(30, top - low), 0, 2); return soft * (full ? SIMC.last[0] + SIMC.last[1] * g : SIMC.bear[0] + SIMC.bear[1] * g); };
+    var ok = (k) => up[k] >= -bear(L[k]) && L[k] >= low - 5 && -L[k] <= purseOf(t.to, t.give);
     if ((!t.get.length && !t.getCash) || ok(0)) { say(voice(P, "ok"), MINT); return answerTrade(true); }
-    // いちばん安く納得できる条件にして返す（相手がひどく損をする条件は返さない）
-    if (!t.back && (t.give.length || t.get.length)) for (var k = 1; k < L.length; k++) if (ok(k) && R.w[k + 1][t.from] - R.w[0][t.from] > (A.bot ? 0 : -0.05)) { endTradeWait(); return openTrade(t.to, t.from, t.get, t.give, -L[k], "back"); }
+    // いちばん安く納得できる条件にして返す（相手がひどく損をする条件は返さない）。ふつうの土地なら、少なくとも上限の値段は伝える
+    if (!t.back && (t.give.length || t.get.length)) for (var k = 1; k < L.length; k++) if ((ok(k) || (k === L.length - 1 && !full && !full2 && t.get.length && L[k] >= low)) && (!A.bot || R.w[k + 1][t.from] > R.w[0][t.from])) { endTradeWait(); return openTrade(t.to, t.from, t.get, t.give, -L[k], "back"); }
     return refuse(c < low);
   }
   // 相場より悪い話には乗らない。相場よりずっと良い話なら、相手の色がそろっても乗る

@@ -998,10 +998,31 @@ function monoMind() {
     if (M.trade && M.trade.back && M.trade.getCash > 420) throw new Error("crazy counter " + M.trade.getCash);
   }
   M.rules.goal = 0;
+  // 人からのまともな提案は、だいたい承諾する。だめでも、黙って断らずに条件を返す。半額の提案は承諾しない
+  let yes = 0, tries = 0;
+  for (let k = 0; k < 12; k++) {
+    M.players.forEach((P, i) => { P.cash = 1200; P.pos = 20; if (i !== me) P.mind = k % 6; });
+    own({ 6: a, 11: b, 13: me, 16: c, 21: a, 23: b, 26: c, 31: me, 37: a, 5: b, 15: c, 25: me });
+    const say2 = (get, cash) => { turn(me, "post"); M.sim = null; M.trade = { from: me, to: M.own[get].o, give: [], get: [get], giveCash: cash, getCash: 0, rest: 30000, until: S.ctx.Date.now() + 30000, botAt: 0 }; for (let g = 0; g < 100 && M.trade && !M.trade.back; g++) S.adv(50); };
+    const i = [6, 11, 16, 21][k % 4], from = M.own[i].o, price = M.tiles[i].price;
+    say2(i, Math.round(price * 0.05) * 10); if (M.own[i].o !== from) throw new Error("bot sold a tile at half price");
+    say2(i, Math.round(price * 0.15) * 10); tries++; if (M.own[i].o === me) yes++;
+  }
+  if (yes < 9) throw new Error("bots refuse fair offers: " + yes + "/" + tries);
+  // 結果の表示中に全員が席を立っても、前の試合のコマと家が残らない
+  M.trade = null; const count = () => MO.meshCount(); let first = 0;
+  for (let k = 0; k < 3; k++) {
+    if (M.phase === "play") { M.rules.timeLimit = 15; M.startAt -= 9e8; S.adv(1000); }
+    if (M.phase !== "over") throw new Error("game did not end: " + M.phase);
+    S.ctx.onPlayerChat("p0", "!mostand"); S.adv(1000);
+    if (M.phase !== "idle" || M.players.length) throw new Error("old game left: " + M.phase + " " + M.players.length);
+    if (!k) first = count(); else if (count() !== first) throw new Error("old tokens left: " + first + " -> " + count());
+    S.ctx.onPlayerChat("p0", "!mosit"); S.adv(500); M.rules.players = 4; S.ctx.onPlayerChat("p0", "!mostart"); S.adv(1500);
+  }
   if (asks < 8) throw new Error("bots stopped asking for the last tile " + asks);
   if (asked < 5 || human < 4 || fair < 2) throw new Error("bots do not trade: " + [asked, human, fair]);
   clean(S, "mono mind");
-  return "houses " + built + ", offers " + asked + "/6, to a human " + human + "/6, groups completed " + fair + "/6, most for a $100 tile $" + top + " (" + asks + " asks)";
+  return "houses " + built + ", offers " + asked + "/6, to a human " + human + "/6, groups completed " + fair + "/6, most for a $100 tile $" + top + " (" + asks + " asks), fair offers accepted " + yes + "/" + tries + ", no old tokens";
 }
 if (want("estate")) {
   console.log("estate bots OK", monoMind());
